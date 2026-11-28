@@ -9386,7 +9386,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 0, "Claude Desktop must not open");
         assert.strictEqual(terminals.length, 1);
         assert.strictEqual(terminals[0].opts.terminal, "auto");
-        assert.match(terminals[0].command.posix, /claude '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\. Report in chat/);
+        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\. Report in chat/);
+        assert.deepStrictEqual(terminals[0].command.windows.slice(-3, -1), ["claude", "--brief"]);
         const desktop = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, kind: "review" });
         assert.strictEqual(desktop.ok, true);
         assert.strictEqual(opened.length, 1, "without the flag Claude Desktop opens as before");
@@ -9424,6 +9425,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(terminals.length, 1);
         assert.match(terminals[0].command.posix, /&& codex '/);
         assert.ok(terminals[0].command.windows.includes("codex") && !terminals[0].command.windows.includes("claude"), "the Windows argv starts codex");
+        assert.ok(!terminals[0].command.windows.includes("--brief"));
         assert.match(terminals[0].opts.unsupported, /Codex/);
         const plain = { ...desktop, terminal: "auto" };
         const viaSetting = await launcher.launchClaude(pr, plain, { trackComments: true, openUrl, kind: "codexReview" });

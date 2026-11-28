@@ -477,8 +477,8 @@ export function launchProgram(kind: ClaudeLaunchKind): "claude" | "codex" {
 }
 
 /** The command a POSIX terminal runs: go to the checkout, start the CLI with the prompt. */
-export function posixLaunchCommand(dir: string, prompt: string, program: "claude" | "codex" = "claude"): string {
-  return `unset ${CLAUDE_SESSION_ENV_MARKERS.join(" ")}; cd ${shellQuote(dir)} && ${program} ${shellQuote(prompt)}`;
+export function posixLaunchCommand(dir: string, prompt: string, program: "claude" | "codex" = "claude", brief = false): string {
+  return `unset ${CLAUDE_SESSION_ENV_MARKERS.join(" ")}; cd ${shellQuote(dir)} && ${program}${program === "claude" && brief ? " --brief" : ""} ${shellQuote(prompt)}`;
 }
 
 /** iTerm2's bundle id — addressed by id so the app's display name ("iTerm" vs "iTerm2") doesn't matter. */

@@ -150,6 +150,7 @@ async function openTerminal(
   prompt: string,
   terminal: Exclude<ClaudeTerminal, "desktop">,
   program: "claude" | "codex" = "claude",
+  brief = false,
 ): Promise<void> {
   // cmd.exe has no quoting that survives every character, so the prompt must
   // not carry one that would end the argument early.
@@ -158,8 +159,8 @@ async function openTerminal(
   }
   await openTerminalWith(
     {
-      posix: posixLaunchCommand(dir, prompt, program),
-      windows: ["/D", `"${dir}"`, "cmd", "/k", program, `"${prompt}"`],
+      posix: posixLaunchCommand(dir, prompt, program, brief),
+      windows: ["/D", `"${dir}"`, "cmd", "/k", program, ...(program === "claude" && brief ? ["--brief"] : []), `"${prompt}"`],
     },
     { terminal, unsupported: `Starting a ${program === "codex" ? "Codex" : "Claude"} session is supported on macOS and Windows only.` },
   );
@@ -197,6 +198,7 @@ async function startSession(
   openUrl: (url: string) => Promise<void>,
   inTerminal = false,
   program: "claude" | "codex" = "claude",
+  brief = false,
 ): Promise<string | null> {
   if (settings.terminal === "desktop" && !inTerminal) {
     const app = program === "codex" ? "the Codex app" : "Claude Desktop";
@@ -208,7 +210,7 @@ async function startSession(
     return null;
   }
   try {
-    await openTerminal(dir, prompt, settings.terminal === "desktop" ? "auto" : settings.terminal, program);
+    await openTerminal(dir, prompt, settings.terminal === "desktop" ? "auto" : settings.terminal, program, brief);
   } catch (e) {
     return `Could not open a terminal: ${(e as Error).message}`;
   }
@@ -245,7 +247,7 @@ export async function launchClaude(
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
   const prompt = renderClaudePrompt(settings.prompts, kind, pr, reviewConsentFor([pr], settings));
-  const error = await startSession(dir, prompt, settings, opts.openUrl, opts.inTerminal, launchProgram(kind));
+  const error = await startSession(dir, prompt, settings, opts.openUrl, opts.inTerminal, launchProgram(kind), true);
   return error ? { ok: false, error } : { ok: true, kind, dir };
 }
 

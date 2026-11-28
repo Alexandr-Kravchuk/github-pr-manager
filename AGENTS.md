@@ -125,7 +125,10 @@ Three layers:
   boolean) so nothing it supplies reaches the shell; while Settings open
   sessions in Claude Desktop the menu also offers "Review in terminal"
   (`claudeMenuItems`), which opens the default terminal instead — with a
-  terminal chosen, "Review" already does that, so the item is hidden; a
+  terminal chosen, "Review" already does that, so the item is hidden. New
+  Claude Code sessions launched from a PR card in a terminal pass `--brief`
+  to enable `SendUserMessage`. Group launches and session resumes use their
+  existing commands. A
   Jira-key group heading also has a split Claude button beside its PR count
   with two group launches — "Explain all" (one session that explains the
   group's open PRs together, no letter) and "Review all" (a parent session
