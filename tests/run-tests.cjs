@@ -10993,10 +10993,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const folder = { wrapperPath: "C:\\T\\bin\\pr-review-publish.sh", outDir: "C:\\T\\out" };
       const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review" };
       const args = agentCore.reviewWorkflowArgs(item, folder, { sonnetReviewers: true, sonnetWorkflow: false });
-      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, reviewerModel: "sonnet" });
+      // publish: true — since creatio-development 1.7.214 a PR review without it is a chat review: dryRun, nothing reaches the wrapper.
+      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, reviewerModel: "sonnet" });
       assert.deepStrictEqual(agentCore.reviewWorkflowArgs({ ...item, scenario: "rereview", threadsOnly: true }, null, { sonnetReviewers: false, sonnetWorkflow: true }), {
         pr: item.url,
         dryRun: true,
+        keepRun: false,
         rereview: "threads-only",
         model: "sonnet",
         reviewerModel: "sonnet",
@@ -15721,7 +15723,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       nfsA.writeFileSync(script, "export const meta = { name: 'creatio-code-review-workflow' }");
       const on = await runOnce();
       assert.strictEqual(on.g.orchestrator, true);
-      assert.ok(on.rules.includes(`Workflow({ scriptPath: ${JSON.stringify(script.replace(/\\/g, "/"))}, args: {"pr":${JSON.stringify(on.url)},"dryRun":false,"publishCommand":`), on.rules);
+      assert.ok(on.rules.includes(`Workflow({ scriptPath: ${JSON.stringify(script.replace(/\\/g, "/"))}, args: {"pr":${JSON.stringify(on.url)},"dryRun":false,"keepRun":false,"publish":true,"publishCommand":`), on.rules);
       assert.match(on.rules, /"statusComment":false/);
       assert.match(on.rules, /you only orchestrate/);
       nfsA.rmSync(script);

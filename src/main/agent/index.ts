@@ -346,6 +346,14 @@ export interface ReviewWorkflowCall {
  * — the session only passes them on: the PR, publishing through the app's
  * wrapper (dry run without one, and no status comment either way), a re-review
  * over the threads only, and the Sonnet options of Settings › Agent.
+ *
+ * `publish: true` with the wrapper: since creatio-development 1.7.214 a PR
+ * review that says neither `publish` nor `dryRun` is a chat review — run dry,
+ * nothing handed to the wrapper — and `dryRun: false` alone no longer
+ * publishes, so every review ended as "nothing to post". Publishing still only
+ * reaches the wrapper, which records; the app posts. `keepRun: false`: the app
+ * never posts a saved run later (`publishFromRun`), and saving one runs
+ * `mktemp`, which the guard refuses. An older plugin ignores both.
  */
 export function reviewWorkflowArgs(
   item: Pick<AgentItem, "url" | "scenario" | "threadsOnly">,
@@ -355,7 +363,8 @@ export function reviewWorkflowArgs(
   return {
     pr: item.url,
     dryRun: folder === null,
-    ...(folder ? { publishCommand: gitBashPath(folder.wrapperPath), statusComment: false } : {}),
+    keepRun: false,
+    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false } : {}),
     ...(item.scenario === "rereview" && item.threadsOnly ? { rereview: "threads-only" } : {}),
     ...(models.sonnetWorkflow ? { model: "sonnet" } : {}),
     ...(models.sonnetWorkflow || models.sonnetReviewers ? { reviewerModel: "sonnet" } : {}),

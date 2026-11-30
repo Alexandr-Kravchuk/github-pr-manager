@@ -1215,7 +1215,11 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   review or re-review prompt's skill has exactly one `*.workflow.js`
   (`skillWorkflows`; a full-context drive never), the session is told the
   whole call — `Workflow({ scriptPath, args })`, the args the app knows
-  (`reviewWorkflowArgs`: the PR, `dryRun`, the wrapper as `publishCommand`,
+  (`reviewWorkflowArgs`: the PR, `dryRun`, `keepRun: false`, with the
+  wrapper `publish: true` and the wrapper as `publishCommand` — since
+  creatio-development 1.7.214 a review with neither `publish` nor `dryRun`
+  is a chat review that hands the wrapper nothing, and `dryRun: false` alone
+  no longer publishes —
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet
