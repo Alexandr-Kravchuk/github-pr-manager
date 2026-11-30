@@ -482,7 +482,7 @@ const NODE_NAMES = new Set(["node", "node.exe"]);
 
 /**
  * The keys the review skill's preflight request carries — nothing else is let
- * through. `task` (a Jira key hint, or null) and `noTask` came with
+ * through. `task` (a Jira key hint up to the workflow's 2000 characters, or null) and `noTask` came with
  * creatio-development 1.7.212: the helper only searches `task`'s text for a
  * key and reads that issue with twg, read-only; `noTask` skips that read.
  */
@@ -536,7 +536,7 @@ function requestProblem(text: string | null, pr: GuardPr | null): string | null 
   if (!target || target.host !== pr.host || target.repo !== pr.repo || target.number !== pr.number) return `the request must name this run's PR, ${pr.url}`;
   if ("dryRun" in r && typeof r.dryRun !== "boolean") return "dryRun must be true or false";
   if ("rereview" in r && (typeof r.rereview !== "string" || r.rereview.length > 20)) return "rereview must be a short word";
-  if ("task" in r && r.task !== null && (typeof r.task !== "string" || r.task.length > 100)) return "task must be a short text (a Jira key) or null";
+  if ("task" in r && r.task !== null && (typeof r.task !== "string" || r.task.length > 2000)) return "task must be a text up to 2000 characters (the workflow's cap) or null";
   if ("noTask" in r && typeof r.noTask !== "boolean") return "noTask must be true or false";
   if ("guidanceDocs" in r) {
     const docs = r.guidanceDocs;

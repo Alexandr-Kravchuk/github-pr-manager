@@ -10439,7 +10439,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: "AGENTS.md" }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: "no" }), /dryRun/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: ["ENG-1"] }), /task must be/],
-        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: "x".repeat(101) }), /task must be/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: "x".repeat(2001) }), /task must be/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: "yes" }), /noTask/],
         ["[]", /not a JSON object/],
         ["not json", /not JSON/],
