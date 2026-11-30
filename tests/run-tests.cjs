@@ -16558,6 +16558,46 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       await assert.rejects(driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, "HEAD~1", [], h)), /no head commit/);
     });
 
+    await atest("drive: a run that merged the base in lists its own commits and its own changes, not the base's", async () => {
+      const repo = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-drive-"));
+      const g = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+      const write = (f, text) => nfsA.writeFileSync(path.join(repo, f), text);
+      g("init", "-q", "-b", "master");
+      write("f.txt", "a\nb\nc\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "init");
+      g("checkout", "-q", "-b", "pr");
+      write("f.txt", "a\nPR\nc\n");
+      g("commit", "-q", "-am", "pr change");
+      const base = g("rev-parse", "HEAD").stdout.trim();
+      g("checkout", "-q", "master");
+      for (const n of ["1", "2", "3"]) {
+        write(`master${n}.txt`, `${n}\n`);
+        g("add", ".");
+        g("commit", "-q", "-m", `master ${n}`);
+      }
+      write("f.txt", "a\nMASTER\nc\n");
+      g("commit", "-q", "-am", "master conflict");
+      g("checkout", "-q", "pr");
+      g("merge", "-q", "master", "-m", "Merge master");
+      write("f.txt", "a\nRESOLVED\nc\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "Merge master");
+      write("fix.txt", "fix\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "fix");
+      const read = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(read.drive.commits.map((c) => c.subject), ["Merge master", "fix"], "master's own commits are not the run's");
+      assert.deepStrictEqual([read.fastForward, read.merges], [true, 1]);
+      assert.doesNotMatch(read.drive.stat, /master\d\.txt/, "the files master brought are not in the stat");
+      assert.match(read.drive.stat, /f\.txt/);
+      assert.match(read.drive.stat, /fix\.txt \| \+1 -0/);
+      assert.match(read.drive.stat, /2 files changed/);
+      assert.doesNotMatch(read.drive.patch, /master\d\.txt/);
+      assert.match(read.drive.patch, /^\+RESOLVED$/m, "the conflict the run resolved is on the card");
+      assert.match(read.drive.patch, /^\+fix$/m);
+    });
+
     test("drive: the app pushes the exact commit you saw, to the URL read before the run — no --force, no hooks", () => {
       const oid = "c".repeat(40);
       const args = driveMod.pushArgs("https://github.com/a/b.git", oid, "feature/x-1", "/nohooks");

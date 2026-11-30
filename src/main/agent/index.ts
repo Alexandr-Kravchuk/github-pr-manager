@@ -3750,7 +3750,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // runs, and the old worktree stays with them (`keepForWork`).
         if (item.scenario === "drive" && !item.rerunWarned && item.worktree && fs.existsSync(item.worktree)) {
           const work = await localWorkOf(item, item.worktree);
-          const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head && work.ahead === item.drive.commits.length);
+          const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head);
           if (work.ahead !== 0 && !shown) {
             item.rerunWarned = true;
             void store.save();
