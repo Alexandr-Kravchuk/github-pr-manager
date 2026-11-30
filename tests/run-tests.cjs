@@ -3844,10 +3844,10 @@ test("shouldNotifyJiraAuth: fires on entering auth, not on staying there", () =>
 
 // --- pr-filter: the reveal gate (Drafts/Ignored chips) ----------------------
 // Drafts and ignored PRs are hidden by default and each chip REVEALS its own
-// category on top of the normal list. The rule that matters: ANY owning chip is
-// enough, so an ignored draft surfaces under Drafts OR Ignored. Requiring both
-// is the bug this replaces — two ignored drafts badged "Drafts (2) Ignored (2)"
-// while every single-chip click rendered zero rows.
+// category on top of the normal list. Ignoring outranks being a draft: an
+// ignored draft is revealed by Ignored alone, so Drafts never brings back a PR
+// you muted. (Requiring both chips once rendered zero rows for two ignored
+// drafts; the OR that fixed it let Drafts surface muted drafts.)
 const PLAIN = { isDraft: false, isIgnored: false };
 const DRAFT = { isDraft: true, isIgnored: false };
 const IGNORED = { isDraft: false, isIgnored: true };
@@ -3863,7 +3863,7 @@ const revealCases = [
   [true, false, PLAIN, true],
   [true, false, DRAFT, true],
   [true, false, IGNORED, false],
-  [true, false, IGNORED_DRAFT, true],
+  [true, false, IGNORED_DRAFT, false],
   // Ignored on → ignored join, drafts among them included
   [false, true, PLAIN, true],
   [false, true, DRAFT, false],
@@ -3881,8 +3881,8 @@ for (const [sd, si, pr, expected] of revealCases) {
   test(`isRevealed: drafts=${sd} ignored=${si} ${kind} → ${expected}`, () =>
     assert.strictEqual(prFilter.isRevealed(pr, { showDrafts: sd, showIgnored: si }), expected));
 }
-test("isRevealed: one chip is enough for an ignored draft (the regression)", () => {
-  assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: true, showIgnored: false }), true);
+test("isRevealed: an ignored draft is Ignored's alone", () => {
+  assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: true, showIgnored: false }), false);
   assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: false, showIgnored: true }), true);
 });
 
@@ -3963,8 +3963,8 @@ const IGNORED_DRAFTS = [
 ];
 test("filterPrs: two ignored drafts are hidden by default", () =>
   assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st()).length, 0));
-test("filterPrs: the Drafts chip alone reveals ignored drafts", () =>
-  assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showDrafts: true })).length, 2));
+test("filterPrs: the Drafts chip does not reveal ignored drafts", () =>
+  assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showDrafts: true })).length, 0));
 test("filterPrs: the Ignored chip alone reveals ignored drafts", () =>
   assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showIgnored: true })).length, 2));
 test("filterPrs: both chips on reveals them once, not twice", () =>
@@ -3973,42 +3973,50 @@ test("filterPrs: both chips on reveals them once, not twice", () =>
     2,
   ));
 
-test("revealDelta: each chip promises the 2 rows it actually adds", () => {
-  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "drafts"), 2);
+test("revealDelta: only Ignored promises rows for ignored drafts", () => {
+  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "drafts"), 0);
   assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "ignored"), 2);
 });
-test("revealDelta: 0 once the other chip already revealed the same PRs", () => {
-  assert.strictEqual(
-    prFilter.revealDelta(IGNORED_DRAFTS, st({ showIgnored: true }), "drafts"),
-    0,
-  );
+test("revealDelta: Ignored keeps its 2 rows whatever Drafts says", () =>
   assert.strictEqual(
     prFilter.revealDelta(IGNORED_DRAFTS, st({ showDrafts: true }), "ignored"),
-    0,
-  );
-});
+    2,
+  ));
 test("revealDelta: still reports its own contribution while active", () =>
-  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st({ showDrafts: true }), "drafts"), 2));
+  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st({ showIgnored: true }), "ignored"), 2));
+
+// The bug report's shape: one plain draft, one ignored draft. Drafts adds the
+// plain one only.
+const DRAFT_AND_IGNORED_DRAFT = [
+  mkPr({ isDraft: true }),
+  mkPr({ isDraft: true, isIgnored: true }),
+];
+test("filterPrs: Drafts shows your drafts, not the one you ignored", () =>
+  assert.strictEqual(prFilter.filterPrs(DRAFT_AND_IGNORED_DRAFT, st({ showDrafts: true })).length, 1));
+test("revealDelta: Drafts counts the drafts you did not ignore", () =>
+  assert.strictEqual(prFilter.revealDelta(DRAFT_AND_IGNORED_DRAFT, st(), "drafts"), 1));
 
 // A draft can never be "Ready to merge" (mapPr sets canBeMerged = !isDraft), so
 // the badge must read 0 rather than advertise drafts the click can't surface.
 test("revealDelta: Drafts is 0 while Ready to merge is on", () =>
   assert.strictEqual(
-    prFilter.revealDelta(IGNORED_DRAFTS, st({ mergeableOnly: true }), "drafts"),
+    prFilter.revealDelta(DRAFT_AND_IGNORED_DRAFT, st({ mergeableOnly: true }), "drafts"),
     0,
   ));
 
 test("isRevealChipShown: an OFF chip whose category has rows to add renders", () => {
-  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "drafts"), true);
-  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "ignored"), true);
+  assert.strictEqual(prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st(), "drafts"), true);
+  assert.strictEqual(prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st(), "ignored"), true);
 });
+test("isRevealChipShown: Drafts is hidden when every draft is ignored", () =>
+  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "drafts"), false));
 test("isRevealChipShown: an OFF chip over an empty category is hidden", () => {
   assert.strictEqual(prFilter.isRevealChipShown([], st(), "drafts"), false);
   assert.strictEqual(prFilter.isRevealChipShown([], st(), "ignored"), false);
 });
 test("isRevealChipShown: an OFF chip whose rows the other filters exclude is hidden", () =>
   assert.strictEqual(
-    prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ mergeableOnly: true }), "drafts"),
+    prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ mergeableOnly: true }), "drafts"),
     false,
   ));
 // The guarantee the old "every chip always renders" rule gave: a persisted
@@ -4017,10 +4025,8 @@ test("isRevealChipShown: an ON chip renders even over an empty category", () => 
   assert.strictEqual(prFilter.isRevealChipShown([], st({ showDrafts: true }), "drafts"), true);
   assert.strictEqual(prFilter.isRevealChipShown([], st({ showIgnored: true }), "ignored"), true);
 });
-// Every draft here is also ignored, so the sibling-aware badge drops to 0 the
-// moment the other chip turns on. Visibility must not follow it, or a click on
-// Ignored mounts / unmounts Drafts next to it and the clicked chip slides away
-// from the cursor.
+// A click on one reveal chip must never mount or unmount the other, or the
+// clicked chip slides away from the cursor.
 for (const [key, sibling] of [
   ["drafts", "showIgnored"],
   ["ignored", "showDrafts"],
@@ -4028,8 +4034,8 @@ for (const [key, sibling] of [
   test(`isRevealChipShown(${key}): the sibling chip's click does not change it`, () => {
     for (const own of [false, true]) {
       const flag = key === "drafts" ? "showDrafts" : "showIgnored";
-      const off = prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ [flag]: own, [sibling]: false }), key);
-      const on = prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ [flag]: own, [sibling]: true }), key);
+      const off = prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ [flag]: own, [sibling]: false }), key);
+      const on = prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ [flag]: own, [sibling]: true }), key);
       assert.strictEqual(on, off);
       assert.strictEqual(on, true);
     }
@@ -4169,11 +4175,11 @@ test("filterPrs: Hide my approvals applies on top of the union", () => {
 // actually adds.
 const num = (pr) => pr.number;
 test("revealDelta: each chip adds its own category from the base state", () => {
-  assert.strictEqual(prFilter.revealDelta(MIXED, st(), "drafts"), 2);
+  assert.strictEqual(prFilter.revealDelta(MIXED, st(), "drafts"), 1);
   assert.strictEqual(prFilter.revealDelta(MIXED, st(), "ignored"), 2);
 });
-test("revealDelta: counts only what the sibling chip has not already revealed", () => {
-  assert.strictEqual(prFilter.revealDelta(MIXED, st({ showDrafts: true }), "ignored"), 1);
+test("revealDelta: the sibling chip does not change what a chip adds", () => {
+  assert.strictEqual(prFilter.revealDelta(MIXED, st({ showDrafts: true }), "ignored"), 2);
   assert.strictEqual(prFilter.revealDelta(MIXED, st({ showIgnored: true }), "drafts"), 1);
 });
 
