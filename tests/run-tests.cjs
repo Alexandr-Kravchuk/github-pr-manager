@@ -14042,6 +14042,62 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.ok(!pub.isUsableWrapperPath("/tmp/bin/other.sh"));
     });
 
+    await atest("publish plan: a review's inline comment on a line the diff doesn't have goes into its body — GitHub refused the whole review over one (#327, 422)", async () => {
+      // directives.mjs changes lines 55-64 and 399-431; the review's Major sat on 634.
+      const patch = "@@ -55,3 +55,4 @@ x\n a\n-b\n+c\n+d\n e\n@@ -396,2 +399,3 @@ y\n f\n+g\n h";
+      const diff = pub.diffLinesOf([{ filename: "dir.mjs", patch }, { filename: "img.png" }, { filename: 42 }]);
+      assert.deepStrictEqual([...diff.get("dir.mjs").right], [55, 56, 57, 58, 399, 400, 401]);
+      assert.deepStrictEqual([...diff.get("dir.mjs").left], [55, 56, 57, 396, 397]);
+      assert.strictEqual(diff.get("img.png"), null, "no patch: its lines are unknown");
+      const inDiff = (c) => pub.commentInDiff({ path: "dir.mjs", body: "x", ...c }, diff);
+      for (const [c, want] of [
+        [{ line: 56 }, true],
+        [{ line: 634 }, false],
+        [{ line: 56, side: "LEFT" }, true],
+        [{ line: 58, side: "LEFT" }, false],
+        [{ startLine: 55, line: 58 }, true],
+        [{ startLine: 300, line: 400 }, false],
+        [{ subjectType: "file" }, true],
+        [{ path: "img.png", line: 9 }, true],
+        [{ path: "other.ts", line: 1 }, false],
+      ]) assert.strictEqual(inDiff(c), want, JSON.stringify(c));
+      assert.strictEqual(pub.commentInDiff({ path: "nowhere.ts", line: 1, body: "x" }, undefined), true, "no diff known: inline as before");
+
+      const steps = [{ kind: "review", event: "REQUEST_CHANGES", body: "Request changes.", commitId: SHA, comments: [{ path: "dir.mjs", line: 56, body: "in the diff" }, { path: "dir.mjs", line: 634, body: "Major: the regex over-matches." }] }];
+      const ctx = { repo: "a/b", number: 7, signature: "— sig", holdApprove: false, diffLines: diff };
+      const [req] = pub.planRequests(steps, ctx);
+      assert.deepStrictEqual(req.body.comments, [{ path: "dir.mjs", line: 56, body: "in the diff" }]);
+      assert.strictEqual(req.body.body, "Request changes.\n\n**Outside the diff** — GitHub takes inline comments only on lines the PR changes:\n\n`dir.mjs:634`\n\nMajor: the regex over-matches.\n\n— sig");
+      assert.strictEqual(pub.planRequests(steps, { ...ctx, diffLines: undefined })[0].body.comments.length, 2, "unknown diff: both stay inline");
+      // The automatic-verdict note still ends the body, after the moved comment.
+      const none = () => ({ autoApproveReviews: false, autoRequestChangesReviews: false });
+      assert.match(pub.planRequests(steps, { ...ctx, currentReviewConsent: none })[0].body.body, /over-matches\.\n\n_The agent would request changes[^]*— sig$/);
+
+      // publishPlan reads the PR's files first, then posts the review with the comment moved.
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-offdiff-"));
+      nfsA.writeFileSync(path.join(dir, "plan.jsonl"), steps.map((x) => JSON.stringify(x)).join("\n") + "\n");
+      const calls = [];
+      const gh = async (args, opts) => {
+        calls.push(args[1]);
+        if (String(args[1]).includes("/files?")) {
+          assert.ok(args.includes("--paginate"));
+          return { code: 0, stdout: `${JSON.stringify({ filename: "dir.mjs", patch })}\n`, stderr: "" };
+        }
+        return { code: 0, stdout: JSON.stringify({ id: 1, body: JSON.parse(opts.input) }), stderr: "" };
+      };
+      const sent = [];
+      const out = await publishMod.publishPlan(dir, "https://github.com/a/b/pull/7", { repo: "a/b", number: 7, signature: "— sig", holdApprove: false }, {}, async (args, opts) => {
+        const r = await gh(args, opts);
+        if (args[1] === "repos/a/b/pulls/7/reviews") sent.push(JSON.parse(opts.input));
+        return r;
+      });
+      assert.strictEqual(out.ok, true, out.error);
+      assert.strictEqual(calls[0], "repos/a/b/pulls/7/files?per_page=100");
+      assert.strictEqual(sent.length, 1);
+      assert.deepStrictEqual(sent[0].comments.map((c) => c.line), [56]);
+      assert.match(sent[0].body, /`dir\.mjs:634`/);
+    });
+
     test("publish plan: every posted body ends with the signature; a held approve becomes a comment", () => {
       const steps = [
         { kind: "comment", comment: { path: "f.ts", body: "file note", subjectType: "file" }, commitId: SHA },
@@ -15585,7 +15641,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         script: reviewWithPlan(),
         captureScript: captureJs,
         fetchPr: async () => ({ pr: { ...reviewPr(), headOid: head }, state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
         notify: (n) => notices.push([n.kind, n.item.headline]),
       });
       try {
@@ -15724,7 +15780,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           state: "OPEN",
           viewer: "me",
         }),
-        gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -15748,7 +15804,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           script: reviewWithPlan(event),
           captureScript: captureJs,
           fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-          gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
+          gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
         });
         try {
           f.agent.onSnapshot(f.snapshot);
@@ -17880,7 +17936,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         },
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-        gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -19490,7 +19546,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // The push lands a minute ahead: no settling wait, so the re-review it brings starts at once.
         agent: { limits: { settleMinutes: 0 } },
         fetchPr: async () => ({ pr: { ...big, headOid: head }, state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -19609,7 +19665,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         script: reviewWithPlan("REQUEST_CHANGES"),
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
