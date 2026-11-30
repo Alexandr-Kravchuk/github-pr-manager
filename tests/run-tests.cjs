@@ -19420,6 +19420,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(agentResult.resultRuleFor("review"), /never ask them anything/);
       assert.match(agentResult.resultRuleFor("brief"), /authorQuestions/);
       assert.strictEqual(agentResult.resultRuleFor("drive"), agentResult.RESULT_RULE);
+      assert.match(agentResult.RESULT_RULE, /Each question in asks also goes in that message above the block/, "a resumed session shows its question in words, not only as JSON");
       // A result stored before the rule reads the same way.
       const old = agentResult.resultCard({ scenario: "rereview", result: { summary: "s", asks: [{ question: "Keep it?", options: [] }], findings: [], structured: true } });
       assert.deepStrictEqual([old.asks, old.authorQuestions], [[], ["Keep it?"]]);
