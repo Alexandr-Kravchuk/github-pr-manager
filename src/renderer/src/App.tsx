@@ -33,7 +33,18 @@ import {
   type FilterState,
   type RoleFilter,
 } from "../../shared/pr-filter";
-import { basePrIndex, GROUP_MODES, groupPrs, orderStacks, OTHER_GROUP_KEY, type GroupMode, type PrGroup } from "../../shared/pr-group";
+import {
+  basePrIndex,
+  expandKeys,
+  GROUP_MODES,
+  groupingForJira,
+  groupPrs,
+  groupSelectChoice,
+  orderStacks,
+  OTHER_GROUP_KEY,
+  type GroupMode,
+  type PrGroup,
+} from "../../shared/pr-group";
 import { configLooksStale, hasBudgetReading, hostHealth, type HostHealth } from "../../shared/host-status";
 import { createJiraStatusLoader } from "../../shared/jira-status";
 import { AuthorFilterContext } from "./components/author-filter-context";
@@ -677,12 +688,9 @@ export function App() {
   // A persisted "parent" grouping is meaningless once Jira is disconnected —
   // fall back to grouping by repo.
   useEffect(() => {
-    if (groupBy === "parent" && jiraStatus && !jiraStatus.configured) {
-      setGroupBy("repo");
-    }
-    if (thenBy === "parent" && jiraStatus && !jiraStatus.configured) {
-      setThenBy("none");
-    }
+    const next = groupingForJira(groupBy, thenBy, jiraStatus?.configured);
+    if (next.groupBy !== groupBy) setGroupBy(next.groupBy);
+    if (next.thenBy !== thenBy) setThenBy(next.thenBy);
   }, [jiraStatus, groupBy, thenBy]);
 
   // Keyboard shortcuts. The accelerators themselves live in the application
@@ -976,12 +984,7 @@ export function App() {
     [groups, sorted],
   );
   const expandGroup = useCallback((keys: readonly string[]) => {
-    setCollapsed((prev) => {
-      if (!keys.some((k) => prev.has(k))) return prev;
-      const next = new Set(prev);
-      for (const k of keys) next.delete(k);
-      return next;
-    });
+    setCollapsed((prev) => expandKeys(prev, keys));
   }, []);
 
   const toggleGroup = useCallback((key: string) => {
@@ -1287,9 +1290,9 @@ export function App() {
               <select
                 value={groupBy}
                 onChange={(e) => {
-                  const v = e.target.value;
-                  if (v.startsWith("then:")) setThenBy(v.slice(5) as GroupMode);
-                  else setGroupBy(v as GroupMode);
+                  const choice = groupSelectChoice(e.target.value);
+                  if (choice && "thenBy" in choice) setThenBy(choice.thenBy);
+                  else if (choice) setGroupBy(choice.groupBy);
                 }}
                 disabled={!supportsGrouping(viewMode)}
                 title={

@@ -396,3 +396,48 @@ function clusterBy(
   }
   return clusters;
 }
+
+/**
+ * What a pick in the Grouping select sets: a plain mode is the first level, a
+ * `then:` mode the second. Anything else (a stale or garbled value) sets nothing.
+ */
+export function groupSelectChoice(value: string): { groupBy: GroupMode } | { thenBy: GroupMode } | null {
+  const then = value.startsWith("then:");
+  const mode = then ? value.slice(5) : value;
+  if (!(GROUP_MODES as readonly string[]).includes(mode)) return null;
+  return then ? { thenBy: mode as GroupMode } : { groupBy: mode as GroupMode };
+}
+
+/**
+ * The grouping once Jira's status is known: "parent task" needs Jira, so with
+ * Jira not configured the first level falls back to repo and the second to
+ * none. `jiraConfigured` is undefined until the status loads — a saved
+ * "parent" must survive the start, so nothing changes then.
+ */
+export function groupingForJira(
+  groupBy: GroupMode,
+  thenBy: GroupMode,
+  jiraConfigured: boolean | undefined,
+): { groupBy: GroupMode; thenBy: GroupMode } {
+  if (jiraConfigured !== false) return { groupBy, thenBy };
+  return {
+    groupBy: groupBy === "parent" ? "repo" : groupBy,
+    thenBy: thenBy === "parent" ? "none" : thenBy,
+  };
+}
+
+/** A PR is folded away when any group it sits in (its group or its subgroup) is collapsed. */
+export function isFolded(groupKeys: readonly string[], collapsed: ReadonlySet<string>): boolean {
+  return groupKeys.some((k) => collapsed.has(k));
+}
+
+/**
+ * The collapsed set with every one of `keys` opened. The same set comes back
+ * when none of them was collapsed, so React skips the re-render.
+ */
+export function expandKeys(collapsed: ReadonlySet<string>, keys: readonly string[]): ReadonlySet<string> {
+  if (!isFolded(keys, collapsed)) return collapsed;
+  const next = new Set(collapsed);
+  for (const k of keys) next.delete(k);
+  return next;
+}

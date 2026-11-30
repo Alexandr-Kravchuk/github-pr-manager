@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { isFolded } from "../../../shared/pr-group";
 import type { PullRequest } from "../../../shared/types";
 import { cn } from "../format";
 import { needsYouSession, needsYouVersion, subscribeNeedsYou, subscribeShown, windowShown } from "../needs-you";
@@ -97,7 +98,7 @@ export function NeedsYouPill({
       frame = 0;
       const next = new Map<string, Place>();
       for (const w of waiting) {
-        const place = placeOf(w.pr.id, w.groupKeys.some((k) => collapsed.has(k)));
+        const place = placeOf(w.pr.id, isFolded(w.groupKeys, collapsed));
         if (place) next.set(w.pr.id, place);
       }
       setPlaces((prev) =>

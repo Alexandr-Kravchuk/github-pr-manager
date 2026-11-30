@@ -3411,6 +3411,47 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
     assert.deepStrictEqual(g.prs.map((p) => p.number), [1, 2, 5, 9]);
     assert.deepStrictEqual(g.subgroups.map((s) => s.prs.map((p) => p.number)), [[2, 9], [1, 5]]);
   });
+
+  test("groupSelectChoice: a plain mode sets the first level, a then: mode only the second", () => {
+    assert.deepStrictEqual(prGroup.groupSelectChoice("issue"), { groupBy: "issue" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("none"), { groupBy: "none" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("then:parent"), { thenBy: "parent" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("then:none"), { thenBy: "none" });
+  });
+
+  test("groupSelectChoice: an unknown value at either level sets nothing", () => {
+    for (const v of ["epic", "then:epic", "then:", "", "then:then:repo", "Then:repo"]) {
+      assert.strictEqual(prGroup.groupSelectChoice(v), null, v);
+    }
+  });
+
+  test("groupingForJira: Jira not configured drops 'parent' at both levels, other modes stay", () => {
+    assert.deepStrictEqual(prGroup.groupingForJira("parent", "parent", false), { groupBy: "repo", thenBy: "none" });
+    assert.deepStrictEqual(prGroup.groupingForJira("repo", "parent", false), { groupBy: "repo", thenBy: "none" });
+    assert.deepStrictEqual(prGroup.groupingForJira("issue", "repo", false), { groupBy: "issue", thenBy: "repo" });
+  });
+
+  test("groupingForJira: a saved 'parent' survives while Jira's status is unknown or configured", () => {
+    assert.deepStrictEqual(prGroup.groupingForJira("parent", "parent", undefined), { groupBy: "parent", thenBy: "parent" });
+    assert.deepStrictEqual(prGroup.groupingForJira("repo", "parent", true), { groupBy: "repo", thenBy: "parent" });
+  });
+
+  test("isFolded: a PR is folded when its group or only its subgroup is collapsed", () => {
+    const keys = ["GH/r1", "GH/r1›T-1"];
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r1"])), true);
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r1›T-1"])), true);
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r2", "GH/r2›T-1"])), false);
+    assert.strictEqual(prGroup.isFolded([], new Set(["GH/r1"])), false);
+  });
+
+  test("expandKeys: opens both levels, leaves other groups folded, same set when nothing to open", () => {
+    const keys = ["GH/r1", "GH/r1›T-1"];
+    const opened = prGroup.expandKeys(new Set(["GH/r1", "GH/r1›T-1", "GH/r2"]), keys);
+    assert.deepStrictEqual([...opened], ["GH/r2"]);
+    assert.strictEqual(prGroup.isFolded(keys, opened), false);
+    const untouched = new Set(["GH/r2"]);
+    assert.strictEqual(prGroup.expandKeys(untouched, keys), untouched);
+  });
 }
 
 // --- view-mode: the display-variant switch -----------------------------------
