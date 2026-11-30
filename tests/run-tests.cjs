@@ -16596,6 +16596,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.doesNotMatch(read.drive.patch, /master\d\.txt/);
       assert.match(read.drive.patch, /^\+RESOLVED$/m, "the conflict the run resolved is on the card");
       assert.match(read.drive.patch, /^\+fix$/m);
+      const gitDir = g("rev-parse", "--absolute-git-dir").stdout.trim();
+      assert.strictEqual((await wt.readLocalWork(wt.runGit, repo, [base], gitDir)).ahead, 2, "not on the PR: the run's 2 commits, not master's");
     });
 
     test("drive: the app pushes the exact commit you saw, to the URL read before the run — no --force, no hooks", () => {

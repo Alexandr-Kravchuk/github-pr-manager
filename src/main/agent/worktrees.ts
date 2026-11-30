@@ -187,7 +187,8 @@ export interface LocalWork {
 
 /**
  * Counts the commits in a run's worktree that are not on the PR —
- * `rev-list --count HEAD ^<base>` against the first of `bases` git knows (the
+ * `rev-list --count --first-parent HEAD ^<base>` (a merge of the base is one
+ * commit, not every commit it brought) against the first of `bases` git knows (the
  * PR's head now, then the head the run started from) — and, only when
  * `checkFiles`, whether files are changed. Hooks and fsmonitor off, as for
  * every app command in a worktree, and the git folder named outright: with
@@ -216,7 +217,7 @@ export async function readLocalWork(
     for (const base of bases) {
       if (!base || !/^[0-9a-f]{7,40}$/.test(base)) continue;
       try {
-        ahead = Number.parseInt((await g(["rev-list", "--count", "HEAD", `^${base}`])).trim(), 10) || 0;
+        ahead = Number.parseInt((await g(["rev-list", "--count", "--first-parent", "HEAD", `^${base}`])).trim(), 10) || 0;
         break;
       } catch {
         // Not a commit this clone has (someone pushed since): the next base.
