@@ -15778,12 +15778,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     await atest("agent publish: an automatic verdict without its opt-in goes out as a comment; the two opt-ins are independent; your own Publish posts the verdict", async () => {
-      const run = async ({ event, claude, mode = "on" }) => {
+      const run = async ({ event, claude, mode = "on", resultExtra, after }) => {
         const posted = [];
         const f = agentFixture({
           claude,
           agent: { scenarios: { review: { mode } } },
-          script: reviewWithPlan(event),
+          script: reviewWithPlan(event, resultExtra),
           captureScript: captureJs,
           fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
           gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
@@ -15796,6 +15796,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             await until(() => only(f).some((i) => i.state === "needsYou"));
             assert.deepStrictEqual(await f.agent.act({ type: "publish", runId: only(f)[0].runId }), { ok: true });
           }
+          if (after) await after(f, posted);
           return { posted, item: only(f)[0], log: readLog(f) };
         } finally {
           f.agent.stop();
@@ -15808,6 +15809,24 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(approveOff.item.headline, /^Published: comment, .*\(approve held: automatic publication is off in Settings\)$/);
       assert.strictEqual(approveOff.log.find((l) => l.event === "published").data.consentHeld, "APPROVE");
       assert.strictEqual(approveOff.item.verdictHeld, "APPROVE", "the verdict it held back is kept for the Board");
+      // Your Approve on the held verdict: the verdict is no longer held, so the card offers it no more.
+      const block = "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "Nothing blocking.", asks: [], findings: [{ severity: "minor", text: "m", where: "" }] }) + "\n```";
+      const approvedHeld = await run({
+        event: "APPROVE",
+        claude: {},
+        resultExtra: { result: block },
+        after: async (f, posted) => {
+          const item = only(f)[0];
+          assert.strictEqual(item.verdictHeld, "APPROVE");
+          assert.strictEqual(view.approvableReview(item, reviewPr()), true, "the held approve is offered");
+          assert.deepStrictEqual(await f.agent.act({ type: "approve", runId: item.runId }), { ok: true });
+          assert.deepStrictEqual(posted.map((p) => p.event), ["COMMENT", "APPROVE"]);
+        },
+      });
+      assert.strictEqual(approvedHeld.item.verdictHeld, undefined, "the verdict went out: nothing is held any more");
+      assert.strictEqual(view.heldVerdictOf(approvedHeld.item), null);
+      assert.strictEqual(view.heldVerdictRun([approvedHeld.item], reviewPr()), null, "no held-verdict card");
+      assert.strictEqual(view.approvableReview(approvedHeld.item, reviewPr()), false, "Approve is not offered twice");
       // Approve on, request changes off: only the approve keeps its verdict.
       const changesOff = await run({ event: "REQUEST_CHANGES", claude: { autoApproveReviews: true } });
       assert.deepStrictEqual(changesOff.posted.map((p) => p.event), ["COMMENT"]);
