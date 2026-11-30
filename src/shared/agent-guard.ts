@@ -480,8 +480,15 @@ function splitStdin(command: string): { left: string; file: string } | null {
 
 const NODE_NAMES = new Set(["node", "node.exe"]);
 
-/** The keys the review skill's preflight request carries — nothing else is let through. */
-const PREFLIGHT_REQUEST_KEYS = new Set(["pr", "dryRun", "rereview", "guidanceDocs"]);
+/**
+ * The keys the review skill's preflight request carries — nothing else is let
+ * through. `status` stays out on purpose: with it the helper posts a status
+ * comment, and agent runs ask for none (`statusComment: false`).
+ */
+const PREFLIGHT_REQUEST_KEYS = new Set(["pr", "dryRun", "fresh", "rereview", "guidanceDocs", "task", "noTask"]);
+
+/** The workflow cuts `task` to this many characters. */
+const PREFLIGHT_TASK_LIMIT = 2000;
 
 /**
  * Where the guard reads a preflight request and keeps the copy `node` reads.
@@ -513,6 +520,8 @@ function shellQuote(p: string): string {
  * steered toward another repository would carry that repository's threads,
  * diff and files into this run's payload. `guidanceDocs` are paths in that same
  * PR's repository, read at its base — already readable through `gh api`.
+ * `task` is only searched for a Jira key, which the helper reads with `twg`
+ * — read-only, and a review's own Bash runs `twg` already.
  */
 function requestProblem(text: string | null, pr: GuardPr | null): string | null {
   if (text === null) return "the request file can't be read";
@@ -530,6 +539,9 @@ function requestProblem(text: string | null, pr: GuardPr | null): string | null 
   const target = typeof r.pr === "string" ? guardPrFromUrl(r.pr.trim()) : null;
   if (!target || target.host !== pr.host || target.repo !== pr.repo || target.number !== pr.number) return `the request must name this run's PR, ${pr.url}`;
   if ("dryRun" in r && typeof r.dryRun !== "boolean") return "dryRun must be true or false";
+  if ("fresh" in r && typeof r.fresh !== "boolean") return "fresh must be true or false";
+  if ("noTask" in r && typeof r.noTask !== "boolean") return "noTask must be true or false";
+  if ("task" in r && r.task !== null && (typeof r.task !== "string" || r.task.length > PREFLIGHT_TASK_LIMIT)) return `task must be null or text of up to ${PREFLIGHT_TASK_LIMIT} characters`;
   if ("rereview" in r && (typeof r.rereview !== "string" || r.rereview.length > 20)) return "rereview must be a short word";
   if ("guidanceDocs" in r) {
     const docs = r.guidanceDocs;

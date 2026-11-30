@@ -1140,7 +1140,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `node <helper> --digest <payload folder>` — paths followed through links,
   any other `node` call refused. The helper runs `gh` with your login on
   whatever PR the request names, so the request is held to the run's own PR
-  and the four keys the skill sends (`requestProblem`). `node` never reads
+  and the keys the skill sends (`requestProblem`): `pr`, `dryRun`, `fresh`,
+  `rereview`, `guidanceDocs`, `task` (text the helper only searches for a
+  Jira key to read with `twg`) and `noTask`. A key the guard doesn't know
+  refuses the request, and the workflow then aborts every review — so a
+  plugin release that adds one needs it listed here (1.7.214 added `fresh`,
+  `task` and `noTask`, and every review ended as "nothing to post" until it
+  was). `status` stays refused: with it the helper posts a status comment,
+  and agent runs ask for none. `node` never reads
   the session's own file, which it could rewrite or rename over after the
   check: the hook copies the checked text into `<runDir>/requests`, where
   the session writes nothing (`requestStore`), and hands Claude Code the

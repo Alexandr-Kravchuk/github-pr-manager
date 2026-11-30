@@ -10427,6 +10427,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: ["/abs.md"] }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: "AGENTS.md" }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: "no" }), /dryRun/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", fresh: "yes" }), /fresh must be true or false/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: 1 }), /noTask must be true or false/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: ["ENG-1"] }), /task must be null or text/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: "x".repeat(2001) }), /task must be null or text of up to 2000/],
+        // A status comment is a write: the helper would post it, and agent runs ask for none.
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", status: { body: "x" } }), /carries status, which the preflight doesn't take/],
         ["[]", /not a JSON object/],
         ["not json", /not JSON/],
       ]) {
@@ -10437,6 +10443,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(bash("rereview", `node "${HELPER}" < "C:/T/prd-agent/r/out/missing.json"`).reason, /request file can't be read/);
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/acme/widgets/pull/12/", guidanceDocs: ["AGENTS.md", ".ai/rules.md"] })).allow, true, "case and a trailing slash");
       assert.match(refused(JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", rereview: "a".repeat(21) })).reason, /rereview/);
+      // The request creatio-development 1.7.214's workflow sends (its fields all set) goes through.
+      for (const task of [null, "ENG-108118", "t".repeat(2000)]) {
+        const full = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true, fresh: true, rereview: "auto", guidanceDocs: [], task, noTask: false });
+        assert.strictEqual(refused(full).allow, true, `the workflow's own request, task ${String(task).slice(0, 12)}`);
+      }
       // Nothing is locked: a refused request, corrected in the same file, goes through — and its new text is what node reads.
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/Other/Secret/pull/12" })).allow, false);
       const fixed = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true });
