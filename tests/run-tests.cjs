@@ -17168,6 +17168,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.deepStrictEqual(driveM.redirectingKeys(more, "/repo/wt", ["/repo/.git"], ["/home/me/.gitconfig"], allowed), ["remote.origin.pushurl", "http.proxy", "include.path", `user.name (from ${tmpX})`]);
       const wtHelper = ["file:/repo/.git/worktrees/w/config.worktree", "credential.helper", ""].join("\0");
       assert.deepStrictEqual(driveM.redirectingKeys(wtHelper, "/repo/wt", ["/repo/.git"], [], allowed), ["credential.helper"], "a helper from another repository file is still refused");
+      // Apple's git reads a config file of its own install: its helper is not a redirect.
+      const xcode = "/Applications/Xcode.app/Contents/Developer/usr";
+      const builtin = driveM.gitBuiltinConfig(`${xcode}/libexec/git-core`);
+      assert.strictEqual(builtin, path.resolve(`${xcode}/share/git-core/gitconfig`));
+      const apple = `file:${xcode}/share/git-core/gitconfig\0credential.helper\0file:${xcode}/share/git-core/gitconfig\0init.defaultbranch\0`;
+      assert.deepStrictEqual(driveM.redirectingKeys(apple, "/repo/wt", ["/repo/.git"], [builtin]), []);
+      assert.deepStrictEqual(driveM.redirectingKeys(apple, "/repo/wt", ["/repo/.git"], []).length, 2, "a file nobody named is still refused");
     });
 
     await atest("worktrees: a run's worktree with commits not on the PR, or changed files, holds work; its git folder is found from the clone's side", async () => {
