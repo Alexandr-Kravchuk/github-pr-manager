@@ -1,5 +1,5 @@
 import { brokenLayerBelow, STACK_REBASE_HINT } from "./agent-stack";
-import { localClock, MERGE_HOLDS, OWN_SESSION_WHY } from "./agent-view";
+import { localClock, MERGE_HOLDS, OWN_SESSION_WHY, SETTLING_WHY } from "./agent-view";
 import type { AgentRunKind, AgentScenario, AgentSettings, PullRequest } from "./types";
 
 export type { AgentScenario };
@@ -135,8 +135,7 @@ export function withAgentReview(pr: PullRequest, review: AgentReview | null): Pu
   };
 }
 
-/** The start of the idle reason of a PR the agent waits on to settle. */
-export const SETTLING_WHY = "Waiting for the PR to settle";
+export { SETTLING_WHY };
 
 /**
  * Until when a review, brief or re-review the agent would plan itself waits
@@ -189,6 +188,11 @@ export interface PlanResult {
   baseChecks: AgentJob[];
   /** Why each PR the agent leaves alone is idle — shown on the Board's Idle column. */
   idle: Map<string, string>;
+  /**
+   * When each PR waiting to settle starts by itself (ISO), by PR id — the
+   * countdown on its Board card. Only PRs whose idle reason is `SETTLING_WHY`.
+   */
+  settling: Map<string, string>;
   /** When the first PR waiting to settle has (ISO), or null: the agent plans again then, not at the next poll. */
   wakeAt: string | null;
 }
@@ -337,10 +341,11 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
   const reapprovals: AgentJob[] = [];
   const baseChecks: AgentJob[] = [];
   const idle = new Map<string, string>();
+  const settling = new Map<string, string>();
   let wakeAt: Date | null = null;
   if (!s.enabled) {
     for (const pr of prs) idle.set(pr.id, "The agent is off");
-    return { jobs, merges, reapprovals, baseChecks, idle, wakeAt: null };
+    return { jobs, merges, reapprovals, baseChecks, idle, settling, wakeAt: null };
   }
   const clock = ctx.now ?? new Date();
   // `let`: the re-review rules below read the PR with the agent's own review in it (`withAgentReview`).
@@ -357,6 +362,7 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
       const until = settlesUntil(pr, s, clock);
       if (!until) return true;
       skip(`${SETTLING_WHY} — no push, reply or review request for ${s.limits.settleMinutes} min; the agent starts at ${localClock(until.toISOString())}`);
+      settling.set(pr.id, until.toISOString());
       if (!wakeAt || until < wakeAt) wakeAt = until;
       return false;
     };
@@ -574,13 +580,16 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
   const runnable = jobs.filter((job) => {
     const pr = byId.get(job.prId);
     const why = pr ? (ctx.noCheckout?.(pr) ?? null) : null;
-    if (why) idle.set(job.prId, why);
+    if (why) {
+      idle.set(job.prId, why);
+      settling.delete(job.prId);
+    }
     return !why;
   });
   runnable.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   // TypeScript can't see the closure assign it.
   const wake = wakeAt as Date | null;
-  return { jobs: runnable, merges, reapprovals, baseChecks, idle, wakeAt: wake ? wake.toISOString() : null };
+  return { jobs: runnable, merges, reapprovals, baseChecks, idle, settling, wakeAt: wake ? wake.toISOString() : null };
 }
 
 /** `{url}` filled in; an empty template falls back to the given default. */

@@ -344,7 +344,11 @@ Three layers:
   Settings › Agent › Limits' `settleMinutes` (15; 0 is off). The push time
   falls back to the commit's date, so a time further ahead than the wait
   counts for nothing. The PR's reason then says until when
-  (`SETTLING_WHY`), a job the ledger already has keeps the ledger's reason
+  (`SETTLING_WHY`) and the plan's `settling` gives the Board that time
+(`AgentState.settling`): such a review's card is only "The agent reviews it
+by itself in N min" (`autoStartIn`, re-rendered as its words change, not
+while hidden) and "Review now", which skips the wait; a job the ledger
+already has keeps the ledger's reason
   (`known`), and the plan's `wakeAt` — the first PR to settle — has the
   tick plan again then, since a quiet PR brings no new snapshot. A drive, an
   offer and a run you ask for never wait. And a review or re-review

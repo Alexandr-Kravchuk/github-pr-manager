@@ -10,7 +10,7 @@
  */
 import { isUiStyle } from "../../shared/ui-style";
 import { toUpsourcePrs } from "../../shared/upsource";
-import { NO_CHECKOUT_WHY, OWN_SESSION_WHY, rankBefore } from "../../shared/agent-view";
+import { localClock, NO_CHECKOUT_WHY, OWN_SESSION_WHY, rankBefore, SETTLING_WHY } from "../../shared/agent-view";
 import type {
   AgentAction,
   AgentItem,
@@ -1062,8 +1062,10 @@ function mockAgentState(): AgentState {
             ? OWN_SESSION_WHY
             : p.id === "mock-approvable-pr"
               ? "Its last run on this head ended: Reviewed — nothing to post"
-              : p.id === "mock-no-checkout-pr"
+              : p.id === "mock-no-checkout-pr" && !settleMock(prs).settling
               ? `${NO_CHECKOUT_WHY}${p.repo} — clone it with \`git clone https://github.com/${p.repo}.git ~/Projects/file-import-app\`, set its folder in Settings › Claude, or let the agent clone it (Settings › Agent)`
+              : settleMock(prs).settling?.[p.id]
+              ? `${SETTLING_WHY} — no push, reply or review request for 15 min; the agent starts at ${localClock(settleMock(prs).settling![p.id])}`
               : p.roles.includes("author")
               ? "Yours: nothing for the agent yet"
               : p.isDraft
@@ -1071,6 +1073,8 @@ function mockAgentState(): AgentState {
                 : "Nothing for the agent",
       ]),
     ),
+    // `?settle=1`: reviews asked of you that nothing started wait for their PR to settle — the Board's countdown.
+    ...settleMock(prs),
     runsToday: 6,
     perDay: 30,
     parallel: 2,
@@ -1091,8 +1095,15 @@ function mockAgentState(): AgentState {
       [byNumber(139)].filter((p): p is PullRequest => Boolean(p)).map((p) => [p.id, { key: "ENG-93412", stage: "fixing review" }]),
     ),
     // The agent's own cloning is off, and nothing of acme/file-import-app is checked out.
-    noCheckout: prs.filter((p) => p.repo === "acme/file-import-app").map((p) => p.id),
+    // With `?settle=1` it is checked out, so its card shows the countdown instead.
+    noCheckout: new URLSearchParams(window.location.search).has("settle") ? [] : prs.filter((p) => p.repo === "acme/file-import-app").map((p) => p.id),
   };
+}
+
+function settleMock(prs: readonly PullRequest[]): Pick<AgentState, "settling"> {
+  if (!new URLSearchParams(window.location.search).has("settle")) return {};
+  const at = new Date(Date.now() + 12 * 60_000 + 30_000).toISOString();
+  return { settling: Object.fromEntries(prs.filter((p) => p.requestedOfMe && !p.isDraft).map((p) => [p.id, at])) };
 }
 
 const agentListeners = new Set<(s: AgentState) => void>();
