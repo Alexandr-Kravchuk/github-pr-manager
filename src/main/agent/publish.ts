@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { heldLabel, isUsableWrapperPath, planRequests,postedSteps, readPlanLines, verdictConsented, type HeldWrite, type PublishContext, type PublishRequest, type PublishStep, type PublishSub } from "../../shared/agent-publish";
+import { diffLinesOf, heldLabel, isUsableWrapperPath, planRequests, postedSteps, type DiffLines, readPlanLines, verdictConsented, type HeldWrite, type PublishContext, type PublishRequest, type PublishStep, type PublishSub } from "../../shared/agent-publish";
 import { launcherEnv } from "../../shared/claude-launch";
 import { PLAN_FILE, type CaptureRun } from "./capture";
 
@@ -468,6 +468,24 @@ export async function checkPlanTargets(
 const PR_THREADS_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ reviewThreads(first:100){ nodes{ id comments(first:1){ nodes{ databaseId } } } } } } }";
 
+/**
+ * The PR's diff lines GitHub takes inline comments on (`diffLinesOf`), from
+ * `pulls/<n>/files`; null when it can't be read — the comments then stay
+ * inline, as before.
+ */
+export async function readDiffLines(prUrl: string, repo: string, number: number, gh: GhRunner = runGh): Promise<DiffLines | null> {
+  const r = await gh(["api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | {filename, patch}", ...hostFlag(prUrl)], {});
+  if (r.code !== 0) return null;
+  const files: Array<{ filename?: unknown; patch?: unknown }> = [];
+  for (const line of r.stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const f = json(line);
+    if (!f || typeof f !== "object") return null;
+    files.push(f as { filename?: unknown; patch?: unknown });
+  }
+  return files.length > 0 ? diffLinesOf(files) : null;
+}
+
 /** Each review thread of a PR by its first comment's id — what a dispute names, mapped to what resolve needs. */
 export async function threadIdsByFirstComment(prUrl: string, repo: string, number: number, gh: GhRunner = runGh): Promise<Map<number, string>> {
   const [owner, name] = repo.split("/");
@@ -507,6 +525,11 @@ export async function publishPlan(
     return { ok: false, changed: true, error: "it changed since you saw it", posted: readDone(runDir), total: 0 };
   }
   const steps = readPlanLines(text);
+  // A review's inline comment on a line the diff doesn't have goes into its body: GitHub would refuse the whole review.
+  if (!ctx.diffLines && steps.some((st) => st.kind === "review" && st.comments.length > 0)) {
+    const diffLines = await readDiffLines(prUrl, ctx.repo, ctx.number, gh);
+    if (diffLines) ctx = { ...ctx, diffLines };
+  }
   // Your choices go after the plan's own writes, so a retry finds them at the same place.
   let requests = [...planRequests(steps, ctx), ...planRequests(extra, ctx)];
   // Everything it wrote was held back: Approve would post nothing and still mark it published.

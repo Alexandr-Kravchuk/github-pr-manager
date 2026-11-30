@@ -1058,8 +1058,8 @@ export function App() {
       case "no-prs":
         return "No open pull requests where you're involved on the configured hosts.";
       case "all-hidden": {
-        // One number, not an "N drafts · M ignored" split: the categories overlap,
-        // so the two would double-count an ignored draft.
+        // One number, not an "N drafts · M ignored" split: an ignored draft is
+        // both, so a split would have to pick a side for it.
         const hidden = `${allPrs.length} ${allPrs.length === 1 ? "PR is" : "PRs are"} hidden by the Drafts / Ignored chips`;
         const waiting = hiddenAttentionCount(allPrs);
         return waiting > 0

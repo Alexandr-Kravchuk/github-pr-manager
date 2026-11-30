@@ -264,6 +264,69 @@ export interface PublishContext {
    * check, which verified each root is on this PR and yours.
    */
   replyRoots?: ReadonlyMap<number, number>;
+  /**
+   * The lines of the PR's diff an inline comment may sit on, by file
+   * (`diffLinesOf`). A review's inline comment on any other line goes into the
+   * review's body instead: GitHub refuses the whole review over one comment it
+   * can't place ("Line could not be resolved", HTTP 422). Absent: unknown, and
+   * every comment stays inline.
+   */
+  diffLines?: DiffLines;
+}
+
+/** Per file, the diff lines GitHub takes an inline comment on; null when its patch isn't known (binary, too large). */
+export type DiffLines = ReadonlyMap<string, { right: ReadonlySet<number>; left: ReadonlySet<number> } | null>;
+
+/**
+ * The commentable lines of each file from GitHub's `pulls/<n>/files` answer:
+ * a hunk's added and context lines on the RIGHT side, its removed and context
+ * lines on the LEFT.
+ */
+export function diffLinesOf(files: ReadonlyArray<{ filename?: unknown; patch?: unknown }>): DiffLines {
+  const out = new Map<string, { right: Set<number>; left: Set<number> } | null>();
+  for (const f of files) {
+    if (typeof f.filename !== "string") continue;
+    if (typeof f.patch !== "string") {
+      out.set(f.filename, null);
+      continue;
+    }
+    const right = new Set<number>();
+    const left = new Set<number>();
+    let l = 0;
+    let r = 0;
+    for (const line of f.patch.split("\n")) {
+      const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (h) {
+        l = Number(h[1]);
+        r = Number(h[2]);
+        continue;
+      }
+      if (line.startsWith("+")) right.add(r++);
+      else if (line.startsWith("-")) left.add(l++);
+      else if (line.startsWith(" ") || line === "") {
+        right.add(r++);
+        left.add(l++);
+      }
+    }
+    out.set(f.filename, { right, left });
+  }
+  return out;
+}
+
+/** Whether GitHub can place a review's inline comment on the diff it knows; true when the diff isn't known. */
+export function commentInDiff(c: PlanComment, diff: DiffLines | undefined): boolean {
+  if (!diff) return true;
+  if (!diff.has(c.path)) return false;
+  const lines = diff.get(c.path);
+  if (!lines || c.subjectType === "file" || c.line === undefined) return true;
+  const on = (side: "LEFT" | "RIGHT" | undefined, n: number) => (side === "LEFT" ? lines.left : lines.right).has(n);
+  return on(c.side, c.line) && (c.startLine === undefined || on(c.startSide ?? c.side, c.startLine));
+}
+
+/** A comment GitHub can't place inline, as a part of the review's body. */
+function offDiffSection(comments: readonly PlanComment[]): string {
+  const where = (c: PlanComment) => `\`${c.path}${c.line !== undefined ? `:${c.startLine !== undefined ? `${c.startLine}-` : ""}${c.line}` : ""}\``;
+  return `**Outside the diff** — GitHub takes inline comments only on lines the PR changes:\n\n${comments.map((c) => `${where(c)}\n\n${c.body.trim()}`).join("\n\n---\n\n")}`;
 }
 
 /**
@@ -383,12 +446,15 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         const consentHeld =
           !held && !noApprove && s.event !== "COMMENT" && ctx.currentReviewConsent && !verdictConsented(s.event, consent) ? s.event : undefined;
         const note = held ? HELD_APPROVE_NOTE : consentHeld ? CONSENT_HELD_NOTE[consentHeld] : null;
+        const inline = s.comments.filter((c) => commentInDiff(c, ctx.diffLines));
+        const moved = s.comments.filter((c) => !commentInDiff(c, ctx.diffLines));
+        const text = [s.body.trimEnd(), moved.length > 0 ? offDiffSection(moved) : "", note ?? ""].filter(Boolean).join("\n\n");
         const body: Record<string, unknown> = {
           event: held || noApprove || consentHeld ? "COMMENT" : s.event,
-          body: signedBody(note ? `${s.body.trimEnd()}\n\n${note}` : s.body, ctx.signature),
+          body: signedBody(text, ctx.signature),
         };
         if (s.commitId) body.commit_id = s.commitId;
-        if (s.comments.length) body.comments = s.comments.map((c) => commentBody(c, null));
+        if (inline.length) body.comments = inline.map((c) => commentBody(c, null));
         const label = held
           ? "review (approve held)"
           : consentHeld
