@@ -432,7 +432,11 @@ Three layers:
   posts — its skill's `publishCommand` is a wrapper of the app's that only
   records each write, checked like the skill's own `pr-review-publish.sh`, and
   the app posts the plan with `gh api` afterwards, signature added, one write
-  at a time with progress on disk so a retry never posts twice) and
+  at a time with progress on disk so a retry never posts twice; it reads the
+  PR's files first (`readDiffLines`), and a review's inline comment on a line
+  the diff doesn't have goes into the review's body under "Outside the diff"
+  (`commentInDiff`) — GitHub refuses the whole review over one comment it
+  can't place, HTTP 422 "Line could not be resolved") and
   `agent-diagrams.ts` (Mermaid diagrams of a PR's change — Settings › Agent ›
   Diagrams: after a review or a brief of a PR at least `minLines` big,
   `main/agent/diagrams.ts` runs one short `claude -p` of its own — no tools,
