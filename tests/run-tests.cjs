@@ -10183,6 +10183,23 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const guard = require(path.join(__dirname, "../dist/main/shared/agent-guard.js"));
     const policy = require(path.join(__dirname, "../dist/main/shared/agent-policy.js"));
     const stream = require(path.join(__dirname, "../dist/main/shared/agent-stream.js"));
+
+    test("agent stream: a Workflow's end is kept from Claude Code's task_notification, and workflowAbort reads why it stopped", () => {
+      let p = stream.initialProgress();
+      // A background Bash task's notification has no workflow_progress: not a workflow.
+      p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/b.output" });
+      assert.strictEqual(p.workflowEnd, null);
+      p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/w.output", workflow_progress: [] });
+      assert.deepStrictEqual(p.workflowEnd, { status: "completed", outputFile: "/t/s/tasks/w.output" });
+      const aborted = JSON.stringify({ result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } });
+      assert.strictEqual(stream.workflowAbort("completed", aborted), "the review workflow stopped at preflight-unverified: Preflight command failed");
+      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true } })), "the review workflow stopped");
+      for (const text of [JSON.stringify({ result: { mode: "pr", posted: false } }), JSON.stringify({ result: { aborted: "yes" } }), "not json", "[]", null]) {
+        assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
+      }
+      assert.strictEqual(stream.workflowAbort("failed", null), "the review workflow failed");
+      assert.strictEqual(stream.workflowAbort("killed", null), "the review workflow was stopped");
+    });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
     const plugins = require(path.join(__dirname, "../dist/main/main/agent/plugins.js"));
     const runner = require(path.join(__dirname, "../dist/main/main/agent/runner.js"));
@@ -10421,6 +10438,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: ["/abs.md"] }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: "AGENTS.md" }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: "no" }), /dryRun/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: ["ENG-1"] }), /task must be/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: "x".repeat(101) }), /task must be/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: "yes" }), /noTask/],
         ["[]", /not a JSON object/],
         ["not json", /not JSON/],
       ]) {
@@ -10431,6 +10451,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(bash("rereview", `node "${HELPER}" < "C:/T/prd-agent/r/out/missing.json"`).reason, /request file can't be read/);
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/acme/widgets/pull/12/", guidanceDocs: ["AGENTS.md", ".ai/rules.md"] })).allow, true, "case and a trailing slash");
       assert.match(refused(JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", rereview: "a".repeat(21) })).reason, /rereview/);
+      // creatio-development 1.7.212 sends task and noTask too (PR #323's review aborted at the preflight on them).
+      for (const extra of [{ task: null, noTask: false }, { task: "ENG-107293" }, { noTask: true }]) {
+        const req = { pr: "https://github.com/Acme/Widgets/pull/12", dryRun: false, rereview: "auto", guidanceDocs: [], ...extra };
+        assert.strictEqual(refused(JSON.stringify(req)).allow, true, JSON.stringify(extra));
+      }
       // Nothing is locked: a refused request, corrected in the same file, goes through — and its new text is what node reads.
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/Other/Secret/pull/12" })).allow, false);
       const fixed = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true });
@@ -12651,6 +12676,44 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).usageHold, undefined);
       } finally {
         f.agent.stop();
+      }
+    });
+
+    await atest("agent: a review whose workflow aborted at the preflight is a failure with a try again — never 'nothing to post' with Approve (#323)", async () => {
+      const tmp = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wf-"));
+      const tasks = path.join(tmp, "proj", "s", "tasks");
+      nfsA.mkdirSync(tasks, { recursive: true });
+      const out = path.join(tasks, "w1.output");
+      nfsA.writeFileSync(out, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } }));
+      // Another session's task file, or none: what it says is not this run's.
+      const elsewhere = path.join(tmp, "proj", "other", "tasks", "w1.output");
+      nfsA.mkdirSync(path.dirname(elsewhere), { recursive: true });
+      nfsA.writeFileSync(elsewhere, nfsA.readFileSync(out));
+      const run = (file, status = "completed") => (c) => {
+        emit(c, { type: "system", subtype: "init", session_id: "s" });
+        emit(c, { type: "system", subtype: "task_notification", task_id: "w1", status, output_file: file, workflow_progress: [] });
+        emit(c, { type: "result", subtype: "success", is_error: false, result: "Not reviewed.\n\n```prd-result\n{\"summary\": \"Not reviewed\", \"findings\": [], \"asks\": []}\n```" });
+        setImmediate(() => c.emit("exit", 0));
+      };
+      for (const [what, script, headline] of [
+        ["aborted", run(out), "The review didn't run"],
+        ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't run"],
+        ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
+      ]) {
+        const f = agentFixture({ script });
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          await until(() => only(f).some((i) => i.state === "done" || i.state === "error"));
+          const [item] = only(f);
+          assert.strictEqual(item.headline, headline, what);
+          if (headline !== "The review didn't run") continue;
+          assert.strictEqual(item.state, "error", what);
+          assert.ok(item.retryAt, `${what}: tried once more by itself`);
+          if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
+          assert.strictEqual(view.approvableReview(item, { ...f.snapshot.pullRequests[0] }), false, `${what}: no Approve`);
+        } finally {
+          f.agent.stop();
+        }
       }
     });
 

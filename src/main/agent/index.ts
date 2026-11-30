@@ -17,7 +17,7 @@ import {
   type AgentScenario,
 } from "../../shared/agent-policy";
 import { describePlan, disputeSteps, gitBashPath, readPlanLines, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
-import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, type RunProgress, type UsageHold } from "../../shared/agent-stream";
+import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, workflowAbort, type RunProgress, type UsageHold } from "../../shared/agent-stream";
 import { goneItems, nothingForYou, supersededBy } from "../../shared/agent-reconcile";
 import { FOLLOWED, followedOutcome, isNewTurn, resultOfTurn, unreadHeadline, type UnreadWork } from "../../shared/agent-followup";
 import { answerMessage, parseRunResult, resultRuleFor } from "../../shared/agent-result";
@@ -2246,13 +2246,17 @@ export function createAgent(deps: AgentDeps): Agent {
       : ((outcome.progress.rateLimit?.status === "rejected" ? usageHold(outcome.progress.rateLimit, 0, now().getTime()) : null) ??
         (result?.isError ? limitResetFromText(result.text, now()) : null));
     const limit = refusedBy && refusedBy.until > now().getTime() ? refusedBy : null;
+    // A review whose workflow stopped before reviewing (a failed preflight)
+    // ends like a review with nothing to post — and that one offers your
+    // approval. Claude Code's own record of the workflow's end says which.
+    const workflowStopped = succeeded && (item.scenario === "review" || item.scenario === "rereview") ? reviewWorkflowStop(outcome.progress) : null;
     let publishNow = false;
     let pushNow = false;
     // Why the run-end thread check couldn't run, when it couldn't: the log tells it from "nothing held".
     let heldUnchecked: string | null = null;
     // A finished review or brief gets its diagrams before it reaches you: still
     // "working", its slot stays taken and nothing can be sent without them.
-    const finished = !cut && !entry.takeOver && !entry.offStop && !outcome.stopped && !outcome.timedOut && result && !result.isError && result.subtype === "success";
+    const finished = !cut && !entry.takeOver && !entry.offStop && !outcome.stopped && !outcome.timedOut && !workflowStopped && result && !result.isError && result.subtype === "success";
     if (finished && pr && wantsDiagrams(item.scenario, pr, s.diagrams)) {
       item.headline = "Drawing diagrams";
       changed();
@@ -2301,6 +2305,8 @@ export function createAgent(deps: AgentDeps): Agent {
       holdForUsage(limit);
       markInterrupted(item, item.finishedAt, `${limit.limitName ?? "Claude's usage limit"} refused it`);
       item.usageRefused = true;
+    } else if (workflowStopped) {
+      fail("The review didn't run", `${workflowStopped.charAt(0).toUpperCase()}${workflowStopped.slice(1)} — nothing was reviewed or posted.`);
     } else if (result && !result.isError && result.subtype === "success") {
       item.state = "needsYou";
       // The card's summary, questions and findings; the rest is the full report.
@@ -3860,3 +3866,29 @@ export function createAgent(deps: AgentDeps): Agent {
 }
 
 export { describeToolUse };
+
+/** Biggest task output file read for a workflow's result; the review's is a few hundred bytes. */
+const WORKFLOW_OUTPUT_MAX = 1_000_000;
+
+/**
+ * Why the session's last Workflow stopped without doing its work
+ * (`workflowAbort`), from Claude Code's `task_notification` and the output
+ * file it names — read only inside the session's own `tasks` folder. Null
+ * when no workflow ended, when it ran through, or when the file can't be read.
+ */
+export function reviewWorkflowStop(progress: RunProgress): string | null {
+  const end = progress.workflowEnd;
+  if (!end) return null;
+  const sid = progress.sessionId;
+  const file = end.outputFile;
+  const inOwnTasks = Boolean(sid) && path.isAbsolute(file) && file.endsWith(".output") && path.basename(path.dirname(file)) === "tasks" && path.basename(path.dirname(path.dirname(file))) === sid;
+  let text: string | null = null;
+  if (inOwnTasks) {
+    try {
+      if (fs.statSync(file).size <= WORKFLOW_OUTPUT_MAX) text = fs.readFileSync(file, "utf8");
+    } catch {
+      text = null;
+    }
+  }
+  return workflowAbort(end.status, text);
+}

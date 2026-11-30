@@ -81,6 +81,13 @@ export interface RunProgress {
   backgroundTasks: number;
   /** The latest result; with a background workflow there are several, and the last one is the run's. */
   result: RunResult | null;
+  /**
+   * The latest Workflow the session ran that ended: its status ("completed",
+   * "failed", "killed") and the file Claude Code wrote its return value to.
+   * From Claude Code's own `task_notification` event, never the model's words.
+   * A review whose workflow aborted (`workflowAbort`) reviewed nothing.
+   */
+  workflowEnd?: { status: string; outputFile: string } | null;
 }
 
 export function initialProgress(): RunProgress {
@@ -94,6 +101,7 @@ export function initialProgress(): RunProgress {
     rateLimit: null,
     backgroundTasks: 0,
     result: null,
+    workflowEnd: null,
   };
 }
 
@@ -212,6 +220,11 @@ export function applyStreamEvent(p: RunProgress, ev: unknown): RunProgress {
     return { ...p, steps: steps ?? p.steps, activity: description ? shorten(description, 100) : p.activity };
   }
 
+  // A background task ended; only a Workflow's carries `workflow_progress` (claude 2.1.270).
+  if (type === "system" && str(ev.subtype) === "task_notification" && "workflow_progress" in ev) {
+    return { ...p, workflowEnd: { status: str(ev.status) || "unknown", outputFile: str(ev.output_file) } };
+  }
+
   if (type === "rate_limit_event" && isObj(ev.rate_limit_info)) {
     return { ...p, rateLimit: readUsage(ev.rate_limit_info) };
   }
@@ -303,6 +316,29 @@ function readWindow(v: unknown): UsageWindow | undefined {
 }
 
 /** A `rate_limit_info` held to its shapes; unknown fields are dropped. */
+/**
+ * Why a workflow stopped without doing its work, from its task output file
+ * (`{ result: { aborted: true, reason, message } }`, as the creatio-code-review
+ * workflow returns at a failed preflight) — or null when it ran through, or
+ * the text can't be read as that file. A status other than "completed" is a
+ * stop too.
+ */
+export function workflowAbort(status: string, outputText: string | null): string | null {
+  if (status !== "completed") return `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`;
+  if (outputText === null) return null;
+  let out: unknown;
+  try {
+    out = JSON.parse(outputText);
+  } catch {
+    return null;
+  }
+  const res = isObj(out) && isObj(out.result) ? out.result : null;
+  if (!res || res.aborted !== true) return null;
+  const reason = shorten(str(res.reason), 80);
+  const message = shorten(str(res.message), 200);
+  return `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`;
+}
+
 export function readUsage(info: Obj): UsageReading {
   const resetsAt = typeof info.resetsAt === "number" ? info.resetsAt : null;
   const type = str(info.rateLimitType);
