@@ -194,8 +194,8 @@ export function PrCard({
           {pr.isDraft && (
             <span className="rounded bg-elevated px-1.5 py-0.5 text-fg-muted">Draft</span>
           )}
-          {/* An ignored draft carries both badges — together they say exactly which
-              chips were hiding it. */}
+          {/* An ignored draft carries both badges: it is a draft, and the
+              Ignored chip is the one that reveals it. */}
           {pr.isIgnored && (
             <span className="rounded bg-elevated px-1.5 py-0.5 text-fg-muted">Ignored</span>
           )}

@@ -324,11 +324,51 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         </button>
         {e.compact ? (
           <CompactDecision e={e} primary={primary} rest={rest} run={run} notice={notice} />
+        ) : e.feedback ? (
+          <FeedbackNotes e={e} notes={e.feedback.notes} checked={e.feedback.checked} primary={primary} rest={rest} run={run} notice={notice} />
         ) : (
           <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
         )}
       </div>
     </article>
+  );
+}
+
+/**
+ * Your PR approved with feedback in the approval's text: who said what, and
+ * the buttons — the quotes are the whole story, the buttons explain themselves
+ * in their tooltips.
+ */
+function FeedbackNotes({ e, notes, checked, primary, rest, run, notice }: { e: BoardEntry; notes: NonNullable<BoardEntry["feedback"]>["notes"]; checked: string | null; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null }) {
+  const item = e.item;
+  return (
+    <div className="space-y-3">
+      {notes.map((n, i) => (
+        <div key={`${n.login}-${i}`}>
+          <p className="text-sm text-fg">
+            <span className="font-semibold">{n.login}</span> approved with a note:
+          </p>
+          {n.excerpt && <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-fg-muted">{n.excerpt}</blockquote>}
+          {n.points.length > 0 && (
+            <div className="mt-1.5">
+              <FindingsList findings={n.points} />
+            </div>
+          )}
+        </div>
+      ))}
+      {checked && <p className="text-sm text-fg-muted">{checked}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+        {rest.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      {notice && (
+        <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
+    </div>
   );
 }
 
