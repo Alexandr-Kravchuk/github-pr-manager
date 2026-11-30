@@ -13117,6 +13117,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const xOne = (pr, items = [], o = {}) => xBoard([pr], items, o).entries[0];
     const choice = (e, label) => e.choices.find((c) => c.label === label);
 
+    test("agent board words: your PR ready on GitHub with no merge offer of the agent's merges on GitHub, never a Merge with no run", () => {
+      const e = xOne(xPr({ id: "M", canBeMerged: true, awaitingReview: false }));
+      assert.strictEqual(e.ask, "Merge it on GitHub.");
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, Boolean(c.primary), Boolean(c.url), c.act?.type ?? null]), [["Merge on GitHub", true, true, null]]);
+      // With the agent's offer the app merges it.
+      const offered = xOne(xPr({ id: "M", canBeMerged: true, awaitingReview: false }), [sIt({ prId: "M", scenario: "merge", state: "needsYou", key: "M|merge|h" })]);
+      assert.strictEqual(choice(offered, "Merge").act.type, "merge");
+      assert.ok(choice(offered, "Merge").act.runId);
+    });
+
     test("agent board words: Your turn first and readiest first, then the agent's, the others', done", () => {
       const prs = [
         xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true }),
