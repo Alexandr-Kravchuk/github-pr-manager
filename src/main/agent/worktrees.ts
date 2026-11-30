@@ -244,6 +244,18 @@ export function holdsWork(w: LocalWork): boolean {
 }
 
 /**
+ * Commits in a drive's worktree not on the PR that its card didn't show — what
+ * Run again warns about first and what `keepForWork` keeps the worktree for.
+ * Only HEAD decides "shown": a drive that merged the base in counts its
+ * first-parent line in `ahead`, which need not equal the card's commit count,
+ * while a HEAD that moved past the card's is new work.
+ */
+export function unseenDriveWork(drive: { head: string } | undefined, needsRerun: boolean | undefined, w: LocalWork): boolean {
+  const shown = Boolean(drive && !needsRerun && w.head === drive.head);
+  return w.ahead !== 0 && !shown;
+}
+
+/**
  * The ref that keeps a run's commits reachable once its card is closed:
  * `refs/prd-agent/<runId>` — only for a run id of the app's own shape (a
  * UUID); the id comes from state.json, so anything else gets no ref.

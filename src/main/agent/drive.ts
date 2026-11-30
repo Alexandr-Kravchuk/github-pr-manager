@@ -143,8 +143,9 @@ export async function collectDrive(
   // Merge commits among them: a stack's layer must not get one (its history has to stay linear).
   const merges = Number.parseInt((await g(["rev-list", "--count", "--min-parents=2", range])).trim(), 10) || 0;
   const ownMerges = Number.parseInt((await g(["rev-list", "--count", "--first-parent", "--min-parents=2", range])).trim(), 10) || 0;
-  const { stat, patch: whole } = ownMerges > 0 ? await withoutBaseChanges(g, range) : { stat: await g(["diff", ...PLAIN, "--stat", range]), patch: await g(["diff", ...PLAIN, range]) };
-  let patch = whole;
+  const whole = async () => ({ stat: await g(["diff", ...PLAIN, "--stat", range]), patch: await g(["diff", ...PLAIN, range]) });
+  // `--diff-merges=remerge` needs git 2.36+: an older git refuses it, and the card falls back to the whole range rather than to no card at all.
+  let { stat, patch } = ownMerges > 0 ? await withoutBaseChanges(g, range).catch(whole) : await whole();
   if (patch.length > PATCH_MAX) patch = `${patch.slice(0, PATCH_MAX)}\n… (cut at 100 kB)`;
   return { drive: { base, head, reasons, commits, stat: stat.trim(), patch }, fastForward, merges };
 }

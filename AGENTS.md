@@ -566,7 +566,7 @@ Three layers:
   read (the summary, findings, what goes out on GitHub, the commits, the
   pushed-back comments; a drive's commits are its branch's first-parent line
   and its diff is each of them in turn, a merge shown against git's own merge
-  of its parents (`withoutBaseChanges` in `main/agent/drive.ts`), so a run
+  of its parents (`withoutBaseChanges` in `main/agent/drive.ts`; a git older than 2.36 has no remerge and shows the whole range), so a run
   that merged the base in shows its own work and the conflicts it resolved,
   not every commit of the base — one card listed 43 of master's commits), your move with what its button does, and what comes
   next; then rows that ask nothing of you — the agent is on it, waiting on

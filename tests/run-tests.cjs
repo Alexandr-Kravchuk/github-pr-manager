@@ -16600,6 +16600,67 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual((await wt.readLocalWork(wt.runGit, repo, [base], gitDir)).ahead, 2, "not on the PR: the run's 2 commits, not master's");
     });
 
+    await atest("drive: a clean merge of the base adds nothing of its own; binary files and renames are summed; a git that refuses remerge falls back to the range", async () => {
+      const repo = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-drive-"));
+      const g = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+      const write = (f, text) => nfsA.writeFileSync(path.join(repo, f), text);
+      g("init", "-q", "-b", "master");
+      write("f.txt", "a\n");
+      write("old.txt", "one\ntwo\nthree\nfour\nfive\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "init");
+      g("checkout", "-q", "-b", "pr");
+      const base = g("rev-parse", "HEAD").stdout.trim();
+      g("checkout", "-q", "master");
+      write("master.txt", "m\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "master");
+      g("checkout", "-q", "pr");
+      g("merge", "-q", "--no-ff", "--no-edit", "master");
+      const gitDir = g("rev-parse", "--absolute-git-dir").stdout.trim();
+      const merged = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(merged.drive.commits.length, 1, "the merge alone");
+      assert.strictEqual(merged.drive.stat, "", "a clean merge resolved nothing by hand");
+      assert.doesNotMatch(merged.drive.patch, /master\.txt/);
+      // Only a merge ahead of the PR: one commit not on it, and it still keeps the worktree unless the card showed that HEAD.
+      const work = await wt.readLocalWork(wt.runGit, repo, [base], gitDir);
+      assert.strictEqual(work.ahead, 1, "the merge, not master's commit");
+      assert.strictEqual(wt.holdsWork(work), true);
+      assert.strictEqual(wt.unseenDriveWork({ head: work.head }, false, work), false, "the card showed this HEAD");
+      assert.strictEqual(wt.unseenDriveWork({ head: base }, false, work), true, "a HEAD past the card's is new work");
+      // A file edited twice, a binary file and a rename, after the merge.
+      write("f.txt", "a\nb\n");
+      nfsA.writeFileSync(path.join(repo, "img.bin"), Buffer.from([0, 1, 2, 0, 255]));
+      g("add", ".");
+      g("commit", "-q", "-m", "one");
+      write("f.txt", "a\nb\nc\n");
+      g("mv", "old.txt", "new.txt");
+      g("commit", "-q", "-am", "two");
+      const read = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.match(read.drive.stat, /f\.txt \| \+2 -0/, "both edits summed");
+      assert.match(read.drive.stat, /img\.bin \| Bin/);
+      assert.match(read.drive.stat, /old\.txt => new\.txt|new\.txt/);
+      assert.doesNotMatch(read.drive.stat, /master\.txt/);
+      // A git older than 2.36 refuses --diff-merges=remerge: the card shows the whole range rather than failing.
+      const oldGit = (args, cwd) => (args.includes("--diff-merges=remerge") ? Promise.reject(new Error("unknown value for --diff-merges")) : wt.runGit(args, cwd));
+      const fallback = await driveMod.withNoHooks((h) => driveMod.collectDrive(oldGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(fallback.drive.commits.map((c) => c.subject), read.drive.commits.map((c) => c.subject));
+      assert.match(fallback.drive.stat, /master\.txt/, "the range as one diff, base changes included");
+      assert.match(fallback.drive.patch, /^\+c$/m);
+    });
+
+    test("drive: Run again and the worktree sweep call commits unseen only when HEAD moved past the card's", () => {
+      const head = "a".repeat(40);
+      const other = "b".repeat(40);
+      // A merged-base drive: ahead (first-parent) need not equal the card's commit count — HEAD alone decides.
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 5, dirty: false, head }), false);
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 3, dirty: false, head: other }), true, "a HEAD past the card's");
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 0, dirty: false, head: other }), false, "nothing off the PR");
+      assert.strictEqual(wt.unseenDriveWork({ head }, true, { ahead: 2, dirty: false, head }), true, "a result from before a restart vouches for nothing");
+      assert.strictEqual(wt.unseenDriveWork(undefined, false, { ahead: 1, dirty: false, head }), true, "no card at all");
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: null, dirty: null, head: null }), true, "a count git couldn't make");
+    });
+
     test("drive: the app pushes the exact commit you saw, to the URL read before the run — no --force, no hooks", () => {
       const oid = "c".repeat(40);
       const args = driveMod.pushArgs("https://github.com/a/b.git", oid, "feature/x-1", "/nohooks");
