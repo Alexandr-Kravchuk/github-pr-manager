@@ -92,6 +92,13 @@ export interface BoardEntry {
    * buttons and one hint — the full card hid which session it meant.
    */
   heldBySession?: string;
+  /**
+   * Your PR approved with feedback in the approval's text: who said what,
+   * quoted. The card is then only these quotes and its buttons — the button
+   * explains itself in its tooltip. `checked` is the agent's answer when it
+   * checked the points on your ask and changed nothing. Null otherwise.
+   */
+  feedback: { notes: Array<{ login: string; excerpt: string; points: RunFinding[]; url: string | null }>; checked: string | null } | null;
 }
 
 export interface ExplainedBoard {
@@ -218,6 +225,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
   let choices: BoardChoice[] = [];
   let next = "";
   let progress: BoardEntry["progress"] = null;
+  let feedback: BoardEntry["feedback"] = null;
 
   if (stage.column === "agent") {
     owner = "agent";
@@ -585,9 +593,15 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         const points = fb.flatMap((f) => f.points);
         now = `${who.length > 0 ? who.join(", ") : "A reviewer"} approved with feedback in the approval's text${points.length > 0 ? ` (${plural(points.length, "point")})` : ""}. Merge waits until you mark it read.`;
         // The agent checked it on your ask and changed nothing: what it found is the card's answer.
+        let checked: string | null = null;
         if (item?.scenario === "drive" && item.reasons?.includes("feedback") && item.state === "needsYou" && !(item.drive?.commits.length)) {
-          now += ` The agent checked it and changed nothing${summary ? `: ${lower(summary)}` : "."}`;
+          checked = `The agent checked it and changed nothing${summary ? `: ${lower(summary)}` : "."}`;
+          now += ` ${checked}`;
         }
+        feedback = {
+          notes: fb.map((f) => ({ login: f.login, excerpt: f.excerpt, points: f.points.map((p) => ({ severity: p.severity, text: p.text, where: "" })), url: f.url })),
+          checked,
+        };
         read.summary = fb.map((f) => (fb.length > 1 ? `${f.login}: ${f.excerpt}` : f.excerpt)).filter(Boolean).join("\n\n") || null;
         read.findings = points.map((p) => ({ severity: p.severity, text: p.text, where: "" }));
         ask = canStart ? "Read it, then mark it read — or let the agent check each point first." : "Read it, then mark it read.";
@@ -662,5 +676,6 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     progress,
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
     ...(owner === "you" && sessionOnIt && choices[0]?.control === "session" ? { heldBySession: stageLine(stage, pr) || "Your PR" } : {}),
+    feedback,
   };
 }

@@ -322,45 +322,93 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         <button type="button" onClick={onOpen} className="text-left text-base font-semibold text-fg hover:text-sky-700 hover:underline dark:hover:text-sky-300">
           {e.title}
         </button>
-        {e.heldBySession !== undefined ? (
+        {e.feedback ? (
+          <FeedbackNotes e={e} notes={e.feedback.notes} checked={e.feedback.checked} primary={primary} rest={rest} run={run} notice={notice} />
+        ) : e.heldBySession !== undefined ? (
           <SessionHeld e={e} run={run} />
         ) : (
-          <>
-            <Row label="What happened">
-              <p className="text-sm text-fg">{e.now}</p>
-            </Row>
-            <ReadThis e={e} run={run} />
-            <Row label="Your move">
-              <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">{e.ask}</p>
-              {(kind === "decide" || (item?.needsRerun && kind === "push")) && item && e.read.asks.length > 0 && (
-                <YourCall item={item} asks={e.read.asks} canAnswer={Boolean(item.sessionId) && !item.needsRerun} run={run} />
-              )}
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
-                {rest.map((c) => (
-                  <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
-                ))}
-              </div>
-              {notice && (
-                <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
-                  {notice}
-                </div>
-              )}
-              {primary && (
-                <p className="mt-2 text-xs text-fg-muted">
-                  <span className="font-medium text-fg-secondary">{primary.label}:</span> {primary.does}
-                </p>
-              )}
-            </Row>
-            {e.next && (
-              <Row label="Then">
-                <p className="text-sm text-fg-muted">{e.next}</p>
-              </Row>
-            )}
-          </>
+          <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
         )}
       </div>
     </article>
+  );
+}
+
+/**
+ * Your PR approved with feedback in the approval's text: who said what, and
+ * the buttons — the quotes are the whole story, the buttons explain themselves
+ * in their tooltips.
+ */
+function FeedbackNotes({ e, notes, checked, primary, rest, run, notice }: { e: BoardEntry; notes: NonNullable<BoardEntry["feedback"]>["notes"]; checked: string | null; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null }) {
+  const item = e.item;
+  return (
+    <div className="space-y-3">
+      {notes.map((n, i) => (
+        <div key={`${n.login}-${i}`}>
+          <p className="text-sm text-fg">
+            <span className="font-semibold">{n.login}</span> approved with a note:
+          </p>
+          {n.excerpt && <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-fg-muted">{n.excerpt}</blockquote>}
+          {n.points.length > 0 && (
+            <div className="mt-1.5">
+              <FindingsList findings={n.points} />
+            </div>
+          )}
+        </div>
+      ))}
+      {checked && <p className="text-sm text-fg-muted">{checked}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+        {rest.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      {notice && (
+        <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The open card's rows: what happened, what to read, your move, what comes next. */
+function DecisionBody({ e, primary, rest, run, notice, kind }: { e: BoardEntry; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null; kind: string | null }) {
+  const item = e.item;
+  return (
+    <>
+        <Row label="What happened">
+          <p className="text-sm text-fg">{e.now}</p>
+        </Row>
+        <ReadThis e={e} run={run} />
+        <Row label="Your move">
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">{e.ask}</p>
+          {(kind === "decide" || (item?.needsRerun && kind === "push")) && item && e.read.asks.length > 0 && (
+            <YourCall item={item} asks={e.read.asks} canAnswer={Boolean(item.sessionId) && !item.needsRerun} run={run} />
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+            {rest.map((c) => (
+              <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+            ))}
+          </div>
+          {notice && (
+            <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+              {notice}
+            </div>
+          )}
+          {primary && (
+            <p className="mt-2 text-xs text-fg-muted">
+              <span className="font-medium text-fg-secondary">{primary.label}:</span> {primary.does}
+            </p>
+          )}
+        </Row>
+        {e.next && (
+          <Row label="Then">
+            <p className="text-sm text-fg-muted">{e.next}</p>
+          </Row>
+        )}
+    </>
   );
 }
 

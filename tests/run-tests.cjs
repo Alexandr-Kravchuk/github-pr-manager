@@ -3844,10 +3844,10 @@ test("shouldNotifyJiraAuth: fires on entering auth, not on staying there", () =>
 
 // --- pr-filter: the reveal gate (Drafts/Ignored chips) ----------------------
 // Drafts and ignored PRs are hidden by default and each chip REVEALS its own
-// category on top of the normal list. The rule that matters: ANY owning chip is
-// enough, so an ignored draft surfaces under Drafts OR Ignored. Requiring both
-// is the bug this replaces — two ignored drafts badged "Drafts (2) Ignored (2)"
-// while every single-chip click rendered zero rows.
+// category on top of the normal list. Ignoring outranks being a draft: an
+// ignored draft is revealed by Ignored alone, so Drafts never brings back a PR
+// you muted. (Requiring both chips once rendered zero rows for two ignored
+// drafts; the OR that fixed it let Drafts surface muted drafts.)
 const PLAIN = { isDraft: false, isIgnored: false };
 const DRAFT = { isDraft: true, isIgnored: false };
 const IGNORED = { isDraft: false, isIgnored: true };
@@ -3863,7 +3863,7 @@ const revealCases = [
   [true, false, PLAIN, true],
   [true, false, DRAFT, true],
   [true, false, IGNORED, false],
-  [true, false, IGNORED_DRAFT, true],
+  [true, false, IGNORED_DRAFT, false],
   // Ignored on → ignored join, drafts among them included
   [false, true, PLAIN, true],
   [false, true, DRAFT, false],
@@ -3881,8 +3881,8 @@ for (const [sd, si, pr, expected] of revealCases) {
   test(`isRevealed: drafts=${sd} ignored=${si} ${kind} → ${expected}`, () =>
     assert.strictEqual(prFilter.isRevealed(pr, { showDrafts: sd, showIgnored: si }), expected));
 }
-test("isRevealed: one chip is enough for an ignored draft (the regression)", () => {
-  assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: true, showIgnored: false }), true);
+test("isRevealed: an ignored draft is Ignored's alone", () => {
+  assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: true, showIgnored: false }), false);
   assert.strictEqual(prFilter.isRevealed(IGNORED_DRAFT, { showDrafts: false, showIgnored: true }), true);
 });
 
@@ -3963,8 +3963,8 @@ const IGNORED_DRAFTS = [
 ];
 test("filterPrs: two ignored drafts are hidden by default", () =>
   assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st()).length, 0));
-test("filterPrs: the Drafts chip alone reveals ignored drafts", () =>
-  assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showDrafts: true })).length, 2));
+test("filterPrs: the Drafts chip does not reveal ignored drafts", () =>
+  assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showDrafts: true })).length, 0));
 test("filterPrs: the Ignored chip alone reveals ignored drafts", () =>
   assert.strictEqual(prFilter.filterPrs(IGNORED_DRAFTS, st({ showIgnored: true })).length, 2));
 test("filterPrs: both chips on reveals them once, not twice", () =>
@@ -3973,42 +3973,50 @@ test("filterPrs: both chips on reveals them once, not twice", () =>
     2,
   ));
 
-test("revealDelta: each chip promises the 2 rows it actually adds", () => {
-  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "drafts"), 2);
+test("revealDelta: only Ignored promises rows for ignored drafts", () => {
+  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "drafts"), 0);
   assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st(), "ignored"), 2);
 });
-test("revealDelta: 0 once the other chip already revealed the same PRs", () => {
-  assert.strictEqual(
-    prFilter.revealDelta(IGNORED_DRAFTS, st({ showIgnored: true }), "drafts"),
-    0,
-  );
+test("revealDelta: Ignored keeps its 2 rows whatever Drafts says", () =>
   assert.strictEqual(
     prFilter.revealDelta(IGNORED_DRAFTS, st({ showDrafts: true }), "ignored"),
-    0,
-  );
-});
+    2,
+  ));
 test("revealDelta: still reports its own contribution while active", () =>
-  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st({ showDrafts: true }), "drafts"), 2));
+  assert.strictEqual(prFilter.revealDelta(IGNORED_DRAFTS, st({ showIgnored: true }), "ignored"), 2));
+
+// The bug report's shape: one plain draft, one ignored draft. Drafts adds the
+// plain one only.
+const DRAFT_AND_IGNORED_DRAFT = [
+  mkPr({ isDraft: true }),
+  mkPr({ isDraft: true, isIgnored: true }),
+];
+test("filterPrs: Drafts shows your drafts, not the one you ignored", () =>
+  assert.strictEqual(prFilter.filterPrs(DRAFT_AND_IGNORED_DRAFT, st({ showDrafts: true })).length, 1));
+test("revealDelta: Drafts counts the drafts you did not ignore", () =>
+  assert.strictEqual(prFilter.revealDelta(DRAFT_AND_IGNORED_DRAFT, st(), "drafts"), 1));
 
 // A draft can never be "Ready to merge" (mapPr sets canBeMerged = !isDraft), so
 // the badge must read 0 rather than advertise drafts the click can't surface.
 test("revealDelta: Drafts is 0 while Ready to merge is on", () =>
   assert.strictEqual(
-    prFilter.revealDelta(IGNORED_DRAFTS, st({ mergeableOnly: true }), "drafts"),
+    prFilter.revealDelta(DRAFT_AND_IGNORED_DRAFT, st({ mergeableOnly: true }), "drafts"),
     0,
   ));
 
 test("isRevealChipShown: an OFF chip whose category has rows to add renders", () => {
-  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "drafts"), true);
-  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "ignored"), true);
+  assert.strictEqual(prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st(), "drafts"), true);
+  assert.strictEqual(prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st(), "ignored"), true);
 });
+test("isRevealChipShown: Drafts is hidden when every draft is ignored", () =>
+  assert.strictEqual(prFilter.isRevealChipShown(IGNORED_DRAFTS, st(), "drafts"), false));
 test("isRevealChipShown: an OFF chip over an empty category is hidden", () => {
   assert.strictEqual(prFilter.isRevealChipShown([], st(), "drafts"), false);
   assert.strictEqual(prFilter.isRevealChipShown([], st(), "ignored"), false);
 });
 test("isRevealChipShown: an OFF chip whose rows the other filters exclude is hidden", () =>
   assert.strictEqual(
-    prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ mergeableOnly: true }), "drafts"),
+    prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ mergeableOnly: true }), "drafts"),
     false,
   ));
 // The guarantee the old "every chip always renders" rule gave: a persisted
@@ -4017,10 +4025,8 @@ test("isRevealChipShown: an ON chip renders even over an empty category", () => 
   assert.strictEqual(prFilter.isRevealChipShown([], st({ showDrafts: true }), "drafts"), true);
   assert.strictEqual(prFilter.isRevealChipShown([], st({ showIgnored: true }), "ignored"), true);
 });
-// Every draft here is also ignored, so the sibling-aware badge drops to 0 the
-// moment the other chip turns on. Visibility must not follow it, or a click on
-// Ignored mounts / unmounts Drafts next to it and the clicked chip slides away
-// from the cursor.
+// A click on one reveal chip must never mount or unmount the other, or the
+// clicked chip slides away from the cursor.
 for (const [key, sibling] of [
   ["drafts", "showIgnored"],
   ["ignored", "showDrafts"],
@@ -4028,8 +4034,8 @@ for (const [key, sibling] of [
   test(`isRevealChipShown(${key}): the sibling chip's click does not change it`, () => {
     for (const own of [false, true]) {
       const flag = key === "drafts" ? "showDrafts" : "showIgnored";
-      const off = prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ [flag]: own, [sibling]: false }), key);
-      const on = prFilter.isRevealChipShown(IGNORED_DRAFTS, st({ [flag]: own, [sibling]: true }), key);
+      const off = prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ [flag]: own, [sibling]: false }), key);
+      const on = prFilter.isRevealChipShown(DRAFT_AND_IGNORED_DRAFT, st({ [flag]: own, [sibling]: true }), key);
       assert.strictEqual(on, off);
       assert.strictEqual(on, true);
     }
@@ -4169,11 +4175,11 @@ test("filterPrs: Hide my approvals applies on top of the union", () => {
 // actually adds.
 const num = (pr) => pr.number;
 test("revealDelta: each chip adds its own category from the base state", () => {
-  assert.strictEqual(prFilter.revealDelta(MIXED, st(), "drafts"), 2);
+  assert.strictEqual(prFilter.revealDelta(MIXED, st(), "drafts"), 1);
   assert.strictEqual(prFilter.revealDelta(MIXED, st(), "ignored"), 2);
 });
-test("revealDelta: counts only what the sibling chip has not already revealed", () => {
-  assert.strictEqual(prFilter.revealDelta(MIXED, st({ showDrafts: true }), "ignored"), 1);
+test("revealDelta: the sibling chip does not change what a chip adds", () => {
+  assert.strictEqual(prFilter.revealDelta(MIXED, st({ showDrafts: true }), "ignored"), 2);
   assert.strictEqual(prFilter.revealDelta(MIXED, st({ showIgnored: true }), "drafts"), 1);
 });
 
@@ -13683,12 +13689,20 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["Read on GitHub", null, fb.url, false],
       ]);
       assert.strictEqual(choice(e, "Let the agent address it").act.feedback, true, "the one button that asks for the approval's feedback");
+      // The card is the quotes and the buttons: who said what, its points, nothing the agent checked yet.
+      assert.deepStrictEqual(e.feedback, {
+        notes: [{ login: "oleg", excerpt: "Decision: approve (minor issues).", points: [{ severity: "minor", text: "rename x", where: "" }, { severity: "major", text: "low confidence — y", where: "" }], url: fb.url }],
+        checked: null,
+      });
       // The agent off: no button that starts it.
       assert.deepStrictEqual(xOne(pr, [], { enabled: false }).choices.map((c) => c.label), ["Mark as read 👀", "Read on GitHub"]);
       // The agent checked it and nothing held: an answer, not a failure — the feedback card comes back with its words.
       const checked = sIt({ scenario: "drive", reasons: ["feedback"], state: "needsYou", drive: drive(0), result: { summary: "Neither point holds at this head.", asks: [], findings: [], authorQuestions: [], structured: true } });
       assert.deepStrictEqual(where(stage(pr, [checked])), ["mine", "you", "feedback", "Mark as read 👀", false]);
       assert.match(xOne(pr, [checked]).now, /The agent checked it and changed nothing: neither point holds at this head\.$/);
+      assert.strictEqual(xOne(pr, [checked]).feedback.checked, "The agent checked it and changed nothing: neither point holds at this head.");
+      // Any other card has none.
+      assert.strictEqual(xOne(xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true })).feedback, null);
       assert.strictEqual(view.agentNoticeTitle("needsYou", checked, null), "Approval feedback checked, nothing to change: #1");
       // A CI drive with nothing to push still couldn't do it.
       assert.strictEqual(view.resultAction({ ...checked, reasons: ["ci"] }, "mine", null).kind, "fix");
@@ -14051,6 +14065,62 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.ok(!pub.isUsableWrapperPath("C:\\Users\\VB641~1.KUV\\Temp\\bin\\pr-review-publish.sh"), "an 8.3 name with ~");
       assert.ok(!pub.isUsableWrapperPath("/Users/me/Library/Application Support/PR Dashboard/bin/pr-review-publish.sh"), "a space");
       assert.ok(!pub.isUsableWrapperPath("/tmp/bin/other.sh"));
+    });
+
+    await atest("publish plan: a review's inline comment on a line the diff doesn't have goes into its body — GitHub refused the whole review over one (#327, 422)", async () => {
+      // directives.mjs changes lines 55-64 and 399-431; the review's Major sat on 634.
+      const patch = "@@ -55,3 +55,4 @@ x\n a\n-b\n+c\n+d\n e\n@@ -396,2 +399,3 @@ y\n f\n+g\n h";
+      const diff = pub.diffLinesOf([{ filename: "dir.mjs", patch }, { filename: "img.png" }, { filename: 42 }]);
+      assert.deepStrictEqual([...diff.get("dir.mjs").right], [55, 56, 57, 58, 399, 400, 401]);
+      assert.deepStrictEqual([...diff.get("dir.mjs").left], [55, 56, 57, 396, 397]);
+      assert.strictEqual(diff.get("img.png"), null, "no patch: its lines are unknown");
+      const inDiff = (c) => pub.commentInDiff({ path: "dir.mjs", body: "x", ...c }, diff);
+      for (const [c, want] of [
+        [{ line: 56 }, true],
+        [{ line: 634 }, false],
+        [{ line: 56, side: "LEFT" }, true],
+        [{ line: 58, side: "LEFT" }, false],
+        [{ startLine: 55, line: 58 }, true],
+        [{ startLine: 300, line: 400 }, false],
+        [{ subjectType: "file" }, true],
+        [{ path: "img.png", line: 9 }, true],
+        [{ path: "other.ts", line: 1 }, false],
+      ]) assert.strictEqual(inDiff(c), want, JSON.stringify(c));
+      assert.strictEqual(pub.commentInDiff({ path: "nowhere.ts", line: 1, body: "x" }, undefined), true, "no diff known: inline as before");
+
+      const steps = [{ kind: "review", event: "REQUEST_CHANGES", body: "Request changes.", commitId: SHA, comments: [{ path: "dir.mjs", line: 56, body: "in the diff" }, { path: "dir.mjs", line: 634, body: "Major: the regex over-matches." }] }];
+      const ctx = { repo: "a/b", number: 7, signature: "— sig", holdApprove: false, diffLines: diff };
+      const [req] = pub.planRequests(steps, ctx);
+      assert.deepStrictEqual(req.body.comments, [{ path: "dir.mjs", line: 56, body: "in the diff" }]);
+      assert.strictEqual(req.body.body, "Request changes.\n\n**Outside the diff** — GitHub takes inline comments only on lines the PR changes:\n\n`dir.mjs:634`\n\nMajor: the regex over-matches.\n\n— sig");
+      assert.strictEqual(pub.planRequests(steps, { ...ctx, diffLines: undefined })[0].body.comments.length, 2, "unknown diff: both stay inline");
+      // The automatic-verdict note still ends the body, after the moved comment.
+      const none = () => ({ autoApproveReviews: false, autoRequestChangesReviews: false });
+      assert.match(pub.planRequests(steps, { ...ctx, currentReviewConsent: none })[0].body.body, /over-matches\.\n\n_The agent would request changes[^]*— sig$/);
+
+      // publishPlan reads the PR's files first, then posts the review with the comment moved.
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-offdiff-"));
+      nfsA.writeFileSync(path.join(dir, "plan.jsonl"), steps.map((x) => JSON.stringify(x)).join("\n") + "\n");
+      const calls = [];
+      const gh = async (args, opts) => {
+        calls.push(args[1]);
+        if (String(args[1]).includes("/files?")) {
+          assert.ok(args.includes("--paginate"));
+          return { code: 0, stdout: `${JSON.stringify({ filename: "dir.mjs", patch })}\n`, stderr: "" };
+        }
+        return { code: 0, stdout: JSON.stringify({ id: 1, body: JSON.parse(opts.input) }), stderr: "" };
+      };
+      const sent = [];
+      const out = await publishMod.publishPlan(dir, "https://github.com/a/b/pull/7", { repo: "a/b", number: 7, signature: "— sig", holdApprove: false }, {}, async (args, opts) => {
+        const r = await gh(args, opts);
+        if (args[1] === "repos/a/b/pulls/7/reviews") sent.push(JSON.parse(opts.input));
+        return r;
+      });
+      assert.strictEqual(out.ok, true, out.error);
+      assert.strictEqual(calls[0], "repos/a/b/pulls/7/files?per_page=100");
+      assert.strictEqual(sent.length, 1);
+      assert.deepStrictEqual(sent[0].comments.map((c) => c.line), [56]);
+      assert.match(sent[0].body, /`dir\.mjs:634`/);
     });
 
     test("publish plan: every posted body ends with the signature; a held approve becomes a comment", () => {
@@ -15596,7 +15666,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         script: reviewWithPlan(),
         captureScript: captureJs,
         fetchPr: async () => ({ pr: { ...reviewPr(), headOid: head }, state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
         notify: (n) => notices.push([n.kind, n.item.headline]),
       });
       try {
@@ -15735,7 +15805,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           state: "OPEN",
           viewer: "me",
         }),
-        gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -15759,7 +15829,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           script: reviewWithPlan(event),
           captureScript: captureJs,
           fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-          gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
+          gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
         });
         try {
           f.agent.onSnapshot(f.snapshot);
@@ -17109,6 +17179,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.deepStrictEqual(driveM.redirectingKeys(more, "/repo/wt", ["/repo/.git"], ["/home/me/.gitconfig"], allowed), ["remote.origin.pushurl", "http.proxy", "include.path", `user.name (from ${tmpX})`]);
       const wtHelper = ["file:/repo/.git/worktrees/w/config.worktree", "credential.helper", ""].join("\0");
       assert.deepStrictEqual(driveM.redirectingKeys(wtHelper, "/repo/wt", ["/repo/.git"], [], allowed), ["credential.helper"], "a helper from another repository file is still refused");
+      // Apple's git reads a config file of its own install: its helper is not a redirect.
+      const xcode = "/Applications/Xcode.app/Contents/Developer/usr";
+      const builtin = driveM.gitBuiltinConfig(`${xcode}/libexec/git-core`);
+      assert.strictEqual(builtin, path.resolve(`${xcode}/share/git-core/gitconfig`));
+      const apple = `file:${xcode}/share/git-core/gitconfig\0credential.helper\0file:${xcode}/share/git-core/gitconfig\0init.defaultbranch\0`;
+      assert.deepStrictEqual(driveM.redirectingKeys(apple, "/repo/wt", ["/repo/.git"], [builtin]), []);
+      assert.deepStrictEqual(driveM.redirectingKeys(apple, "/repo/wt", ["/repo/.git"], []).length, 2, "a file nobody named is still refused");
     });
 
     await atest("worktrees: a run's worktree with commits not on the PR, or changed files, holds work; its git folder is found from the clone's side", async () => {
@@ -17891,7 +17968,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         },
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-        gh: async (_args, opts) => (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -19425,6 +19502,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(agentResult.resultRuleFor("review"), /never ask them anything/);
       assert.match(agentResult.resultRuleFor("brief"), /authorQuestions/);
       assert.strictEqual(agentResult.resultRuleFor("drive"), agentResult.RESULT_RULE);
+      assert.match(agentResult.RESULT_RULE, /Each question in asks also goes in that message above the block/, "a resumed session shows its question in words, not only as JSON");
       // A result stored before the rule reads the same way.
       const old = agentResult.resultCard({ scenario: "rereview", result: { summary: "s", asks: [{ question: "Keep it?", options: [] }], findings: [], structured: true } });
       assert.deepStrictEqual([old.asks, old.authorQuestions], [[], ["Keep it?"]]);
@@ -19501,7 +19579,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // The push lands a minute ahead: no settling wait, so the re-review it brings starts at once.
         agent: { limits: { settleMinutes: 0 } },
         fetchPr: async () => ({ pr: { ...big, headOid: head }, state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);
@@ -19620,7 +19698,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         script: reviewWithPlan("REQUEST_CHANGES"),
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
-        gh: async (args, opts) => (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push({ args, body: JSON.parse(opts.input) }), { code: 0, stdout: "{}", stderr: "" }),
       });
       try {
         f.agent.onSnapshot(f.snapshot);

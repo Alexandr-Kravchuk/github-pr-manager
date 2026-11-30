@@ -47,7 +47,9 @@ export const RESULT_RULE =
   '{"summary": one sentence (under 200 characters) on what you found or did and what it means for the user, ' +
   '"asks": the questions only the user can answer before this moves on, each {"question": one or two sentences, "options": up to 4 short answers, or [] for a free answer}, ' +
   '"findings": the issues worth the user\'s attention, most severe first, each {"severity": "blocker" | "major" | "minor" | "note", "text": one line, "where": "path:line" or ""}}. ' +
-  "Use [] where there is nothing; keep the rest of your message above the block as usual.";
+  "Use [] where there is nothing; keep the rest of your message above the block as usual. " +
+  // Open in Claude resumes the session in a terminal, where the block is raw JSON and the card's buttons don't exist.
+  "Each question in asks also goes in that message above the block, under a line that says it needs the user's answer, with its options.";
 
 /**
  * The rule for a run's kind. On a PR the user reviews, the user is the
