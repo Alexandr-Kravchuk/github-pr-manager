@@ -2306,7 +2306,9 @@ export function createAgent(deps: AgentDeps): Agent {
       markInterrupted(item, item.finishedAt, `${limit.limitName ?? "Claude's usage limit"} refused it`);
       item.usageRefused = true;
     } else if (workflowStopped) {
-      fail("The review didn't run", `${workflowStopped.charAt(0).toUpperCase()}${workflowStopped.slice(1)} — nothing was reviewed or posted.`);
+      // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
+      const atPreflight = workflowStopped.includes("stopped at preflight");
+      fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${workflowStopped.charAt(0).toUpperCase()}${workflowStopped.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
     } else if (result && !result.isError && result.subtype === "success") {
       item.state = "needsYou";
       // The card's summary, questions and findings; the rest is the full report.

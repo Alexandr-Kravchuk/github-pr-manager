@@ -12697,7 +12697,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       };
       for (const [what, script, headline] of [
         ["aborted", run(out), "The review didn't run"],
-        ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't run"],
+        ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't finish"],
         ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
       ]) {
         const f = agentFixture({ script });
@@ -12706,10 +12706,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           await until(() => only(f).some((i) => i.state === "done" || i.state === "error"));
           const [item] = only(f);
           assert.strictEqual(item.headline, headline, what);
-          if (headline !== "The review didn't run") continue;
+          if (!headline.startsWith("The review didn't")) continue;
           assert.strictEqual(item.state, "error", what);
           assert.ok(item.retryAt, `${what}: tried once more by itself`);
           if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
+          if (what === "failed") assert.match(item.error, /^The review workflow failed — nothing was posted\.$/, "past the preflight its reviewers may have run");
           assert.strictEqual(view.approvableReview(item, { ...f.snapshot.pullRequests[0] }), false, `${what}: no Approve`);
         } finally {
           f.agent.stop();
