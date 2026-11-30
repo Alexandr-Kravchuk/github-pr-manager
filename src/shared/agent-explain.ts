@@ -86,6 +86,12 @@ export interface BoardEntry {
   progress: { step: string; done: number; total: number; activity: string | null } | null;
   /** In the line, its place (1 = next). */
   place: number;
+  /**
+   * Your Claude session holds the PR and the agent waits for it: the card is
+   * this one line (what is wrong with the PR) plus the session's name, its
+   * buttons and one hint — the full card hid which session it meant.
+   */
+  heldBySession?: string;
 }
 
 export interface ExplainedBoard {
@@ -655,5 +661,6 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     next,
     progress,
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
+    ...(owner === "you" && sessionOnIt && choices[0]?.control === "session" ? { heldBySession: stageLine(stage, pr) || "Your PR" } : {}),
   };
 }

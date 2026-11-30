@@ -322,39 +322,64 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         <button type="button" onClick={onOpen} className="text-left text-base font-semibold text-fg hover:text-sky-700 hover:underline dark:hover:text-sky-300">
           {e.title}
         </button>
-        <Row label="What happened">
-          <p className="text-sm text-fg">{e.now}</p>
-        </Row>
-        <ReadThis e={e} run={run} />
-        <Row label="Your move">
-          <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">{e.ask}</p>
-          {(kind === "decide" || (item?.needsRerun && kind === "push")) && item && e.read.asks.length > 0 && (
-            <YourCall item={item} asks={e.read.asks} canAnswer={Boolean(item.sessionId) && !item.needsRerun} run={run} />
-          )}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
-            {rest.map((c) => (
-              <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
-            ))}
-          </div>
-          {notice && (
-            <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
-              {notice}
-            </div>
-          )}
-          {primary && (
-            <p className="mt-2 text-xs text-fg-muted">
-              <span className="font-medium text-fg-secondary">{primary.label}:</span> {primary.does}
-            </p>
-          )}
-        </Row>
-        {e.next && (
-          <Row label="Then">
-            <p className="text-sm text-fg-muted">{e.next}</p>
-          </Row>
+        {e.heldBySession !== undefined ? (
+          <SessionHeld e={e} run={run} />
+        ) : (
+          <>
+            <Row label="What happened">
+              <p className="text-sm text-fg">{e.now}</p>
+            </Row>
+            <ReadThis e={e} run={run} />
+            <Row label="Your move">
+              <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">{e.ask}</p>
+              {(kind === "decide" || (item?.needsRerun && kind === "push")) && item && e.read.asks.length > 0 && (
+                <YourCall item={item} asks={e.read.asks} canAnswer={Boolean(item.sessionId) && !item.needsRerun} run={run} />
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+                {rest.map((c) => (
+                  <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+                ))}
+              </div>
+              {notice && (
+                <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+                  {notice}
+                </div>
+              )}
+              {primary && (
+                <p className="mt-2 text-xs text-fg-muted">
+                  <span className="font-medium text-fg-secondary">{primary.label}:</span> {primary.does}
+                </p>
+              )}
+            </Row>
+            {e.next && (
+              <Row label="Then">
+                <p className="text-sm text-fg-muted">{e.next}</p>
+              </Row>
+            )}
+          </>
         )}
       </div>
     </article>
+  );
+}
+
+/** Your Claude session holds the PR: what is wrong with it, which session, its buttons — and how to hand it to the agent. */
+function SessionHeld({ e, run }: { e: BoardEntry; run: Run }) {
+  const all = useContext(ClaudeSessionsContext);
+  const session = e.pr ? shownSession(sessionsForPr(e.pr, all)) : undefined;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-fg">
+        {e.heldBySession}. Your session {session ? <span className="font-semibold">“{session.name}”</span> : "in Claude"} holds this PR, so the agent waits.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {e.choices.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={e.item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      <p className="text-xs text-fg-muted">Archive the session to hand the PR to the agent.</p>
+    </div>
   );
 }
 

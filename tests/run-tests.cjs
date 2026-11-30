@@ -13531,6 +13531,17 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["Open on GitHub", null, false],
       ]);
       assert.strictEqual(e.next, "CI runs again on your push. Once you archive the session, the agent can take this PR again.");
+      assert.strictEqual(e.heldBySession, "Conflicts with the base branch", "the card is one line: what is wrong, then which session holds it");
+    });
+
+    test("agent board words: a card the agent can act on, or one that isn't yours, is not the session's short card", () => {
+      const view2 = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+      const free = xPr({ id: "K", hasConflicts: true });
+      assert.strictEqual(xOne(free).heldBySession, undefined);
+      const reviewed = xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true });
+      const e = ex.explainBoard([reviewed], [reviewed], xState([]), { today: sToday, idle: { R: "yours — " + view2.OWN_SESSION_WHY.toLowerCase() } }).entries[0];
+      assert.strictEqual(e.choices[0].control, "session");
+      assert.ok(e.heldBySession, "a review your session holds is short too");
     });
 
     test("agent board words: the agent's review of this head found nothing blocking — Approve on the card, not a trip to GitHub", () => {
