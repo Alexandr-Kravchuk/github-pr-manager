@@ -1219,7 +1219,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   wrapper `publish: true` and the wrapper as `publishCommand` — since
   creatio-development 1.7.214 a review with neither `publish` nor `dryRun`
   is a chat review that hands the wrapper nothing, and `dryRun: false` alone
-  no longer publishes —
+  no longer publishes — `approve: true` pinned to the run's head
+  (`approveHeadSha`; the workflow never approves without it, and since the
+  app spelled the args out no agent review approved until it was passed —
+  the opt-ins above still decide what goes out),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

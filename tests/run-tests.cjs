@@ -10991,10 +10991,18 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
 
     test("agent rules: a review whose skill has a workflow only orchestrates it — the whole call spelled out, then the turn ends; no task list, no tool rules of a reviewer", () => {
       const folder = { wrapperPath: "C:\\T\\bin\\pr-review-publish.sh", outDir: "C:\\T\\out" };
-      const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review" };
+      const head = "0123456789abcdef0123456789abcdef01234567";
+      const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review", key: `PR_1|review|${head}` };
       const args = agentCore.reviewWorkflowArgs(item, folder, { sonnetReviewers: true, sonnetWorkflow: false });
       // publish: true — since creatio-development 1.7.214 a PR review without it is a chat review: dryRun, nothing reaches the wrapper.
-      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, reviewerModel: "sonnet" });
+      // approve: true, pinned to the run's head — the workflow never approves without it; the app's opt-ins decide what goes out.
+      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, approve: true, approveHeadSha: head, reviewerModel: "sonnet" });
+      // A key with no full commit id approves nothing.
+      for (const key of ["PR_1|review|-", "PR_1|review|0123abc", "PR_1|review"]) {
+        const a = agentCore.reviewWorkflowArgs({ ...item, key }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
+        assert.ok(!("approve" in a) && !("approveHeadSha" in a), key);
+      }
+      // Without the wrapper the run is dry, and approves nothing either.
       assert.deepStrictEqual(agentCore.reviewWorkflowArgs({ ...item, scenario: "rereview", threadsOnly: true }, null, { sonnetReviewers: false, sonnetWorkflow: true }), {
         pr: item.url,
         dryRun: true,
