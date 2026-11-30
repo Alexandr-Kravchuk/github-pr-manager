@@ -13678,12 +13678,20 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["Read on GitHub", null, fb.url, false],
       ]);
       assert.strictEqual(choice(e, "Let the agent address it").act.feedback, true, "the one button that asks for the approval's feedback");
+      // The card is the quotes and the buttons: who said what, its points, nothing the agent checked yet.
+      assert.deepStrictEqual(e.feedback, {
+        notes: [{ login: "oleg", excerpt: "Decision: approve (minor issues).", points: [{ severity: "minor", text: "rename x", where: "" }, { severity: "major", text: "low confidence — y", where: "" }], url: fb.url }],
+        checked: null,
+      });
       // The agent off: no button that starts it.
       assert.deepStrictEqual(xOne(pr, [], { enabled: false }).choices.map((c) => c.label), ["Mark as read 👀", "Read on GitHub"]);
       // The agent checked it and nothing held: an answer, not a failure — the feedback card comes back with its words.
       const checked = sIt({ scenario: "drive", reasons: ["feedback"], state: "needsYou", drive: drive(0), result: { summary: "Neither point holds at this head.", asks: [], findings: [], authorQuestions: [], structured: true } });
       assert.deepStrictEqual(where(stage(pr, [checked])), ["mine", "you", "feedback", "Mark as read 👀", false]);
       assert.match(xOne(pr, [checked]).now, /The agent checked it and changed nothing: neither point holds at this head\.$/);
+      assert.strictEqual(xOne(pr, [checked]).feedback.checked, "The agent checked it and changed nothing: neither point holds at this head.");
+      // Any other card has none.
+      assert.strictEqual(xOne(xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true })).feedback, null);
       assert.strictEqual(view.agentNoticeTitle("needsYou", checked, null), "Approval feedback checked, nothing to change: #1");
       // A CI drive with nothing to push still couldn't do it.
       assert.strictEqual(view.resultAction({ ...checked, reasons: ["ci"] }, "mine", null).kind, "fix");
