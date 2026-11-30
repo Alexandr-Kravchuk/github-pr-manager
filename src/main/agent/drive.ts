@@ -231,6 +231,19 @@ export async function gitFingerprint(git: GitRunner, place: GitPlace, commonDir:
 }
 
 /**
+ * The config file a git build ships with, beside its programs: git's
+ * `$(prefix)/share/git-core/gitconfig` for an exec path of
+ * `$(prefix)/libexec/git-core`. Apple's git reads one in Xcode (or the
+ * Command Line Tools) that sets `credential.helper=osxkeychain`; its
+ * `--show-scope` says "unknown", and `git var GIT_CONFIG_SYSTEM` names
+ * /etc/gitconfig instead. Not trusting it refused every push place after a
+ * restart on a Mac with Apple's git.
+ */
+export function gitBuiltinConfig(execPath: string): string {
+  return path.resolve(execPath, "..", "..", "share", "git-core", "gitconfig");
+}
+
+/**
  * Settings in the repository's own config that would send a push somewhere
  * else or start a program for it — `url.<x>.insteadOf`/`pushInsteadOf`
  * rewrite even a URL given outright, `core.sshCommand`/`core.gitProxy` run

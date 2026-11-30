@@ -78,7 +78,7 @@ import {
 import { execFileSync } from "node:child_process";
 
 import { launcherEnv } from "../../shared/claude-launch";
-import { collectDrive, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
+import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
 import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type Spawner } from "./runner";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
 import { approveAgainRequest, approveRequest, checkBaseOnly, checkReapproval, markReadRequest, reapproveRequest, reaskRequest, unmarkReadRequest } from "./reapprove";
@@ -2609,7 +2609,13 @@ export function createAgent(deps: AgentDeps): Agent {
       isAgentClone(deps.dir, checkout) &&
       (await withNoHooks((h) => git([...safeGit(h), "config", "--file", cloneConfig, "--get-all", "credential.helper"], checkout)).catch(() => "")) ===
         `\n${GH_HELPER}\n`;
+    // The config file git ships with (Apple's git: Xcode's `share/git-core/gitconfig`,
+    // osxkeychain's helper in it): installed with git itself, as much yours as /etc/gitconfig.
+    const builtin = await git(["--exec-path"], checkout)
+      .then((o) => (o.trim() ? [gitBuiltinConfig(o.trim())] : []))
+      .catch(() => []);
     const redirects = redirectingKeys(origins, dir, [commonDir, worktreeGitDir, dir], [
+      ...builtin,
       path.join(home, ".gitconfig"),
       path.join(xdg, "git", "config"),
       "/etc/gitconfig",
