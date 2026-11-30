@@ -3182,23 +3182,9 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
     const list = [spr(3), spr(1), spr(2)];
     assert.strictEqual(prGroup.orderStacks(list), list);
   });
-  // Exercise the actual grouping memo, including its numeric sort: testing
-  // orderStacks alone missed the later sort that split stacks again.
-  const appSource = require("node:fs").readFileSync(path.join(__dirname, "../src/renderer/src/App.tsx"), "utf8");
-  const groupingBody = appSource.match(/const groups = useMemo<Group\[\] \| null>\(\(\) => \{([\s\S]*?)\}, \[sorted, groupBy, viewMode, sortBy\]\);/);
-  assert.ok(groupingBody, "App.tsx grouping memo is available for regression tests");
-  const ts = require("typescript");
-  const groupingJs = ts.transpile(groupingBody[1], { target: ts.ScriptTarget.ES2022 });
-  const groupPrs = new Function(
-    "sorted", "groupBy", "viewMode", "sortBy", "helpers",
-    `const { orderStacks, supportsGrouping, parentGroupKeys, groupKeyOf, groupLabel } = helpers;
-     const OTHER_GROUP_KEY = "other";
-     ${groupingJs}`,
-  );
-  const groupingHelpers = {
-    ...prGroup,
-    supportsGrouping: require("../dist/main/shared/view-mode.js").supportsGrouping,
-  };
+  // Exercise the real grouping (App.tsx's memo is one call to it), including
+  // its numeric sort: testing orderStacks alone missed the later sort that
+  // split stacks again.
   for (const [scenario, members, expected] of [
     ["keeps native stack members adjacent", [spr(10, [7, 1]), spr(11), spr(12, [7, 2])], [10, 12, 11]],
     ["uses stack position before PR number", [spr(10, [7, 2]), spr(11), spr(12, [7, 1])], [12, 10, 11]],
@@ -3213,7 +3199,7 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
       const prs = members.map((p) => ({ ...p, id: `pr${p.number}`, issueKey: "ENG-1", parentKey: "ENG-2" }));
       for (const view of ["roomy", "compact"]) {
         for (const mode of ["repo", "issue", "parent"]) {
-          const groups = groupPrs(prGroup.orderStacks(prs), mode, view, "name", groupingHelpers);
+          const groups = prGroup.groupPrs(prGroup.orderStacks(prs), mode, "none", true);
           assert.deepStrictEqual(groups.map((g) => g.prs.map((p) => p.number)), [expected], `${view}/${mode}`);
           assert.deepStrictEqual(prs.map((p) => p.number), members.map((p) => p.number), "does not mutate input");
         }
@@ -3340,6 +3326,91 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
     ));
   test("groupLabel: an empty cluster is just the key (no crash, no separator)", () =>
     assert.strictEqual(prGroup.groupLabel("ENG-93374", [], "issue"), "ENG-93374"));
+}
+
+// --- pr-group: group by X, then by Y ------------------------------------------
+{
+  const prGroup = require(path.join(__dirname, "../dist/main/shared/pr-group.js"));
+  const OTHER = prGroup.OTHER_GROUP_KEY;
+  const gp = (id, number, repo, issueKey, parentKey = null) => ({
+    id, number, hostLabel: "GH", repo, stack: null,
+    issueKey, issueSummary: null, parentKey, parentSummary: null, grandparentKey: null, grandparentSummary: null,
+  });
+  const shape = (groups) =>
+    groups.map((g) => ({
+      id: g.id,
+      prs: g.prs.map((p) => p.id),
+      ...(g.subgroups ? { subs: shape(g.subgroups) } : {}),
+    }));
+
+  test("groupPrs: none -> no groups at all", () =>
+    assert.strictEqual(prGroup.groupPrs([gp("a", 1, "r1", "S-1")], "none", "parent"), null));
+
+  test("groupPrs: repo then parent task splits each repo by its Jira clusters", () => {
+    const prs = [
+      gp("a", 1, "r1", "S-1", "T-1"),
+      gp("b", 2, "r1", "S-2", "T-1"),
+      gp("c", 3, "r1", "S-3", "T-9"),
+      gp("d", 4, "r2", "S-4", "T-2"),
+      gp("e", 5, "r2", "S-5", "T-2"),
+      gp("f", 6, "r2", "S-6", "T-3"),
+      gp("g", 7, "r2", "S-7", "T-3"),
+    ];
+    assert.deepStrictEqual(shape(prGroup.groupPrs(prs, "repo", "parent")), [
+      { id: "GH/r1", prs: ["a", "b", "c"], subs: [
+        { id: "GH/r1›T-1", prs: ["a", "b"] },
+        { id: `GH/r1›${OTHER}`, prs: ["c"] },
+      ] },
+      { id: "GH/r2", prs: ["d", "e", "f", "g"], subs: [
+        { id: "GH/r2›T-2", prs: ["d", "e"] },
+        { id: "GH/r2›T-3", prs: ["f", "g"] },
+      ] },
+    ]);
+  });
+
+  test("groupPrs: a split into one subgroup stays flat (all Other, or all one key)", () => {
+    const prs = [gp("a", 1, "r1", "S-1", "T-1"), gp("b", 2, "r1", "S-2", "T-1"), gp("c", 3, "r2", "S-3", "T-8")];
+    const groups = prGroup.groupPrs(prs, "repo", "parent");
+    assert.strictEqual(groups[0].subgroups, undefined); // r1: everything under T-1
+    assert.strictEqual(groups[1].subgroups, undefined); // r2: one PR, all "Other"
+  });
+
+  test("groupPrs: then by the same axis is no split", () => {
+    const prs = [gp("a", 1, "r1", "S-1"), gp("b", 2, "r2", "S-2")];
+    assert.ok(prGroup.groupPrs(prs, "repo", "repo").every((g) => g.subgroups === undefined));
+  });
+
+  test("groupPrs: the parent hierarchy is read from the whole list, not one repo's PRs", () => {
+    // r1 holds two subtasks of different tasks; only a PR in r2 says both tasks
+    // sit under epic E-1, so within r1 they still cluster under E-1.
+    const prs = [
+      gp("a", 1, "r1", "S-1", "T-1"),
+      gp("b", 2, "r1", "S-2", "T-2"),
+      gp("c", 3, "r1", "S-9", null),
+      gp("x", 4, "r2", "T-1", "E-1"),
+      gp("y", 5, "r2", "T-2", "E-1"),
+    ];
+    const r1 = prGroup.groupPrs(prs, "repo", "parent")[0];
+    assert.deepStrictEqual(shape(r1.subgroups), [
+      { id: "GH/r1›E-1", prs: ["a", "b"] },
+      { id: `GH/r1›${OTHER}`, prs: ["c"] },
+    ]);
+  });
+
+  test("groupPrs: issue then repo keeps the issue key on the group and the repo on the subgroup", () => {
+    const prs = [gp("a", 1, "r1", "S-1"), gp("b", 2, "r2", "S-1")];
+    const [g] = prGroup.groupPrs(prs, "issue", "repo");
+    assert.strictEqual(g.key, "S-1");
+    assert.strictEqual(g.mode, "issue");
+    assert.deepStrictEqual(g.subgroups.map((s) => [s.key, s.mode, s.label]), [["GH/r1", "repo", "r1"], ["GH/r2", "repo", "r2"]]);
+  });
+
+  test("groupPrs: by number orders every leaf, subgroups included", () => {
+    const prs = [gp("b", 9, "r1", "S-1", "T-1"), gp("a", 2, "r1", "S-2", "T-1"), gp("c", 5, "r1", "S-3", "T-2"), gp("d", 1, "r1", "S-4", "T-2")];
+    const [g] = prGroup.groupPrs(prs, "repo", "parent", true);
+    assert.deepStrictEqual(g.prs.map((p) => p.number), [1, 2, 5, 9]);
+    assert.deepStrictEqual(g.subgroups.map((s) => s.prs.map((p) => p.number)), [[2, 9], [1, 5]]);
+  });
 }
 
 // --- view-mode: the display-variant switch -----------------------------------
