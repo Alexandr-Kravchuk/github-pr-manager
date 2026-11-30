@@ -2681,11 +2681,13 @@ export function createAgent(deps: AgentDeps): Agent {
         if (stale()) return;
         if ("error" in got) error = got.error;
         else {
+          // An earlier start that couldn't read it left its "couldn't be read" line: gone with the reason.
+          const wasUnread = Boolean(item.localWork);
           item.drive = got.drive;
           item.needsRerun = undefined;
           item.localWork = undefined;
           const n = got.drive.commits.length;
-          if ((item.result?.asks.length ?? 0) === 0 && n > 0) item.headline = `Would push ${n} commit${n === 1 ? "" : "s"}: ${got.drive.commits[n - 1].subject}`;
+          if (((item.result?.asks.length ?? 0) === 0 || wasUnread) && n > 0) item.headline = `Would push ${n} commit${n === 1 ? "" : "s"}: ${got.drive.commits[n - 1].subject}`;
           logRun(item, "recovered", { detail: `${n} commit(s)`, headOid: got.drive.head });
         }
       } catch (e) {
