@@ -3137,6 +3137,7 @@ export function createAgent(deps: AgentDeps): Agent {
     item.state = "done";
     const held = holdApprove && item.plan.event === "APPROVE";
     const consentHeld = out.consentHeld;
+    if (consentHeld && !held) item.verdictHeld = consentHeld;
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
       : consentHeld

@@ -1298,6 +1298,12 @@ export interface AgentItem {
   planEdited?: boolean;
   /** The plan is on GitHub. */
   published?: boolean;
+  /**
+   * The verdict the review would have posted, sent as a comment instead
+   * because its automatic opt-in is off (Settings › Integrations › Claude).
+   * The verdict is then yours: the Board offers it (`heldVerdictRun`).
+   */
+  verdictHeld?: "APPROVE" | "REQUEST_CHANGES";
   /** A merge offer: the methods the repository allows and the one the button uses. */
   mergeMethods?: { suggested: MergeMethod | null; allowed: MergeMethod[] };
   mergeMethod?: MergeMethod;

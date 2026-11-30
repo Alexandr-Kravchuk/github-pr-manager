@@ -322,6 +322,43 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         <button type="button" onClick={onOpen} className="text-left text-base font-semibold text-fg hover:text-sky-700 hover:underline dark:hover:text-sky-300">
           {e.title}
         </button>
+        {e.compact ? (
+          <CompactDecision e={e} primary={primary} rest={rest} run={run} notice={notice} />
+        ) : (
+          <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
+        )}
+      </div>
+    </article>
+  );
+}
+
+/** A short card (`BoardEntry.compact`): one line, the findings, the buttons — each explains itself in its tooltip. */
+function CompactDecision({ e, primary, rest, run, notice }: { e: BoardEntry; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null }) {
+  const item = e.item;
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-fg">{e.now}</p>
+      {e.read.findings.length > 0 && <FindingsList findings={e.read.findings} />}
+      <div className="flex flex-wrap items-center gap-2">
+        {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+        {rest.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      {notice && (
+        <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The open card's rows: what happened, what to read, your move, what comes next. */
+function DecisionBody({ e, primary, rest, run, notice, kind }: { e: BoardEntry; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null; kind: string | null }) {
+  const item = e.item;
+  return (
+    <>
         <Row label="What happened">
           <p className="text-sm text-fg">{e.now}</p>
         </Row>
@@ -353,8 +390,7 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
             <p className="text-sm text-fg-muted">{e.next}</p>
           </Row>
         )}
-      </div>
-    </article>
+    </>
   );
 }
 

@@ -588,8 +588,10 @@ export function approvalStands(pr: Pick<PullRequest, "viewerApproved" | "viewerR
 export function approvableReview(item: AgentItem | null | undefined, pr: PullRequest | null | undefined): boolean {
   if (!item || !pr?.headOid || pr.isDraft || laneOfPr(pr) !== "review") return false;
   if (item.scenario !== "review" && item.scenario !== "rereview") return false;
-  // Done with nothing to post: no plan, nothing sent, not cut short.
-  if (item.state !== "done" || item.interrupted || item.published || item.plan) return false;
+  // Done with nothing to post: no plan, nothing sent, not cut short — or its
+  // review went out as a comment only because automatic Approve is off.
+  if (item.state !== "done" || item.interrupted) return false;
+  if (!(item.published && heldVerdictOf(item) === "APPROVE") && (item.published || item.plan)) return false;
   if (keyHead(item.key) !== pr.headOid) return false;
   const res = resultCard(item);
   if (!res?.structured || res.asks.length > 0 || res.authorQuestions.length > 0) return false;
@@ -610,6 +612,36 @@ export function approvableReview(item: AgentItem | null | undefined, pr: PullReq
  * again, long after the run, and would reorder them.
  */
 export function approvableRun(items: readonly AgentItem[], pr: PullRequest): AgentItem | null {
+  const latest = latestReviewOfHead(items, pr);
+  return latest && approvableReview(latest, pr) ? latest : null;
+}
+
+/**
+ * The agent's latest review of the PR's head when it went out as a comment
+ * only because its verdict's automatic opt-in is off (`verdictHeld`): the
+ * review is on GitHub, the verdict is yours. Its card names the verdict and
+ * offers it — Approve in one click when `approvableReview` allows, else on
+ * GitHub — never another review of the same head.
+ */
+export function heldVerdictRun(items: readonly AgentItem[], pr: PullRequest): AgentItem | null {
+  const latest = latestReviewOfHead(items, pr);
+  return latest?.published && heldVerdictOf(latest) ? latest : null;
+}
+
+/**
+ * The verdict a published review held back (`verdictHeld`), or — for a run
+ * published before that field existed — the one its headline names. The
+ * headline is the app's own words, written at publish, never the model's.
+ */
+export function heldVerdictOf(item: AgentItem): "APPROVE" | "REQUEST_CHANGES" | null {
+  if (item.verdictHeld) return item.verdictHeld;
+  if (!item.published) return null;
+  const m = /^Published: .*\((approve|request changes) held: automatic publication is off in Settings\)$/.exec(item.headline);
+  return m ? (m[1] === "approve" ? "APPROVE" : "REQUEST_CHANGES") : null;
+}
+
+/** The latest review run of the PR's head (`approvableRun` says why "latest" is by start), not one closed as housekeeping. */
+function latestReviewOfHead(items: readonly AgentItem[], pr: PullRequest): AgentItem | null {
   if (!pr.headOid) return null;
   const began = (i: AgentItem) => i.startedAt ?? i.queuedAt;
   let latest: AgentItem | null = null;
@@ -620,7 +652,7 @@ export function approvableRun(items: readonly AgentItem[], pr: PullRequest): Age
     if (!latest || began(i) > began(latest)) latest = i;
   }
   // A run closed as housekeeping is no review to approve on, though it posted nothing.
-  return latest && !isQuiet(latest) && approvableReview(latest, pr) ? latest : null;
+  return latest && !isQuiet(latest) ? latest : null;
 }
 
 /** Your PR is ready to merge as GitHub sees it. */
@@ -798,7 +830,7 @@ export function boardStage(pr: PullRequest | null, items: readonly AgentItem[], 
   if (isReviewDue(pr)) {
     const again = pr.viewerHasReviewed || pr.myReReviewDue;
     // The agent's review of this very head carries the card whatever day it ran: what it found, and the Approve that rests on it.
-    const review = approvableRun(items, pr);
+    const review = approvableRun(items, pr) ?? heldVerdictRun(items, pr);
     return card("you", pr.updatedAt, { kind: again ? "rereview" : "review", label: "Open on GitHub" }, review ? { item: review, note: review.headline } : {});
   }
   if (pr.viewerApproved) {

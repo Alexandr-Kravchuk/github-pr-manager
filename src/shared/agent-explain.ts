@@ -15,7 +15,9 @@ import {
   feedbackFrom,
   isFeedbackOnly,
   isNoCheckoutWhy,
+  heldVerdictOf,
   isOwnSessionWhy,
+  keyHead,
   queueOrder,
   runFor,
   stageColumns,
@@ -86,6 +88,12 @@ export interface BoardEntry {
   progress: { step: string; done: number; total: number; activity: string | null } | null;
   /** In the line, its place (1 = next). */
   place: number;
+  /**
+   * A short card: what happened in one line, the findings, the buttons — no
+   * rows, no "then". The agent's review is on GitHub as a comment and the
+   * verdict it held back is yours (`heldVerdictRun`).
+   */
+  compact: boolean;
 }
 
 export interface ExplainedBoard {
@@ -212,6 +220,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
   let choices: BoardChoice[] = [];
   let next = "";
   let progress: BoardEntry["progress"] = null;
+  let compact = false;
 
   if (stage.column === "agent") {
     owner = "agent";
@@ -520,6 +529,26 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
               act: { type: "enqueue", prId, clone: true },
             }
           : { label: again ? "Let the agent re-review" : "Let the agent review", does: "The agent starts now; its draft comes back here. Nothing is posted until you send it.", act: { type: "enqueue", prId } };
+        // The review is on GitHub as a comment; the verdict it held back is yours — never another review of the same head.
+        const verdict = item?.published && pr?.headOid && keyHead(item.key) === pr.headOid ? heldVerdictOf(item) : null;
+        if (item && verdict) {
+          compact = true;
+          const word = verdict === "APPROVE" ? "approve" : "request changes";
+          now = `The agent's review is on GitHub as a comment. It would ${word} — automatic ${verdict === "APPROVE" ? "Approve" : "Request changes"} is off, so the verdict is yours.`;
+          ask = null;
+          next = "";
+          const notNow: BoardChoice = { label: verdict === "APPROVE" ? "Not approving" : "Leave it as a comment", does: "Sets this card aside until something on the PR changes.", act: { type: "notNow", prId } };
+          const onGitHub = (label: string): BoardChoice => ({ label, does: "Opens the PR's changes on GitHub, where you submit your review.", url: `${url}/files` });
+          choices =
+            verdict === "APPROVE" && approvableReview(item, pr)
+              ? [
+                  { label: "Approve", primary: true, does: "Posts your approval of this commit on GitHub under your name: one line, signed by the agent.", act: { type: "approve", runId } },
+                  onGitHub("Open on GitHub"),
+                  notNow,
+                ]
+              : [{ ...onGitHub(verdict === "APPROVE" ? "Approve on GitHub" : "Request changes on GitHub"), primary: true }, notNow];
+          break;
+        }
         // The agent's review of this very head found nothing blocking and had nothing to post: the approval is one click here, not a trip to GitHub.
         if (item && approvableReview(item, pr)) {
           const left = read.findings.length;
@@ -655,5 +684,6 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     next,
     progress,
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
+    compact,
   };
 }
