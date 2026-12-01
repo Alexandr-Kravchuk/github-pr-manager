@@ -11,13 +11,28 @@ import path from "node:path";
 const MAX_BYTES = 256 * 1024;
 
 let logFile: string | null = null;
+let pollLogFile: string | null = null;
 
-/** Where the log goes; nothing is written before this is called. */
+/** Where the logs go; nothing is written before this is called. */
 export function initDiagLog(dir: string): void {
   logFile = path.join(dir, "main.log");
+  pollLogFile = path.join(dir, "poll.log");
 }
 
 export function diag(message: string): void {
+  append(logFile, message);
+}
+
+/**
+ * `userData/poll.log`: one line per host fetch (the poller's `log`). Its own
+ * file, capped the same way, since a line a minute per host would roll the
+ * starts and settings failures out of `main.log` within a day.
+ */
+export function pollDiag(message: string): void {
+  append(pollLogFile, message);
+}
+
+function append(logFile: string | null, message: string): void {
   if (!logFile) return;
   try {
     try {

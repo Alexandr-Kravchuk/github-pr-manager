@@ -930,6 +930,17 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   app through the Start menu shortcut, with its window shown.
 - `PRD_DEBUG=1` enables main-process diagnostics; `PRD_SMOKE_EXIT_MS=<ms>` makes
   `electron .` self-quit after the renderer loads (a non-interactive boot check).
+- **When each host was really read** is `userData/poll.log` (`pollDiag`, capped
+  like `main.log`): one line per fetch — PR count, changed or `unchanged ×N`,
+  cost and budget left, the backoff and the spacing to the next fetch. Read it
+  first when the dashboard "shows a stale PR". The no-change backoff is per
+  host (`HostSlot.unchangedStreak`) and stops at ×2 while the host has a hot
+  PR (`HOT_BACKOFF_MAX_FACTOR`): CI, pushes and your own activity raise no
+  notification for you, so on your own PRs the poll is the only signal; the
+  loop also wakes for each host's notifications probe (`computeNextWakeMs`),
+  not only when a host is due, and counts only pull-request notifications (an
+  issue in a tracked repository would force a fetch every minute for nothing).
+  A wake or refresh clears every host's backoff, but never a budget hold.
 - **The PR agent's log** is `userData/agent/log.jsonl` — one JSON line per
   event, kept for Settings › Agent › Policy's retention (its "Show the log"
   opens the folder). Read it first when the agent did something odd. Every line

@@ -2300,10 +2300,11 @@ test("parsePollIntervalMs: missing/garbage falls back to 60s", () => {
 });
 
 // --- notifications: newestTrackedActivity ------------------------------------
+const PR_SUBJECT = { type: "PullRequest" };
 const items = [
-  { updated_at: "2026-07-07T10:00:00Z", repository: { full_name: "acme/widgets" } },
-  { updated_at: "2026-07-07T11:00:00Z", repository: { full_name: "other/repo" } },
-  { updated_at: "2026-07-07T09:00:00Z", repository: { full_name: "ACME/Widgets" } },
+  { updated_at: "2026-07-07T10:00:00Z", repository: { full_name: "acme/widgets" }, subject: PR_SUBJECT },
+  { updated_at: "2026-07-07T11:00:00Z", repository: { full_name: "other/repo" }, subject: PR_SUBJECT },
+  { updated_at: "2026-07-07T09:00:00Z", repository: { full_name: "ACME/Widgets" }, subject: PR_SUBJECT },
 ];
 test("newestTrackedActivity: newest updated_at among tracked repos (case-insensitive)", () =>
   assert.strictEqual(notif.newestTrackedActivity(items, ["acme/widgets"]), "2026-07-07T10:00:00Z"));
@@ -2312,6 +2313,13 @@ test("newestTrackedActivity: null when nothing tracked matches", () =>
 test("newestTrackedActivity: null on empty inputs", () => {
   assert.strictEqual(notif.newestTrackedActivity([], ["acme/widgets"]), null);
   assert.strictEqual(notif.newestTrackedActivity(items, []), null);
+});
+// The probe runs every minute now: an issue in a tracked repo forcing a
+// GraphQL fetch that cannot change a card would spend the budget for nothing.
+test("newestTrackedActivity: an issue in a tracked repo is not PR activity", () => {
+  const issue = { updated_at: "2026-07-07T12:00:00Z", repository: { full_name: "acme/widgets" }, subject: { type: "Issue" } };
+  assert.strictEqual(notif.newestTrackedActivity([issue], ["acme/widgets"]), null);
+  assert.strictEqual(notif.newestTrackedActivity([...items, issue], ["acme/widgets"]), "2026-07-07T10:00:00Z");
 });
 test("newestTrackedActivity: an allRepos host counts any PR notification, never an issue", () => {
   const mixed = [
@@ -2335,6 +2343,13 @@ test("computeIdleFactor: doubles per extra unchanged tick", () => {
 test("computeIdleFactor: capped", () => {
   assert.strictEqual(poller.computeIdleFactor(6), 16);
   assert.strictEqual(poller.computeIdleFactor(50), 16);
+});
+// A hot PR's changes (CI, a push, your own replies) raise no notification for
+// you, so only the poll brings them: its host must not back off to 16 minutes.
+test("computeIdleFactor: a host with a hot PR backs off ×2 at most", () => {
+  assert.strictEqual(poller.computeIdleFactor(2, true), 1);
+  assert.strictEqual(poller.computeIdleFactor(3, true), 2);
+  assert.strictEqual(poller.computeIdleFactor(50, true), 2);
 });
 
 // --- github: mapPr canBeMerged (merge-readiness roll-up) ---------------------
@@ -8870,6 +8885,112 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
   });
   test("computeNextWakeMs: no hosts falls back to the configured interval", () =>
     assert.strictEqual(poller.computeNextWakeMs([], 0, 1, 60_000), 60_000));
+  test("hostPrsHash: the same PRs in another order are no change", () => {
+    const base = { roles: [], checks: [], failingChecks: [], pendingChecks: [] };
+    const a = { ...base, id: "A", updatedAt: "x" };
+    const b = { ...base, id: "B", updatedAt: "y" };
+    assert.strictEqual(poller.hostPrsHash([a, b]), poller.hostPrsHash([b, a]));
+    assert.notStrictEqual(poller.hostPrsHash([a, b]), poller.hostPrsHash([a, { ...b, updatedAt: "z" }]));
+  });
+
+  // Codex review 2026-12-01: a wake recomputed a budget hold from now and
+  // added it to the old fetch time, so the host was fetched before the reset.
+  await atest("Poller.wake: a host held for its budget stays held until the reset", async () => {
+    let fetches = 0;
+    const resetAt = new Date(Date.now() + 4 * 60_000).toISOString();
+    const p = new poller.Poller({
+      loadSettings: () => ({ pollIntervalSeconds: 60, launchAtLogin: false, autoUpdate: false, theme: "system", hosts: [] }),
+      toHostConfigs: () => [{ label: "ghe", graphqlUrl: "https://ghe.test/graphql", token: "t", repos: ["o/r"] }],
+      statePath: path.join(os.tmpdir(), "prd-hold-state-missing.json"),
+      ignoredStatePath: path.join(os.tmpdir(), "prd-hold-ignored-missing.json"),
+      appVersion: "test",
+      onSnapshot: () => {},
+      onConfigError: () => {},
+      probeNotificationsFn: async () => ({ changed: false, lastModified: null, watermark: null, pollIntervalMs: 60_000, status: "ok" }),
+      // 100 of 5000 left: inside the 10% reserve, so the host waits for the reset.
+      fetchHostFn: async () => {
+        fetches++;
+        return { pullRequests: [], rateLimit: { hostLabel: "ghe", remaining: 100, limit: 5000, cost: 8, resetAt } };
+      },
+    });
+    await p.tick(false, true);
+    assert.strictEqual(fetches, 1);
+    const slot = [...p.hostSlots.values()][0];
+    // Fetched six minutes ago with ten to the reset: four are left, and the
+    // wait it got then (ten) must not be recomputed as four from that fetch.
+    slot.dueFromMs = Date.now() - 6 * 60_000;
+    slot.baseIntervalMs = 10 * 60_000 + 5_000;
+    p.started = true;
+    await p.wake();
+    p.stop();
+    assert.strictEqual(fetches, 1, "a wake must not fetch a host before its budget resets");
+  });
+
+  // The notifications probe runs on a tick: the loop must wake for it, not
+  // only when some host is due, or a backed-off host hears of activity late.
+  test("computeNextWakeMs: wakes for a host's notifications probe", () => {
+    const slot = { dueFromMs: 0, baseIntervalMs: 960_000, probes: true, notifDisabled: false, notifNextProbeAt: 60_000 };
+    assert.strictEqual(poller.computeNextWakeMs([slot], 0, 1, 60_000), 60_000);
+    // A host the detector is off for, or one that sends no search, does not.
+    assert.strictEqual(poller.computeNextWakeMs([{ ...slot, notifDisabled: true }], 0, 1, 60_000), 960_000);
+    assert.strictEqual(poller.computeNextWakeMs([{ ...slot, probes: false }], 0, 1, 60_000), 960_000);
+  });
+
+  // 2026-12-01: one shared no-change streak let a quiet dashboard stretch the
+  // GHE host to 16 minutes while its PR moved, and a wake reset the streak but
+  // not the interval the slot had already stored.
+  await atest("Poller: the no-change backoff is per host, hot hosts cap at ×2, wake clears it", async () => {
+    let bVersion = 0;
+    const mk = (id, extra = {}) => ({
+      id, updatedAt: "2026-07-07T00:00:00Z", totalComments: 0, unresolvedThreads: 0, ciState: "success",
+      reviewDecision: null, hasHumanApproval: false, hasNewActivity: false, needsAttention: false,
+      failingChecks: [], pendingChecks: [], checks: [], awaitingReview: false,
+      hasUnaddressedChangeRequest: false, hasUnaddressedComments: false, roles: ["author"],
+      isDraft: false, isIgnored: false, parentKey: null, parentSummary: null, ...extra,
+    });
+    const lines = [];
+    const p = new poller.Poller({
+      loadSettings: () => ({ pollIntervalSeconds: 60, launchAtLogin: false, autoUpdate: false, theme: "system", hosts: [] }),
+      toHostConfigs: () => [
+        { label: "quiet", graphqlUrl: "https://quiet.test/graphql", token: "t", repos: ["o/r"] },
+        { label: "busy", graphqlUrl: "https://busy.test/graphql", token: "t", repos: ["o/r"] },
+        { label: "hot", graphqlUrl: "https://hot.test/graphql", token: "t", repos: ["o/r"] },
+      ],
+      statePath: path.join(os.tmpdir(), "prd-backoff-state-missing.json"),
+      ignoredStatePath: path.join(os.tmpdir(), "prd-backoff-ignored-missing.json"),
+      appVersion: "test",
+      onSnapshot: () => {},
+      onConfigError: () => {},
+      probeNotificationsFn: async () => ({ changed: false, lastModified: null, watermark: null, pollIntervalMs: 60_000, status: "ok" }),
+      fetchHostFn: async (host) => ({
+        pullRequests:
+          host.label === "busy" ? [mk("B", { totalComments: bVersion++ })]
+          : host.label === "hot" ? [mk("H", { ciState: "pending" })]
+          : [mk("Q")],
+        rateLimit: null,
+      }),
+      log: (l) => lines.push(l),
+    });
+    const slots = () => Object.fromEntries([...p.hostSlots.entries()].map(([k, v]) => [new URL(k).host.split(".")[0], v]));
+    for (let i = 0; i < 8; i++) {
+      for (const slot of p.hostSlots.values()) slot.dueFromMs = 0; // every host due
+      await p.tick(false, true);
+    }
+    assert.strictEqual(slots().quiet.baseIntervalMs, 960_000, "an unchanged cold host backs off to ×16");
+    assert.strictEqual(slots().busy.baseIntervalMs, 60_000, "a host whose PRs move is not held back by a quiet one");
+    assert.strictEqual(slots().hot.baseIntervalMs, 120_000, "a hot host backs off ×2 at most");
+    assert.ok(lines.some((l) => l.startsWith("poll quiet: 1 PRs, unchanged ×7")), lines.join("\n"));
+    p.started = true; // wake() only acts on a started poller
+    // Fetched two minutes ago: inside its ×16 spacing, past its plain one.
+    for (const slot of p.hostSlots.values()) slot.dueFromMs = Date.now() - 120_000;
+    const before = slots().quiet.fetchedAt;
+    await new Promise((r) => setTimeout(r, 5)); // so the fetch stamps differ
+    await p.wake();
+    p.stop();
+    assert.notStrictEqual(slots().quiet.fetchedAt, before, "a wake must make a backed-off host due again");
+    assert.strictEqual(slots().quiet.unchangedStreak, 1, "the streak starts over from the wake");
+    assert.strictEqual(slots().quiet.baseIntervalMs, 60_000);
+  });
 
   // A forced refresh must assemble a snapshot even with no hosts due — the
   // recheck short-circuit is for plain timer ticks only. This is what broke

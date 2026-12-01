@@ -24,8 +24,10 @@
  *    hosts (high GraphQL cost) get a higher minimum interval so the shared
  *    budget survives other clients. A host not due this tick keeps its last
  *    result in the snapshot.
- *  - **No-change backoff** — after several consecutive unchanged ticks the base
- *    interval is stretched (capped), and reset on any change or an explicit
+ *  - **No-change backoff** — per host: after several consecutive fetches that
+ *    returned the same PRs, that host's base interval is stretched (×16 at
+ *    most, ×2 while it has a hot PR — the notifications detector never sees CI,
+ *    pushes or your own activity), and reset on any change or an explicit
  *    refresh/wake.
  *  - **Hotness floor** — an expensive host with no hot PRs (nothing red,
  *    pending, unresolved or recently touched) gets its floor stretched; a quiet
@@ -118,6 +120,13 @@ export interface PollerOptions {
    * GitHub host due, or none configured. Omitted → no Upsource.
    */
   upsource?: UpsourceSource;
+  /**
+   * One line per host fetch (the host, what it cost, whether its PRs changed,
+   * the backoff and when it is due next) — `main.log`, so a "stale dashboard"
+   * report can be checked against when each host was really read. Omitted →
+   * nothing is logged.
+   */
+  log?: (line: string) => void;
 }
 
 const MIN_INTERVAL_MS = 10_000;
@@ -167,6 +176,15 @@ const IDLE_BACKOFF_AFTER = 2;
 const CLOSED_PR_HIDE_MS = 10 * 60 * 1000;
 /** Cap on the no-change backoff multiplier. */
 const IDLE_BACKOFF_MAX_FACTOR = 16;
+/**
+ * Cap on that multiplier for a host with a hot PR (CI running or red, an open
+ * thread, a recent update). Those are the changes the notifications detector
+ * cannot see — CI, a push, a dismissed review, anything you did yourself raise
+ * no notification for you — so the GraphQL poll is the only way they arrive,
+ * and a 16× stretch kept a cheap GHE host on 16-minute-old data (2026-12-01,
+ * creatio-ui#4603). Expensive hosts take their own floor and ignore the backoff.
+ */
+const HOT_BACKOFF_MAX_FACTOR = 2;
 
 /**
  * Stable hash over the fields that drive the UI. Deliberately excludes
@@ -299,8 +317,8 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
  * Change-detection view of the Jira health message. Jira HTTP errors append up
  * to 200 chars of response body after an " — " separator (see fetchTokenChunk), and
  * that body can vary per response (request ids, retry hints). Hashing the raw
- * text would re-emit a snapshot every tick and permanently reset the idle
- * backoff — Jira noise dictating the GitHub poll cadence. Keep the stable
+ * text would re-emit a snapshot (and re-render, re-plan the agent) every
+ * tick over Jira noise alone. Keep the stable
  * prefix ("Jira HTTP 429 …"); genuinely different failures still differ there.
  */
 export function stableJiraMessage(message: string | undefined): string | undefined {
@@ -394,9 +412,22 @@ export function reserveNotice(rl: RateLimitInfo | null): HostError | null {
  * No-change backoff multiplier for the base interval: 1 until the stale streak
  * passes the threshold, then doubling per extra unchanged tick, capped.
  */
-export function computeIdleFactor(unchangedStreak: number): number {
+export function computeIdleFactor(unchangedStreak: number, hot = false): number {
   if (unchangedStreak <= IDLE_BACKOFF_AFTER) return 1;
-  return Math.min(IDLE_BACKOFF_MAX_FACTOR, 2 ** (unchangedStreak - IDLE_BACKOFF_AFTER));
+  const cap = hot ? HOT_BACKOFF_MAX_FACTOR : IDLE_BACKOFF_MAX_FACTOR;
+  return Math.min(cap, 2 ** (unchangedStreak - IDLE_BACKOFF_AFTER));
+}
+
+/**
+ * Change-detection key of one host's PRs as fetched, for that host's own
+ * no-change backoff. Taken before the snapshot pass annotates the PRs (Jira,
+ * seen-state, ignored), so two fetches of an unchanged host read the same.
+ */
+export function hostPrsHash(prs: PullRequest[]): string {
+  // By id: the searches' order is GitHub's, and the same PRs in another order
+  // are no change.
+  const byId = [...prs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return hashSnapshot({ pullRequests: byId, errors: [], rateLimits: [], fetchedAt: "", version: "" });
 }
 
 /**
@@ -449,6 +480,16 @@ interface HostSlot {
   notifNextProbeAt: number;
   /** Detector turned off for this host (no scope / unsupported) — floor-poll only. */
   notifDisabled: boolean;
+  /** The host sends searches, so the detector probes it (see `searchesHost`). */
+  probes: boolean;
+  /**
+   * Consecutive fetches of this host that returned the same PRs — its own
+   * no-change backoff. Per host: a quiet github.com must not stretch a GHE host
+   * whose PRs move, and recheck ticks (no fetch) never count.
+   */
+  unchangedStreak: number;
+  /** `hostPrsHash` of the last successful fetch; "" before the first. */
+  prsHash: string;
 }
 
 /** Fresh per-host detector state (before the first probe). */
@@ -483,7 +524,10 @@ export function isHostDue(slot: HostSlot, now: number, presenceFactor: number): 
  * at its own ~60s cadence instead of inheriting the stretched one.
  */
 export function computeNextWakeMs(
-  slots: Iterable<Pick<HostSlot, "dueFromMs" | "baseIntervalMs">>,
+  slots: Iterable<
+    Pick<HostSlot, "dueFromMs" | "baseIntervalMs"> &
+      Partial<Pick<HostSlot, "probes" | "notifDisabled" | "notifNextProbeAt">>
+  >,
   now: number,
   presenceFactor: number,
   fallbackMs: number,
@@ -491,7 +535,13 @@ export function computeNextWakeMs(
   let soonest: number | null = null;
   for (const slot of slots) {
     const stretched = Math.min(MAX_INTERVAL_MS, slot.baseIntervalMs * presenceFactor);
-    const wait = Math.max(0, slot.dueFromMs + stretched - now);
+    let wait = Math.max(0, slot.dueFromMs + stretched - now);
+    // The notifications probe runs on a tick, so the loop wakes for it too:
+    // without this it ran only when some host was due anyway, and a host
+    // backed off for minutes heard of new activity minutes late.
+    if (slot.probes && !slot.notifDisabled && slot.notifNextProbeAt !== undefined) {
+      wait = Math.min(wait, Math.max(0, slot.notifNextProbeAt - now));
+    }
     if (soonest === null || wait < soonest) soonest = wait;
   }
   if (soonest === null) return Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, fallbackMs));
@@ -506,8 +556,6 @@ export class Poller {
   private currentSnapshot: DashboardResponse | null = null;
   private currentConfigError: string | null = null;
   private lastHash = "";
-  /** Consecutive ticks whose snapshot was unchanged — drives the backoff. */
-  private unchangedStreak = 0;
   /** Per-host last result + next-due time, keyed by graphqlUrl. */
   private readonly hostSlots = new Map<string, HostSlot>();
   /** PRs closed from the app, by id → epoch ms until which they stay hidden. */
@@ -548,7 +596,7 @@ export class Poller {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.unchangedStreak = 0;
+    this.resetBackoff();
     await this.runTickThenSchedule(true);
   }
 
@@ -563,8 +611,27 @@ export class Poller {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.unchangedStreak = 0;
+    this.resetBackoff();
     await this.runTickThenSchedule(false, true);
+  }
+
+  /**
+   * Clears every host's no-change backoff (explicit refresh, wake). A host held
+   * for its budget keeps its wait: that interval runs to the reset, not from a
+   * backoff, and recomputing it from now would land before the reset.
+   */
+  private resetBackoff(): void {
+    const now = Date.now();
+    for (const slot of this.hostSlots.values()) {
+      slot.unchangedStreak = 0;
+      if (reserveNotice(slot.rateLimit) || isBudgetSpent(slot.rateLimit, now)) continue;
+      slot.baseIntervalMs = Math.min(slot.baseIntervalMs, this.unstretchedBaseMs(slot));
+    }
+  }
+
+  /** A host's spacing with no backoff, from its last reading. */
+  private unstretchedBaseMs(slot: HostSlot): number {
+    return hostIntervalMs(slot.rateLimit, this.intervalMs, hostHasHotPr(slot.prs, Date.now()));
   }
 
   getSnapshot(): DashboardResponse | null {
@@ -702,11 +769,12 @@ export class Poller {
     for (const key of [...this.hostSlots.keys()]) {
       if (!liveKeys.has(key)) this.hostSlots.delete(key);
     }
-
-    const effectiveBase = Math.min(
-      MAX_INTERVAL_MS,
-      this.intervalMs * computeIdleFactor(this.unchangedStreak),
-    );
+    // Whether a host is probed follows the config as it is now: a host whose
+    // last repo was removed must stop waking the loop for a probe it skips.
+    for (const h of hosts) {
+      const slot = this.hostSlots.get(h.graphqlUrl);
+      if (slot) slot.probes = searchesHost(h);
+    }
 
     // Cheap REST detector, before the expensive GraphQL fetch: for each host that
     // has been hydrated once, has the detector enabled and whose probe timer has
@@ -772,36 +840,58 @@ export class Poller {
 
     // A recheck tick: nothing is due, so there is no network work and no new
     // data to assemble. Returning before the snapshot pass keeps these cheap
-    // wake-ups from inflating `unchangedStreak` — 60 of them an hour would
-    // drive the no-change backoff to its cap on a dashboard that simply hasn't
-    // been polled yet. Guarded on an existing snapshot so a zero-host first
+    // wake-ups from rebuilding and re-hashing a snapshot that cannot have
+    // changed. Guarded on an existing snapshot so a zero-host first
     // tick still emits its (empty) one.
     if (!force && !skipIdleGate && due.length === 0 && this.currentSnapshot !== null) {
       this.resolveFirst();
-      return this.nextWakeMs(now, presenceFactor);
+      return this.nextWakeMs(Date.now(), presenceFactor);
     }
 
     const results = await Promise.allSettled(
       due.map((h) => (this.options.fetchHostFn ?? fetchHost)(h)),
     );
     const fetchedNow = new Date().toISOString();
+    // A host's spacing counts from when its fetch ended: a wait to a budget's
+    // reset is computed from then, and counted from the tick's start it would
+    // come due as much earlier as the fetch took.
+    const fetchedNowMs = Date.parse(fetchedNow);
     results.forEach((result, i) => {
       const host = due[i];
       const prev = this.hostSlots.get(host.graphqlUrl);
       if (result.status === "fulfilled") {
         const prs = result.value.pullRequests;
         const rateLimit = searchesHost(host) ? result.value.rateLimit : null;
+        const prsHash = hostPrsHash(prs);
+        const unchangedStreak = prev && prev.prsHash === prsHash ? prev.unchangedStreak + 1 : 0;
+        const hot = hostHasHotPr(prs, now);
+        const backoff = computeIdleFactor(unchangedStreak, hot);
+        const baseIntervalMs = hostIntervalMs(
+          rateLimit,
+          Math.min(MAX_INTERVAL_MS, this.intervalMs * backoff),
+          hot,
+        );
         this.hostSlots.set(host.graphqlUrl, {
           prs,
           rateLimit,
           error: reserveNotice(rateLimit),
-          dueFromMs: now,
-          baseIntervalMs: hostIntervalMs(rateLimit, effectiveBase, hostHasHotPr(prs, now)),
+          dueFromMs: fetchedNowMs,
+          baseIntervalMs,
           fetchedAt: fetchedNow,
           notif: prev?.notif ?? initialNotif(),
           notifNextProbeAt: prev?.notifNextProbeAt ?? now + DEFAULT_POLL_INTERVAL_MS,
           notifDisabled: prev?.notifDisabled ?? false,
+          probes: searchesHost(host),
+          unchangedStreak,
+          prsHash,
         });
+        this.options.log?.(
+          `poll ${host.label}: ${prs.length} PRs, ${unchangedStreak === 0 ? "changed" : `unchanged ×${unchangedStreak}`}` +
+            `${force ? ", refresh" : forced.has(host.graphqlUrl) ? ", notification" : ""}` +
+            `${rateLimit ? `, cost ${rateLimit.cost}, ${rateLimit.remaining}/${rateLimit.limit ?? "?"} left` : ""}` +
+            `, backoff ×${backoff}${hot ? " (hot)" : ""}, spacing ${Math.round(baseIntervalMs / 1000)}s` +
+            `${presenceFactor > 1 ? ` (×${presenceFactor} while you are away)` : ""}`,
+        );
       } else {
         // Keep the last good PRs (better than blanking the host) and surface the
         // error. Space the retry by the last reading so an erroring expensive
@@ -832,13 +922,23 @@ export class Poller {
           error: limited
             ? { hostLabel: host.label, message, rateLimitedUntil: limited.resetAt }
             : { hostLabel: host.label, message },
-          dueFromMs: now,
-          baseIntervalMs: hostIntervalMs(rateLimit, effectiveBase, hostHasHotPr(prs, now)),
+          dueFromMs: fetchedNowMs,
+          // A failed fetch says nothing about whether the PRs moved: the
+          // streak and its backoff carry over unchanged.
+          baseIntervalMs: hostIntervalMs(
+            rateLimit,
+            Math.min(MAX_INTERVAL_MS, this.intervalMs * computeIdleFactor(prev?.unchangedStreak ?? 0, hostHasHotPr(prs, now))),
+            hostHasHotPr(prs, now),
+          ),
           fetchedAt: prev?.fetchedAt ?? fetchedNow,
           notif: prev?.notif ?? initialNotif(),
           notifNextProbeAt: prev?.notifNextProbeAt ?? now + DEFAULT_POLL_INTERVAL_MS,
           notifDisabled: prev?.notifDisabled ?? false,
+          probes: searchesHost(host),
+          unchangedStreak: prev?.unchangedStreak ?? 0,
+          prsHash: prev?.prsHash ?? "",
         });
+        this.options.log?.(`poll ${host.label}: failed (${message.slice(0, 160)})`);
       }
     });
 
@@ -922,14 +1022,13 @@ export class Poller {
     this.currentSnapshot = snapshot;
     if (hash !== this.lastHash) {
       this.lastHash = hash;
-      this.unchangedStreak = 0;
       this.options.onSnapshot(snapshot);
-    } else {
-      this.unchangedStreak++;
     }
     this.resolveFirst();
 
-    return this.nextWakeMs(now, presenceFactor);
+    // Measured from now, not from the tick's start: a slow tick (a fetch, twg)
+    // already spent part of the wait.
+    return this.nextWakeMs(Date.now(), presenceFactor);
   }
 
   private nextWakeMs(now: number, presenceFactor = 1): number {

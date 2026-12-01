@@ -45,7 +45,7 @@ import { createClaudeSessionScanner } from "./claude-sessions";
 import { ensureCliPath } from "./cli-path";
 import { devUserDataDir, isInstalledBuild, seedDevUserData } from "./dev-user-data";
 import { findDataCopies } from "./data-copy";
-import { diag, initDiagLog } from "./diag-log";
+import { diag, initDiagLog, pollDiag } from "./diag-log";
 import { createKeepAwake } from "./keep-awake";
 import { clearJiraCaches, deleteTask, fetchTaskInfo, transitionTask } from "../shared/jira";
 import { shouldNotifyJiraAuth } from "../shared/jira-health";
@@ -1294,6 +1294,7 @@ function startApp(): void {
     : createUpsourceSource({ loadSettings, getToken: getUpsourceToken, onUpdate: () => poller?.rebuildSnapshot() });
 
   poller = new Poller({
+    log: pollDiag,
     loadSettings,
     toHostConfigs,
     statePath: seenStatePath(),

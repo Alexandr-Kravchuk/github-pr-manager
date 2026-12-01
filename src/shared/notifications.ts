@@ -100,9 +100,11 @@ export function newestTrackedActivity(items: RawNotification[], repos: string[] 
   for (const n of items) {
     const full = n.repository?.full_name?.toLowerCase();
     const ts = n.updated_at;
-    const inScope = tracked
-      ? full !== undefined && tracked.has(full)
-      : n.subject?.type === "PullRequest";
+    // Only a pull request's thread can move a card: an issue in a tracked
+    // repository would force a GraphQL fetch that finds nothing new, and the
+    // probe runs every minute.
+    const inScope =
+      n.subject?.type === "PullRequest" && (tracked ? full !== undefined && tracked.has(full) : true);
     if (ts && inScope && (max === null || ts > max)) max = ts;
   }
   return max;
