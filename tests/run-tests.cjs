@@ -10310,13 +10310,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/w.output", workflow_progress: [] });
       assert.deepStrictEqual(p.workflowEnd, { status: "completed", outputFile: "/t/s/tasks/w.output" });
       const aborted = JSON.stringify({ result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } });
-      assert.strictEqual(stream.workflowAbort("completed", aborted), "the review workflow stopped at preflight-unverified: Preflight command failed");
-      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true } })), "the review workflow stopped");
+      assert.deepStrictEqual(stream.workflowAbort("completed", aborted), { text: "the review workflow stopped at preflight-unverified: Preflight command failed", atPreflight: true });
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true } })), { text: "the review workflow stopped", atPreflight: false });
+      // Past the preflight: the field says so, not the wording.
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", message: "stopped at preflight? no" } })), { text: "the review workflow stopped at publish-failed: stopped at preflight? no", atPreflight: false });
       for (const text of [JSON.stringify({ result: { mode: "pr", posted: false } }), JSON.stringify({ result: { aborted: "yes" } }), "not json", "[]", null]) {
         assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
       }
-      assert.strictEqual(stream.workflowAbort("failed", null), "the review workflow failed");
-      assert.strictEqual(stream.workflowAbort("killed", null), "the review workflow was stopped");
+      assert.deepStrictEqual(stream.workflowAbort("failed", null), { text: "the review workflow failed", atPreflight: false });
+      assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
     });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
     const plugins = require(path.join(__dirname, "../dist/main/main/agent/plugins.js"));
@@ -12827,26 +12829,44 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const elsewhere = path.join(tmp, "proj", "other", "tasks", "w1.output");
       nfsA.mkdirSync(path.dirname(elsewhere), { recursive: true });
       nfsA.writeFileSync(elsewhere, nfsA.readFileSync(out));
-      const run = (file, status = "completed") => (c) => {
+      const later = path.join(tasks, "w2.output");
+      nfsA.writeFileSync(later, JSON.stringify({ summary: "review", result: { mode: "pr", posted: false } }));
+      const pastPreflight = path.join(tasks, "w3.output");
+      nfsA.writeFileSync(pastPreflight, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "publish-failed", message: "GitHub refused the review" } }));
+      // In the session's folder but not in its tasks folder.
+      const notTasks = path.join(tmp, "proj", "s", "w1.output");
+      nfsA.writeFileSync(notTasks, nfsA.readFileSync(out));
+      const notify = (c, file, status = "completed", id = "w1") => emit(c, { type: "system", subtype: "task_notification", task_id: id, status, output_file: file, workflow_progress: [] });
+      const run = (file, status = "completed", { beforeInit = false, then = null } = {}) => (c) => {
+        if (beforeInit) notify(c, file, status);
         emit(c, { type: "system", subtype: "init", session_id: "s" });
-        emit(c, { type: "system", subtype: "task_notification", task_id: "w1", status, output_file: file, workflow_progress: [] });
+        if (!beforeInit) notify(c, file, status);
+        if (then) notify(c, then, "completed", "w2");
         emit(c, { type: "result", subtype: "success", is_error: false, result: "Not reviewed.\n\n```prd-result\n{\"summary\": \"Not reviewed\", \"findings\": [], \"asks\": []}\n```" });
         setImmediate(() => c.emit("exit", 0));
       };
-      for (const [what, script, headline] of [
+      const rereviewPr = { ...reviewPr({ viewerHasReviewed: true, role: "reviewed", requestedOfMe: false }), viewerReviewedAt: "2026-07-08T00:00:00Z", viewerReviewedHead: true, authorRepliedAt: "2026-07-09T00:00:00Z" };
+      for (const [what, script, headline, pr] of [
         ["aborted", run(out), "The review didn't run"],
+        ["aborted re-review", run(out), "The review didn't run", rereviewPr],
+        ["aborted past the preflight", run(pastPreflight), "The review didn't finish"],
+        ["notification before init", run(out, "completed", { beforeInit: true }), "The review didn't run"],
         ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't finish"],
         ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
+        ["a file outside the tasks folder", run(notTasks), "Reviewed — nothing to post"],
+        ["an aborted workflow, then one that ran through", run(out, "completed", { then: later }), "Reviewed — nothing to post"],
       ]) {
-        const f = agentFixture({ script });
+        const f = agentFixture(pr ? { script, pr } : { script });
         try {
           f.agent.onSnapshot(f.snapshot);
           await until(() => only(f).some((i) => i.state === "done" || i.state === "error"));
           const [item] = only(f);
           assert.strictEqual(item.headline, headline, what);
+          if (pr) assert.strictEqual(item.scenario, "rereview", what);
           if (!headline.startsWith("The review didn't")) continue;
           assert.strictEqual(item.state, "error", what);
           assert.ok(item.retryAt, `${what}: tried once more by itself`);
+          if (what === "aborted past the preflight") assert.match(item.error, /^The review workflow stopped at publish-failed: GitHub refused the review — nothing was posted\.$/);
           if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
           if (what === "failed") assert.match(item.error, /^The review workflow failed — nothing was posted\.$/, "past the preflight its reviewers may have run");
           assert.strictEqual(view.approvableReview(item, { ...f.snapshot.pullRequests[0] }), false, `${what}: no Approve`);

@@ -18,7 +18,7 @@ import {
   type AgentScenario,
 } from "../../shared/agent-policy";
 import { describePlan, disputeSteps, gitBashPath, readPlanLines, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
-import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, workflowAbort, type RunProgress, type UsageHold } from "../../shared/agent-stream";
+import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
 import { goneItems, nothingForYou, supersededBy } from "../../shared/agent-reconcile";
 import { FOLLOWED, followedOutcome, isNewTurn, resultOfTurn, unreadHeadline, type UnreadWork } from "../../shared/agent-followup";
 import { answerMessage, parseRunResult, resultRuleFor } from "../../shared/agent-result";
@@ -2335,8 +2335,8 @@ export function createAgent(deps: AgentDeps): Agent {
       item.usageRefused = true;
     } else if (workflowStopped) {
       // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
-      const atPreflight = workflowStopped.includes("stopped at preflight");
-      fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${workflowStopped.charAt(0).toUpperCase()}${workflowStopped.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
+      const { text, atPreflight } = workflowStopped;
+      fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
     } else if (result && !result.isError && result.subtype === "success") {
       item.state = "needsYou";
       // The card's summary, questions and findings; the rest is the full report.
@@ -3914,7 +3914,7 @@ const WORKFLOW_OUTPUT_MAX = 1_000_000;
  * file it names — read only inside the session's own `tasks` folder. Null
  * when no workflow ended, when it ran through, or when the file can't be read.
  */
-export function reviewWorkflowStop(progress: RunProgress): string | null {
+export function reviewWorkflowStop(progress: RunProgress): WorkflowStop | null {
   const end = progress.workflowEnd;
   if (!end) return null;
   const sid = progress.sessionId;

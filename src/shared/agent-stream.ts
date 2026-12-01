@@ -321,10 +321,18 @@ function readWindow(v: unknown): UsageWindow | undefined {
  * (`{ result: { aborted: true, reason, message } }`, as the creatio-code-review
  * workflow returns at a failed preflight) — or null when it ran through, or
  * the text can't be read as that file. A status other than "completed" is a
- * stop too.
+ * stop too. `atPreflight` comes from the workflow's own reason
+ * (`preflight-…`), never from the wording of `text`.
  */
-export function workflowAbort(status: string, outputText: string | null): string | null {
-  if (status !== "completed") return `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`;
+export interface WorkflowStop {
+  /** Why it stopped, in words: "the review workflow stopped at …". */
+  text: string;
+  /** It stopped at its preflight, so nothing was reviewed yet. */
+  atPreflight: boolean;
+}
+
+export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
+  if (status !== "completed") return { text: `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`, atPreflight: false };
   if (outputText === null) return null;
   let out: unknown;
   try {
@@ -336,7 +344,7 @@ export function workflowAbort(status: string, outputText: string | null): string
   if (!res || res.aborted !== true) return null;
   const reason = shorten(str(res.reason), 80);
   const message = shorten(str(res.message), 200);
-  return `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`;
+  return { text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`, atPreflight: str(res.reason).startsWith("preflight") };
 }
 
 export function readUsage(info: Obj): UsageReading {
