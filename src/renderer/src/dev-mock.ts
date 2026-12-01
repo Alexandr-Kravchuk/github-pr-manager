@@ -527,6 +527,8 @@ FIXTURES.agent = [
     hasNoReviews: false,
     reviewDecision: "CHANGES_REQUESTED",
     reviewers: [{ login: "me", avatarUrl: "", reviewState: "changes_requested" }],
+    // `?verdict=1`: the comment the agent posted is in the snapshot already.
+    ...(new URLSearchParams(window.location.search).has("verdict") ? { updatedAt: new Date(Date.now() - 60_000).toISOString() } : {}),
   }),
   // A review asked of you in a repository you never cloned, with the agent's own
   // cloning off: its card offers "Clone and review".
@@ -967,6 +969,10 @@ function mockAgentState(): AgentState {
       state: "done",
       headline: "Reviewed — nothing to post",
       finishedAt: iso(23 * 60_000),
+      // `?verdict=1`: the review went out as a comment, its approve held — the Board's held-verdict card.
+      ...(new URLSearchParams(window.location.search).has("verdict")
+        ? { published: true, verdictHeld: "APPROVE" as const, headline: "Published: comment (approve held: automatic publication is off in Settings)" }
+        : {}),
       result: {
         summary: "Moves the chat's colours into a shared table with a chat-ui mapping layer; all review threads are closed and only my formal changes-requested still stands.",
         asks: [],

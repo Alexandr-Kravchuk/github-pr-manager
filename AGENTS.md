@@ -1176,7 +1176,15 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   refused request can be corrected and run again. The temp folder is the run's own because
   your shared one keeps the payloads of every other review of the last day.
   Without this every review aborted at the preflight (`preflight-unverified`)
-  and was reported as "Reviewed — nothing to post".
+  and was reported as "Reviewed — nothing to post". The request's keys are a
+  closed list (`PREFLIGHT_REQUEST_KEYS`): a plugin release that adds one
+  (1.7.212's `task` and `noTask`) aborts every review again until it is
+  listed. So such a stop never passes as a clean review: Claude Code's
+  `task_notification` for a Workflow names its output file
+  (`RunProgress.workflowEnd`), main reads the result there, in the session's
+  own `tasks` folder only (`reviewWorkflowStop`), and a review whose workflow
+  aborted or failed (`workflowAbort`) ends as "The review didn't run" — a
+  failure with its one try again, no diagrams and no Approve.
 - **A refused call is a wasted step, so the rules say what works first and a
   refusal says what to do instead.** Each refusal costs a step that re-reads
   the whole context (2026-11-25: 469 refused calls in 68 runs, ~16% of the

@@ -10301,6 +10301,25 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const guard = require(path.join(__dirname, "../dist/main/shared/agent-guard.js"));
     const policy = require(path.join(__dirname, "../dist/main/shared/agent-policy.js"));
     const stream = require(path.join(__dirname, "../dist/main/shared/agent-stream.js"));
+
+    test("agent stream: a Workflow's end is kept from Claude Code's task_notification, and workflowAbort reads why it stopped", () => {
+      let p = stream.initialProgress();
+      // A background Bash task's notification has no workflow_progress: not a workflow.
+      p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/b.output" });
+      assert.strictEqual(p.workflowEnd, null);
+      p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/w.output", workflow_progress: [] });
+      assert.deepStrictEqual(p.workflowEnd, { status: "completed", outputFile: "/t/s/tasks/w.output" });
+      const aborted = JSON.stringify({ result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } });
+      assert.deepStrictEqual(stream.workflowAbort("completed", aborted), { text: "the review workflow stopped at preflight-unverified: Preflight command failed", atPreflight: true });
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true } })), { text: "the review workflow stopped", atPreflight: false });
+      // Past the preflight: the field says so, not the wording.
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", message: "stopped at preflight? no" } })), { text: "the review workflow stopped at publish-failed: stopped at preflight? no", atPreflight: false });
+      for (const text of [JSON.stringify({ result: { mode: "pr", posted: false } }), JSON.stringify({ result: { aborted: "yes" } }), "not json", "[]", null]) {
+        assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
+      }
+      assert.deepStrictEqual(stream.workflowAbort("failed", null), { text: "the review workflow failed", atPreflight: false });
+      assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
+    });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
     const plugins = require(path.join(__dirname, "../dist/main/main/agent/plugins.js"));
     const runner = require(path.join(__dirname, "../dist/main/main/agent/runner.js"));
@@ -10539,6 +10558,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: ["/abs.md"] }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: "AGENTS.md" }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: "no" }), /dryRun/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: "yes" }), /noTask must be true or false/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", fresh: "yes" }), /fresh must be true or false/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: 1 }), /noTask must be true or false/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: ["ENG-1"] }), /task must be null or text/],
@@ -10555,6 +10575,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(bash("rereview", `node "${HELPER}" < "C:/T/prd-agent/r/out/missing.json"`).reason, /request file can't be read/);
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/acme/widgets/pull/12/", guidanceDocs: ["AGENTS.md", ".ai/rules.md"] })).allow, true, "case and a trailing slash");
       assert.match(refused(JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", rereview: "a".repeat(21) })).reason, /rereview/);
+      // creatio-development 1.7.212 sends task and noTask too (PR #323's review aborted at the preflight on them).
+      for (const extra of [{ task: null, noTask: false }, { task: "ENG-107293" }, { noTask: true }]) {
+        const req = { pr: "https://github.com/Acme/Widgets/pull/12", dryRun: false, rereview: "auto", guidanceDocs: [], ...extra };
+        assert.strictEqual(refused(JSON.stringify(req)).allow, true, JSON.stringify(extra));
+      }
       // The request creatio-development 1.7.214's workflow sends (its fields all set) goes through.
       for (const task of [null, "ENG-108118", "t".repeat(2000)]) {
         const full = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true, fresh: true, rereview: "auto", guidanceDocs: [], task, noTask: false });
@@ -12794,6 +12819,63 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       }
     });
 
+    await atest("agent: a review whose workflow aborted at the preflight is a failure with a try again — never 'nothing to post' with Approve (#323)", async () => {
+      const tmp = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wf-"));
+      const tasks = path.join(tmp, "proj", "s", "tasks");
+      nfsA.mkdirSync(tasks, { recursive: true });
+      const out = path.join(tasks, "w1.output");
+      nfsA.writeFileSync(out, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } }));
+      // Another session's task file, or none: what it says is not this run's.
+      const elsewhere = path.join(tmp, "proj", "other", "tasks", "w1.output");
+      nfsA.mkdirSync(path.dirname(elsewhere), { recursive: true });
+      nfsA.writeFileSync(elsewhere, nfsA.readFileSync(out));
+      const later = path.join(tasks, "w2.output");
+      nfsA.writeFileSync(later, JSON.stringify({ summary: "review", result: { mode: "pr", posted: false } }));
+      const pastPreflight = path.join(tasks, "w3.output");
+      nfsA.writeFileSync(pastPreflight, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "publish-failed", message: "GitHub refused the review" } }));
+      // In the session's folder but not in its tasks folder.
+      const notTasks = path.join(tmp, "proj", "s", "w1.output");
+      nfsA.writeFileSync(notTasks, nfsA.readFileSync(out));
+      const notify = (c, file, status = "completed", id = "w1") => emit(c, { type: "system", subtype: "task_notification", task_id: id, status, output_file: file, workflow_progress: [] });
+      const run = (file, status = "completed", { beforeInit = false, then = null } = {}) => (c) => {
+        if (beforeInit) notify(c, file, status);
+        emit(c, { type: "system", subtype: "init", session_id: "s" });
+        if (!beforeInit) notify(c, file, status);
+        if (then) notify(c, then, "completed", "w2");
+        emit(c, { type: "result", subtype: "success", is_error: false, result: "Not reviewed.\n\n```prd-result\n{\"summary\": \"Not reviewed\", \"findings\": [], \"asks\": []}\n```" });
+        setImmediate(() => c.emit("exit", 0));
+      };
+      const rereviewPr = { ...reviewPr({ viewerHasReviewed: true, role: "reviewed", requestedOfMe: false }), viewerReviewedAt: "2026-07-08T00:00:00Z", viewerReviewedHead: true, authorRepliedAt: "2026-07-09T00:00:00Z" };
+      for (const [what, script, headline, pr] of [
+        ["aborted", run(out), "The review didn't run"],
+        ["aborted re-review", run(out), "The review didn't run", rereviewPr],
+        ["aborted past the preflight", run(pastPreflight), "The review didn't finish"],
+        ["notification before init", run(out, "completed", { beforeInit: true }), "The review didn't run"],
+        ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't finish"],
+        ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
+        ["a file outside the tasks folder", run(notTasks), "Reviewed — nothing to post"],
+        ["an aborted workflow, then one that ran through", run(out, "completed", { then: later }), "Reviewed — nothing to post"],
+      ]) {
+        const f = agentFixture(pr ? { script, pr } : { script });
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          await until(() => only(f).some((i) => i.state === "done" || i.state === "error"));
+          const [item] = only(f);
+          assert.strictEqual(item.headline, headline, what);
+          if (pr) assert.strictEqual(item.scenario, "rereview", what);
+          if (!headline.startsWith("The review didn't")) continue;
+          assert.strictEqual(item.state, "error", what);
+          assert.ok(item.retryAt, `${what}: tried once more by itself`);
+          if (what === "aborted past the preflight") assert.match(item.error, /^The review workflow stopped at publish-failed: GitHub refused the review — nothing was posted\.$/);
+          if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
+          if (what === "failed") assert.match(item.error, /^The review workflow failed — nothing was posted\.$/, "past the preflight its reviewers may have run");
+          assert.strictEqual(view.approvableReview(item, { ...f.snapshot.pullRequests[0] }), false, `${what}: no Approve`);
+        } finally {
+          f.agent.stop();
+        }
+      }
+    });
+
     await atest("agent: an idle PR says how its head's run ended — at once, and never 'Running' with no run live", async () => {
       const f = agentFixture({ script: succeed("Looked at it; nothing to say.") });
       try {
@@ -13729,6 +13811,44 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const e = ex.explainBoard([reviewed], [reviewed], xState([]), { today: sToday, idle: { R: "yours — " + view2.OWN_SESSION_WHY.toLowerCase() } }).entries[0];
       assert.strictEqual(e.choices[0].control, "session");
       assert.ok(e.heldBySession, "a review your session holds is short too");
+    });
+
+    test("agent board words: the agent's review went out as a comment with its verdict held — the verdict is yours, never another review of the head (#324)", () => {
+      const RID = "00000000-0000-4000-8000-000000000324";
+      // The comment it posted is in the snapshot by now: the PR moved after the run.
+      const pr = xPr({ id: "P", headOid: "h", roles: ["reviewer"], requestedOfMe: true, url: "https://github.com/a/b/pull/324", updatedAt: sAgo(1) });
+      const card = { summary: "Approve with minor issues.", asks: [], authorQuestions: [], structured: true, findings: [{ severity: "minor", text: "a test is missing", where: "t.mjs:1" }] };
+      const held = (o = {}) => sIt({ runId: RID, key: "P|review|h", scenario: "review", state: "done", published: true, verdictHeld: "APPROVE", plan: plan("COMMENT"), headline: "Published: comment (approve held: automatic publication is off in Settings)", result: card, ...o });
+      const shape = (e) => e.choices.map((c) => [c.label, c.act?.type ?? null, c.url ?? null, Boolean(c.primary)]);
+      // No Major: Approve in one click, resting on that run.
+      const b = xOne(pr, [held()], { idle: { P: "Reviewed — re-reviews are off" } });
+      assert.deepStrictEqual([b.owner, b.compact, b.ask, b.next], ["you", true, null, ""]);
+      assert.strictEqual(b.now, "The agent's review is on GitHub as a comment. It would approve — automatic Approve is off, so the verdict is yours.");
+      assert.deepStrictEqual(shape(b), [
+        ["Approve", "approve", null, true],
+        ["Open on GitHub", null, "https://github.com/a/b/pull/324/files", false],
+        ["Not approving", "notNow", null, false],
+      ]);
+      assert.deepStrictEqual(b.read.findings.map((f) => f.severity), ["minor"]);
+      assert.strictEqual(view.approvableRun([held()], pr)?.runId, RID, "main's Approve takes the same run");
+      // A Major (any confidence): the approval is made on GitHub.
+      const a = xOne(pr, [held({ result: { ...card, findings: [{ severity: "major", text: "low confidence — y", where: "m.mjs:4224" }] } })]);
+      assert.strictEqual(a.compact, true);
+      assert.deepStrictEqual(shape(a), [["Approve on GitHub", null, "https://github.com/a/b/pull/324/files", true], ["Not approving", "notNow", null, false]]);
+      // A held change request: requested on GitHub.
+      const rc = xOne(pr, [held({ verdictHeld: "REQUEST_CHANGES" })]);
+      assert.match(rc.now, /It would request changes — automatic Request changes is off/);
+      assert.deepStrictEqual(shape(rc), [["Request changes on GitHub", null, "https://github.com/a/b/pull/324/files", true], ["Leave it as a comment", "notNow", null, false]]);
+      for (const e of [a, b, rc]) assert.ok(!e.choices.some((c) => c.act?.type === "enqueue"), "never another review of the same head");
+      // A new head: the held verdict was about the old one — the usual card.
+      const moved = xOne({ ...pr, headOid: "h2" }, [held()]);
+      assert.strictEqual(moved.compact, false);
+      // A run published before verdictHeld existed: the app's own headline names the held verdict.
+      assert.strictEqual(view.heldVerdictRun([held({ verdictHeld: undefined })], pr)?.runId, RID);
+      assert.strictEqual(view.approvableReview(held({ verdictHeld: undefined }), pr), true);
+      const plain = held({ verdictHeld: undefined, headline: "Published: approve" });
+      assert.strictEqual(view.heldVerdictRun([plain], pr), null);
+      assert.strictEqual(view.approvableReview(plain, pr), false, "a review that went out with its verdict is never approved again");
     });
 
     test("agent board words: the agent's review of this head found nothing blocking — Approve on the card, not a trip to GitHub", () => {
@@ -16002,12 +16122,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     await atest("agent publish: an automatic verdict without its opt-in goes out as a comment; the two opt-ins are independent; your own Publish posts the verdict", async () => {
-      const run = async ({ event, claude, mode = "on" }) => {
+      const run = async ({ event, claude, mode = "on", resultExtra, after }) => {
         const posted = [];
         const f = agentFixture({
           claude,
           agent: { scenarios: { review: { mode } } },
-          script: reviewWithPlan(event),
+          script: reviewWithPlan(event, resultExtra),
           captureScript: captureJs,
           fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
           gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
@@ -16020,6 +16140,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             await until(() => only(f).some((i) => i.state === "needsYou"));
             assert.deepStrictEqual(await f.agent.act({ type: "publish", runId: only(f)[0].runId }), { ok: true });
           }
+          if (after) await after(f, posted);
           return { posted, item: only(f)[0], log: readLog(f) };
         } finally {
           f.agent.stop();
@@ -16031,13 +16152,34 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.ok(approveOff.posted[0].body.includes(pub.CONSENT_HELD_NOTE.APPROVE));
       assert.match(approveOff.item.headline, /^Published: comment, .*\(approve held: automatic publication is off in Settings\)$/);
       assert.strictEqual(approveOff.log.find((l) => l.event === "published").data.consentHeld, "APPROVE");
+      assert.strictEqual(approveOff.item.verdictHeld, "APPROVE", "the verdict it held back is kept for the Board");
+      // Your Approve on the held verdict: the verdict is no longer held, so the card offers it no more.
+      const block = "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "Nothing blocking.", asks: [], findings: [{ severity: "minor", text: "m", where: "" }] }) + "\n```";
+      const approvedHeld = await run({
+        event: "APPROVE",
+        claude: {},
+        resultExtra: { result: block },
+        after: async (f, posted) => {
+          const item = only(f)[0];
+          assert.strictEqual(item.verdictHeld, "APPROVE");
+          assert.strictEqual(view.approvableReview(item, reviewPr()), true, "the held approve is offered");
+          assert.deepStrictEqual(await f.agent.act({ type: "approve", runId: item.runId }), { ok: true });
+          assert.deepStrictEqual(posted.map((p) => p.event), ["COMMENT", "APPROVE"]);
+        },
+      });
+      assert.strictEqual(approvedHeld.item.verdictHeld, undefined, "the verdict went out: nothing is held any more");
+      assert.strictEqual(view.heldVerdictOf(approvedHeld.item), null);
+      assert.strictEqual(view.heldVerdictRun([approvedHeld.item], reviewPr()), null, "no held-verdict card");
+      assert.strictEqual(view.approvableReview(approvedHeld.item, reviewPr()), false, "Approve is not offered twice");
       // Approve on, request changes off: only the approve keeps its verdict.
       const changesOff = await run({ event: "REQUEST_CHANGES", claude: { autoApproveReviews: true } });
       assert.deepStrictEqual(changesOff.posted.map((p) => p.event), ["COMMENT"]);
       assert.ok(changesOff.posted[0].body.includes(pub.CONSENT_HELD_NOTE.REQUEST_CHANGES));
+      assert.strictEqual(changesOff.item.verdictHeld, "REQUEST_CHANGES");
       const changesOn = await run({ event: "REQUEST_CHANGES", claude: { autoRequestChangesReviews: true } });
       assert.deepStrictEqual(changesOn.posted.map((p) => p.event), ["REQUEST_CHANGES"]);
       assert.match(changesOn.item.headline, /^Published: request changes/);
+      assert.strictEqual(changesOn.item.verdictHeld, undefined, "a verdict that went out is not held");
       // Shadow, both off: your click posts the APPROVE as prepared.
       const manual = await run({ event: "APPROVE", claude: {}, mode: "shadow" });
       assert.deepStrictEqual(manual.posted.map((p) => p.event), ["APPROVE"]);
