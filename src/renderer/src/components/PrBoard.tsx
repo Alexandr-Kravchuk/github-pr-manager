@@ -328,6 +328,8 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
           <AutoStart e={e} at={e.autoAt} primary={primary} rest={rest} run={run} notice={notice} />
         ) : e.feedback ? (
           <FeedbackNotes e={e} notes={e.feedback.notes} checked={e.feedback.checked} primary={primary} rest={rest} run={run} notice={notice} />
+        ) : e.heldBySession !== undefined ? (
+          <SessionHeld e={e} run={run} notice={notice} />
         ) : (
           <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
         )}
@@ -484,6 +486,30 @@ function DecisionBody({ e, primary, rest, run, notice, kind }: { e: BoardEntry; 
           </Row>
         )}
     </>
+  );
+}
+
+/** Your Claude session holds the PR: what is wrong with it, which session, its buttons — and how to hand it to the agent. */
+function SessionHeld({ e, run, notice }: { e: BoardEntry; run: Run; notice: string | null }) {
+  const all = useContext(ClaudeSessionsContext);
+  const session = e.pr ? shownSession(sessionsForPr(e.pr, all)) : undefined;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-fg">
+        {e.heldBySession}. Your session {session ? <span className="font-semibold">“{session.name}”</span> : "in Claude"} holds this PR, so the agent waits.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {e.choices.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={e.item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      {notice && (
+        <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
+      <p className="text-xs text-fg-muted">Archive the session to hand the PR to the agent.</p>
+    </div>
   );
 }
 

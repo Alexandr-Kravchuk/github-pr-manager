@@ -90,6 +90,12 @@ export interface BoardEntry {
   /** In the line, its place (1 = next). */
   place: number;
   /**
+   * Your Claude session holds the PR and the agent waits for it: the card is
+   * this one line (what is wrong with the PR) plus the session's name, its
+   * buttons and one hint — the full card hid which session it meant.
+   */
+  heldBySession?: string;
+  /**
    * A short card: what happened in one line, the findings, the buttons — no
    * rows, no "then". The agent's review is on GitHub as a comment and the
    * verdict it held back is yours (`heldVerdictRun`).
@@ -745,6 +751,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
     compact,
     autoAt,
+    ...(owner === "you" && sessionOnIt && choices[0]?.control === "session" ? { heldBySession: stageLine(stage, pr).replace(/[.!?…:;,\s]+$/, "") || "Your PR" } : {}),
     feedback,
   };
 }
