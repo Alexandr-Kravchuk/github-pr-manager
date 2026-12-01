@@ -80,7 +80,12 @@ Three layers:
   and a parentless task's PRs land together under the cluster's top key; a
   subtask whose task has no PR of its own still reaches the epic, because the
   Jira enricher looks one level above a subtask's task (`grandparentKey`), and
-  the card then names that skipped task (`hiddenParentOf`) — plus `orderStacks`, which
+  the card then names that skipped task (`hiddenParentOf`); `groupPrs` builds
+  the whole grouping — Group by plus the header's optional "then by" split, a
+  subgroup level shown only when it yields two or more subgroups, its parent
+  keys read from the whole list, collapse keyed by `id` (`<group>›<key>`); the
+  header has one Grouping select for both levels — "then by" is its "Then by"
+  section, so a narrow window's header does not wrap — plus `orderStacks`, which
   keeps the PRs of one native GitHub stack together bottom-first in the
   Roomy/Compact list — and so a hand-made stack, where each PR is opened on
   the previous one's head branch: `basePrIndex` maps a PR to the listed PR

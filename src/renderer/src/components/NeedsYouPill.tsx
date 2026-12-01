@@ -1,14 +1,18 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { isFolded } from "../../../shared/pr-group";
 import type { PullRequest } from "../../../shared/types";
 import { cn } from "../format";
 import { needsYouSession, needsYouVersion, subscribeNeedsYou, subscribeShown, windowShown } from "../needs-you";
 import { ClaudeEnabledContext, ClaudeSessionsContext } from "./claude-context";
 
-/** A PR on the list and the group it sits in (null without grouping). */
+/**
+ * A PR on the list and the groups it sits in, outermost first (a group and,
+ * with "then by", its subgroup; empty without grouping). Folding either hides it.
+ */
 export interface ListedPr {
   pr: PullRequest;
-  groupKey: string | null;
+  groupKeys: readonly string[];
 }
 
 type Place = "above" | "below" | "folded";
@@ -73,7 +77,7 @@ export function NeedsYouPill({
 }: {
   waiting: ListedPr[];
   collapsed: ReadonlySet<string>;
-  onExpand: (groupKey: string) => void;
+  onExpand: (groupKeys: readonly string[]) => void;
 }) {
   const [places, setPlaces] = useState<Map<string, Place>>(new Map());
   const [target, setTarget] = useState<string | null>(null);
@@ -94,7 +98,7 @@ export function NeedsYouPill({
       frame = 0;
       const next = new Map<string, Place>();
       for (const w of waiting) {
-        const place = placeOf(w.pr.id, w.groupKey !== null && collapsed.has(w.groupKey));
+        const place = placeOf(w.pr.id, isFolded(w.groupKeys, collapsed));
         if (place) next.set(w.pr.id, place);
       }
       setPlaces((prev) =>
@@ -133,7 +137,7 @@ export function NeedsYouPill({
   const where = places.get(pick.pr.id);
   const arrow = where === "above" ? "↑" : where === "below" ? "↓" : "▸";
   const go = () => {
-    if (where === "folded" && pick.groupKey !== null) onExpand(pick.groupKey);
+    if (where === "folded") onExpand(pick.groupKeys);
     setTarget(pick.pr.id);
   };
   const what = hidden.length === 1 ? "1 PR needs you" : `${hidden.length} PRs need you`;
