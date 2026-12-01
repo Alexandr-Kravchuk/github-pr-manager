@@ -1144,7 +1144,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `node <helper> --digest <payload folder>` — paths followed through links,
   any other `node` call refused. The helper runs `gh` with your login on
   whatever PR the request names, so the request is held to the run's own PR
-  and the four keys the skill sends (`requestProblem`). `node` never reads
+  and the keys the skill sends (`requestProblem`): `pr`, `dryRun`, `fresh`,
+  `rereview`, `guidanceDocs`, `task` (text the helper only searches for a
+  Jira key to read with `twg`) and `noTask`. A key the guard doesn't know
+  refuses the request, and the workflow then aborts every review — so a
+  plugin release that adds one needs it listed here (1.7.214 added `fresh`,
+  `task` and `noTask`, and every review ended as "nothing to post" until it
+  was). `status` stays refused: with it the helper posts a status comment,
+  and agent runs ask for none. `node` never reads
   the session's own file, which it could rewrite or rename over after the
   check: the hook copies the checked text into `<runDir>/requests`, where
   the session writes nothing (`requestStore`), and hands Claude Code the
@@ -1212,7 +1219,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   review or re-review prompt's skill has exactly one `*.workflow.js`
   (`skillWorkflows`; a full-context drive never), the session is told the
   whole call — `Workflow({ scriptPath, args })`, the args the app knows
-  (`reviewWorkflowArgs`: the PR, `dryRun`, the wrapper as `publishCommand`,
+  (`reviewWorkflowArgs`: the PR, `dryRun`, `keepRun: false`, with the
+  wrapper `publish: true` and the wrapper as `publishCommand` — since
+  creatio-development 1.7.214 a review with neither `publish` nor `dryRun`
+  is a chat review that hands the wrapper nothing, and `dryRun: false` alone
+  no longer publishes — `approve: true` pinned to the run's head
+  (`approveHeadSha`; the workflow never approves without it, and since the
+  app spelled the args out no agent review approved until it was passed —
+  the opt-ins above still decide what goes out),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

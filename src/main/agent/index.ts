@@ -341,21 +341,44 @@ export interface ReviewWorkflowCall {
   args: Record<string, string | boolean>;
 }
 
+/** The workflow's approve args for a run's key: none unless its head is a full commit id. */
+function approveArgs(key: string): { approve: true; approveHeadSha: string } | Record<string, never> {
+  const head = keyHead(key);
+  return head && /^[0-9a-f]{40}$/i.test(head) ? { approve: true, approveHeadSha: head } : {};
+}
+
 /**
  * The args of the review skill's workflow for this run, as the app knows them
  * — the session only passes them on: the PR, publishing through the app's
  * wrapper (dry run without one, and no status comment either way), a re-review
  * over the threads only, and the Sonnet options of Settings › Agent.
+ *
+ * `publish: true` with the wrapper: since creatio-development 1.7.214 a PR
+ * review that says neither `publish` nor `dryRun` is a chat review — run dry,
+ * nothing handed to the wrapper — and `dryRun: false` alone no longer
+ * publishes, so every review ended as "nothing to post". Publishing still only
+ * reaches the wrapper, which records; the app posts. `keepRun: false`: the app
+ * never posts a saved run later (`publishFromRun`), and saving one runs
+ * `mktemp`, which the guard refuses. An older plugin ignores both.
+ *
+ * `approve: true`, pinned to the head the run reviews (`approveHeadSha`): the
+ * workflow never APPROVEs without it, in any plugin version. Before the app
+ * spelled the args out, the session wrote this call itself and passed it;
+ * since, no agent review could approve. The app still decides what goes out:
+ * an APPROVE without Settings' Approve opt-in is posted as a COMMENT
+ * (`consentHeld`), Shadow waits for your Publish, and a re-review's approve
+ * stays behind its own switch (`allowApprove`).
  */
 export function reviewWorkflowArgs(
-  item: Pick<AgentItem, "url" | "scenario" | "threadsOnly">,
+  item: Pick<AgentItem, "url" | "scenario" | "threadsOnly" | "key">,
   folder: Pick<RunFolder, "wrapperPath"> | null,
   models: { sonnetReviewers: boolean; sonnetWorkflow: boolean },
 ): Record<string, string | boolean> {
   return {
     pr: item.url,
     dryRun: folder === null,
-    ...(folder ? { publishCommand: gitBashPath(folder.wrapperPath), statusComment: false } : {}),
+    keepRun: false,
+    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key) } : {}),
     ...(item.scenario === "rereview" && item.threadsOnly ? { rereview: "threads-only" } : {}),
     ...(models.sonnetWorkflow ? { model: "sonnet" } : {}),
     ...(models.sonnetWorkflow || models.sonnetReviewers ? { reviewerModel: "sonnet" } : {}),
