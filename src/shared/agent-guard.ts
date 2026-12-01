@@ -482,7 +482,10 @@ const NODE_NAMES = new Set(["node", "node.exe"]);
 
 /**
  * The keys the review skill's preflight request carries — nothing else is let
- * through. `status` stays out on purpose: with it the helper posts a status
+ * through. `task` (a Jira key hint, or null) and `noTask` came with
+ * creatio-development 1.7.212: the helper only searches `task`'s text for a
+ * key and reads that issue with twg, read-only; `noTask` skips that read.
+ * `status` stays out on purpose: with it the helper posts a status
  * comment, and agent runs ask for none (`statusComment: false`).
  */
 const PREFLIGHT_REQUEST_KEYS = new Set(["pr", "dryRun", "fresh", "rereview", "guidanceDocs", "task", "noTask"]);
