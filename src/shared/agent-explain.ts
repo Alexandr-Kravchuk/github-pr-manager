@@ -721,7 +721,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     progress,
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
     autoAt,
-    ...(owner === "you" && sessionOnIt && choices[0]?.control === "session" ? { heldBySession: stageLine(stage, pr) || "Your PR" } : {}),
+    ...(owner === "you" && sessionOnIt && choices[0]?.control === "session" ? { heldBySession: stageLine(stage, pr).replace(/[.!?…:;,\s]+$/, "") || "Your PR" } : {}),
     feedback,
   };
 }

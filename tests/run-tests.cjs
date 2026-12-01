@@ -13721,7 +13721,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(e.heldBySession, "Conflicts with the base branch", "the card is one line: what is wrong, then which session holds it");
     });
 
-    test("agent board words: a card the agent can act on, or one that isn't yours, is not the session's short card", () => {
+    test("agent board words: a card the agent can act on is not the session's short card; a review your session holds is", () => {
       const view2 = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
       const free = xPr({ id: "K", hasConflicts: true });
       assert.strictEqual(xOne(free).heldBySession, undefined);

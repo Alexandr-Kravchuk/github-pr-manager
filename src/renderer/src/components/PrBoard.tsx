@@ -327,7 +327,7 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         ) : e.feedback ? (
           <FeedbackNotes e={e} notes={e.feedback.notes} checked={e.feedback.checked} primary={primary} rest={rest} run={run} notice={notice} />
         ) : e.heldBySession !== undefined ? (
-          <SessionHeld e={e} run={run} />
+          <SessionHeld e={e} run={run} notice={notice} />
         ) : (
           <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
         )}
@@ -466,7 +466,7 @@ function DecisionBody({ e, primary, rest, run, notice, kind }: { e: BoardEntry; 
 }
 
 /** Your Claude session holds the PR: what is wrong with it, which session, its buttons — and how to hand it to the agent. */
-function SessionHeld({ e, run }: { e: BoardEntry; run: Run }) {
+function SessionHeld({ e, run, notice }: { e: BoardEntry; run: Run; notice: string | null }) {
   const all = useContext(ClaudeSessionsContext);
   const session = e.pr ? shownSession(sessionsForPr(e.pr, all)) : undefined;
   return (
@@ -479,6 +479,11 @@ function SessionHeld({ e, run }: { e: BoardEntry; run: Run }) {
           <ChoiceButton key={c.label} choice={c} item={e.item} pr={e.pr} run={run} big />
         ))}
       </div>
+      {notice && (
+        <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
       <p className="text-xs text-fg-muted">Archive the session to hand the PR to the agent.</p>
     </div>
   );
