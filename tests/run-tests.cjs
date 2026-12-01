@@ -12314,6 +12314,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // The new head was pushed a minute ago: it waits 14 more, and the Board says until when.
         await until(() => (f.agent.getState().idle.PR_R ?? "").startsWith(policy.SETTLING_WHY));
         assert.match(f.agent.getState().idle.PR_R, / the agent starts at \d\d:\d\d$/);
+        assert.strictEqual(f.agent.getState().settling.PR_R, new Date(t - 60_000 + 15 * 60_000).toISOString(), "the Board gets the time too");
         t += 13 * 60_000;
         await new Promise((r) => setTimeout(r, 100));
         assert.deepStrictEqual([f.children.length, only(f).length], [1, 1], "not before it settled");
@@ -13496,6 +13497,43 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["Clone and try again", { type: "enqueue", prId: "F", clone: true }],
         ["Leave it", { type: "skip", runId: RID }],
       ]);
+    });
+
+    test("agent board words: a review waiting for the PR to settle is a countdown and Review now — nothing else", () => {
+      const at = new Date(sNow + 12 * 60_000).toISOString();
+      const clock = new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      const why = `${view.SETTLING_WHY} — no push, reply or review request for 15 min; the agent starts at ${clock}`;
+      const asked = xPr({ id: "P", roles: ["reviewer"], requestedOfMe: true });
+      // As the Board calls it: main's idle reasons go in as the stage's context too.
+      const one = (o) => ex.explainBoard([asked], [asked], xState([], o), { today: sToday, idle: o.idle }).entries[0];
+      const e = one({ idle: { P: why }, settling: { P: at } });
+      assert.strictEqual(e.owner, "you");
+      assert.strictEqual(e.autoAt, at);
+      assert.strictEqual(e.now, `Your review is requested — the agent reviews it by itself at ${clock}.`);
+      assert.deepStrictEqual([e.ask, e.next], [null, ""]);
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act ?? c.url, Boolean(c.primary)]), [
+        ["Review now", { type: "enqueue", prId: "P" }, true],
+        ["Review on GitHub", "https://github.com/a/b/pull/1", false],
+      ]);
+      // No time from main, a reason that is no longer the settling one, or a clone it would need first: the full card, as before.
+      for (const [what, o] of [
+        ["no time", { idle: { P: why } }],
+        ["another reason", { idle: { P: "Nothing for the agent" }, settling: { P: at } }],
+        ["no checkout", { idle: { P: why }, settling: { P: at }, noCheckout: ["P"] }],
+      ]) {
+        const full = one(o);
+        assert.strictEqual(full.autoAt, null, what);
+        assert.notStrictEqual(full.choices[0].label, "Review now", what);
+      }
+      // The countdown's words, rounded up, and when they next change.
+      const t0 = Date.parse(at);
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 12 * 60_000), { text: "in 12 min", nextInMs: 60_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 11 * 60_000 - 30_000), { text: "in 12 min", nextInMs: 30_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 61_000), { text: "in 2 min", nextInMs: 1_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 60_000), { text: "in 1 min", nextInMs: 0 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 59_000), { text: "in less than a minute", nextInMs: 59_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0), { text: "any moment now", nextInMs: null });
+      assert.deepStrictEqual(ex.autoStartIn("not a date", t0), { text: "any moment now", nextInMs: null });
     });
 
     test("agent board words: main's list of PRs with no checkout reaches every column — Re-review now and Self-review again ask for the clone too", () => {
@@ -16318,7 +16356,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         if (scenario) continue;
         const minutes = (over.limits?.settleMinutes ?? 15);
         assert.strictEqual(r.idle.get("PR_R"), `${policy.SETTLING_WHY} — no push, reply or review request for ${minutes} min; the agent starts at ${clock(wake)}`, what);
+        assert.strictEqual(r.settling.get("PR_R"), ago(-wake), `${what}: the Board's countdown`);
       }
+      assert.strictEqual(policy.planJobs([first()], agentOn(), ctx).settling.size, 0, "a settled PR has no countdown");
       // Several PRs waiting: the plan wakes for the first to settle.
       const two = policy.planJobs([first({ lastCommitPushedAt: ago(2) }), first({ lastCommitPushedAt: ago(9) }, { id: "PR_S" })], agentOn(), ctx);
       assert.strictEqual(two.wakeAt, ago(-6));

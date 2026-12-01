@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 // Node-free (see AGENTS.md): the Board in plain words, the queue, the summary line.
-import { explainBoard, type BoardChoice, type BoardEntry, type BoardOwner } from "../../../shared/agent-explain";
+import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner } from "../../../shared/agent-explain";
 import { agentSummary, dollars, queueOrder, todayKey } from "../../../shared/agent-view";
 // Node-free too: a held write is worded once, for the card and the publish refusal alike.
 import { heldLabel, type HeldWrite, type PublishSummary } from "../../../shared/agent-publish";
@@ -322,7 +322,9 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
         <button type="button" onClick={onOpen} className="text-left text-base font-semibold text-fg hover:text-sky-700 hover:underline dark:hover:text-sky-300">
           {e.title}
         </button>
-        {e.feedback ? (
+        {e.autoAt ? (
+          <AutoStart e={e} at={e.autoAt} primary={primary} rest={rest} run={run} notice={notice} />
+        ) : e.feedback ? (
           <FeedbackNotes e={e} notes={e.feedback.notes} checked={e.feedback.checked} primary={primary} rest={rest} run={run} notice={notice} />
         ) : (
           <DecisionBody e={e} primary={primary} rest={rest} run={run} notice={notice} kind={kind} />
@@ -368,6 +370,57 @@ function FeedbackNotes({ e, notes, checked, primary, rest, run, notice }: { e: B
       )}
     </div>
   );
+}
+
+/**
+ * A review the agent starts by itself once the PR settles: when, and a way to
+ * skip the wait — nothing else, since nothing is needed from you.
+ */
+function AutoStart({ e, at, primary, rest, run, notice }: { e: BoardEntry; at: string; primary: BoardChoice | null; rest: BoardChoice[]; run: Run; notice: string | null }) {
+  const when = useAutoStartIn(at);
+  const item = e.item;
+  return (
+    <div>
+      <p className="text-sm text-fg" title={e.now}>
+        <span aria-hidden="true" className="mr-1.5">🕒</span>
+        The agent {e.stage.action?.kind === "rereview" ? "re-reviews" : "reviews"} it by itself <span className="font-semibold">{when}</span>.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {primary && <ChoiceButton choice={primary} item={item} pr={e.pr} run={run} big />}
+        {rest.map((c) => (
+          <ChoiceButton key={c.label} choice={c} item={item} pr={e.pr} run={run} big />
+        ))}
+      </div>
+      {notice && (
+        <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-200">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** `autoStartIn` kept current: one re-render when its words change (once a minute at most), none while the window is hidden. */
+function useAutoStartIn(at: string): string {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const { text, nextInMs } = autoStartIn(at, nowMs);
+  useEffect(() => {
+    if (nextInMs === null) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = () => setNowMs(Date.now());
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = document.hidden ? null : setTimeout(tick, nextInMs + 50);
+    };
+    const onVisible = () => (document.hidden ? arm() : tick());
+    arm();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [at, nowMs, nextInMs]);
+  return text;
 }
 
 /** The open card's rows: what happened, what to read, your move, what comes next. */

@@ -11,6 +11,7 @@ import {
   mergeBlocker,
   planJobs,
   renderAgentPrompt,
+  SETTLING_WHY,
   withAgentReview,
   type AgentJob,
   type AgentReview,
@@ -711,6 +712,8 @@ export function createAgent(deps: AgentDeps): Agent {
   });
   const running = new Map<string, Running>();
   let idle: Record<string, string> = {};
+  /** When each PR waiting to settle starts by itself (the plan's `settling`), by PR id. */
+  let settling: Record<string, string> = {};
   /**
    * Set once you let go of Claude's usage hold before its time (Try now,
    * Resume): your limit was raised or reset, which no reading tells the app.
@@ -1698,6 +1701,7 @@ export function createAgent(deps: AgentDeps): Agent {
     }
     if (!s?.enabled) {
       idle = Object.fromEntries(snapshot.pullRequests.map((p) => [p.id, "The agent is off"]));
+      settling = {};
       sdlcBadges = {};
       noCheckoutIds = [];
       replanAt = null;
@@ -1780,6 +1784,7 @@ export function createAgent(deps: AgentDeps): Agent {
     // may not clone by itself, once per repository (`cloneOf`).
     noCheckoutIds = s.cloneMissing ? [] : snapshot.pullRequests.filter((pr) => !cloneOf(pr)).map((pr) => pr.id);
     idle = Object.fromEntries(plan.idle);
+    settling = Object.fromEntries(plan.settling);
     sweepWorktrees();
     const byId = new Map(snapshot.pullRequests.map((p) => [p.id, p]));
     const wanted = new Set(plan.jobs.map((j) => j.key));
@@ -3840,6 +3845,8 @@ export function createAgent(deps: AgentDeps): Agent {
         items: store.data.items,
         running: [...running.entries()].map(([runId, r]) => ({ runId, progress: r.progress, recent: r.recent, paused: r.paused })),
         idle,
+        // Only while the PR's reason still says it settles: the ledger or your own ask may have replaced it since.
+        settling: Object.fromEntries(Object.entries(settling).filter(([id]) => idle[id]?.startsWith(SETTLING_WHY))),
         heads: Object.fromEntries((deps.getSnapshot()?.pullRequests ?? []).filter((p) => p.headOid).map((p) => [p.id, p.headOid!])),
         runsToday: store.data.runsToday,
         perDay: s?.limits.perDay ?? 0,

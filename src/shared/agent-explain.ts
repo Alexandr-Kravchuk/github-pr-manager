@@ -18,6 +18,7 @@ import {
   isOwnSessionWhy,
   queueOrder,
   runFor,
+  SETTLING_WHY,
   stageColumns,
   stageLine,
   type BoardStage,
@@ -87,6 +88,12 @@ export interface BoardEntry {
   /** In the line, its place (1 = next). */
   place: number;
   /**
+   * When the agent starts this card's review by itself (ISO): a review it
+   * waits on the PR to settle for. The card then shows only a countdown and
+   * "Review now", which skips the wait. Null otherwise.
+   */
+  autoAt: string | null;
+  /**
    * Your PR approved with feedback in the approval's text: who said what,
    * quoted. The card is then only these quotes and its buttons — the button
    * explains itself in its tooltip. `checked` is the agent's answer when it
@@ -127,6 +134,21 @@ export function explainBoard(prs: readonly PullRequest[], all: readonly PullRequ
   entries.sort((a, b) => OWNER_ORDER[a.owner] - OWNER_ORDER[b.owner] || rankOf(a) - rankOf(b) || (a.owner === "agent" ? agentOrder(a) - agentOrder(b) : 0) || order(a, b));
   const aside = board.aside.map((card) => explainCard(card, card.stage.lane, state, place));
   return { entries, earlier: board.mine.earlier + board.review.earlier, hiddenReady: board.hiddenReady, aside };
+}
+
+/**
+ * A settling card's countdown in words — "in 12 min", "in less than a minute",
+ * "any moment now" once the time has come (the plan starts it on its next
+ * tick) — and when the words next change (ms from `nowMs`), null once they no
+ * longer will. Rounded up, so "in 1 min" never shows past the time.
+ */
+export function autoStartIn(autoAt: string, nowMs: number): { text: string; nextInMs: number | null } {
+  const left = Date.parse(autoAt) - nowMs;
+  if (!Number.isFinite(left) || left <= 0) return { text: "any moment now", nextInMs: null };
+  if (left < 60_000) return { text: "in less than a minute", nextInMs: left };
+  const min = Math.ceil(left / 60_000);
+  // The words change as `left` drops below the next whole minute — 60 s at the least, where "less than a minute" starts.
+  return { text: `in ${min} min`, nextInMs: left - Math.max(min - 1, 1) * 60_000 };
 }
 
 function rankOf(e: BoardEntry): number {
@@ -219,6 +241,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
   let choices: BoardChoice[] = [];
   let next = "";
   let progress: BoardEntry["progress"] = null;
+  let autoAt: string | null = null;
   let feedback: BoardEntry["feedback"] = null;
 
   if (stage.column === "agent") {
@@ -543,6 +566,20 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
           next = "The author can merge once the other reviewers and CI allow it. If they push again, the agent reviews the new commits.";
           break;
         }
+        // Waiting for the PR to settle: the agent starts it by itself, so the card is a countdown and a way to skip it.
+        const settlesAt = state.settling?.[prId];
+        if (canStart && !cloneFirst && settlesAt && stage.why?.startsWith(SETTLING_WHY)) {
+          autoAt = settlesAt;
+          const at = new Date(settlesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+          now = `${who} — the agent ${again ? "re-reviews" : "reviews"} it by itself at ${at}.`;
+          ask = null;
+          choices = [
+            { label: "Review now", primary: true, does: `The agent starts now instead of at ${at}; its draft comes back here. Nothing is posted until you send it.`, act: { type: "enqueue", prId } },
+            { ...open("Review on GitHub"), primary: false },
+          ];
+          next = "";
+          break;
+        }
         const why = stage.why ? ` — the agent didn't ${again ? "re-review" : "review"} it: ${lower(stage.why)}` : "";
         now = `${who}${why}.`;
         ask = canStart
@@ -669,6 +706,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     next,
     progress,
     place: item && item.state === "queued" ? (place.get(item.runId) ?? 0) : 0,
+    autoAt,
     feedback,
   };
 }
