@@ -3182,23 +3182,9 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
     const list = [spr(3), spr(1), spr(2)];
     assert.strictEqual(prGroup.orderStacks(list), list);
   });
-  // Exercise the actual grouping memo, including its numeric sort: testing
-  // orderStacks alone missed the later sort that split stacks again.
-  const appSource = require("node:fs").readFileSync(path.join(__dirname, "../src/renderer/src/App.tsx"), "utf8");
-  const groupingBody = appSource.match(/const groups = useMemo<Group\[\] \| null>\(\(\) => \{([\s\S]*?)\}, \[sorted, groupBy, viewMode, sortBy\]\);/);
-  assert.ok(groupingBody, "App.tsx grouping memo is available for regression tests");
-  const ts = require("typescript");
-  const groupingJs = ts.transpile(groupingBody[1], { target: ts.ScriptTarget.ES2022 });
-  const groupPrs = new Function(
-    "sorted", "groupBy", "viewMode", "sortBy", "helpers",
-    `const { orderStacks, supportsGrouping, parentGroupKeys, groupKeyOf, groupLabel } = helpers;
-     const OTHER_GROUP_KEY = "other";
-     ${groupingJs}`,
-  );
-  const groupingHelpers = {
-    ...prGroup,
-    supportsGrouping: require("../dist/main/shared/view-mode.js").supportsGrouping,
-  };
+  // Exercise the real grouping (App.tsx's memo is one call to it), including
+  // its numeric sort: testing orderStacks alone missed the later sort that
+  // split stacks again.
   for (const [scenario, members, expected] of [
     ["keeps native stack members adjacent", [spr(10, [7, 1]), spr(11), spr(12, [7, 2])], [10, 12, 11]],
     ["uses stack position before PR number", [spr(10, [7, 2]), spr(11), spr(12, [7, 1])], [12, 10, 11]],
@@ -3213,7 +3199,7 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
       const prs = members.map((p) => ({ ...p, id: `pr${p.number}`, issueKey: "ENG-1", parentKey: "ENG-2" }));
       for (const view of ["roomy", "compact"]) {
         for (const mode of ["repo", "issue", "parent"]) {
-          const groups = groupPrs(prGroup.orderStacks(prs), mode, view, "name", groupingHelpers);
+          const groups = prGroup.groupPrs(prGroup.orderStacks(prs), mode, "none", true);
           assert.deepStrictEqual(groups.map((g) => g.prs.map((p) => p.number)), [expected], `${view}/${mode}`);
           assert.deepStrictEqual(prs.map((p) => p.number), members.map((p) => p.number), "does not mutate input");
         }
@@ -3340,6 +3326,132 @@ test("jiraBrowseUrl: rejects a key that isn't the shape github.ts parses", () =>
     ));
   test("groupLabel: an empty cluster is just the key (no crash, no separator)", () =>
     assert.strictEqual(prGroup.groupLabel("ENG-93374", [], "issue"), "ENG-93374"));
+}
+
+// --- pr-group: group by X, then by Y ------------------------------------------
+{
+  const prGroup = require(path.join(__dirname, "../dist/main/shared/pr-group.js"));
+  const OTHER = prGroup.OTHER_GROUP_KEY;
+  const gp = (id, number, repo, issueKey, parentKey = null) => ({
+    id, number, hostLabel: "GH", repo, stack: null,
+    issueKey, issueSummary: null, parentKey, parentSummary: null, grandparentKey: null, grandparentSummary: null,
+  });
+  const shape = (groups) =>
+    groups.map((g) => ({
+      id: g.id,
+      prs: g.prs.map((p) => p.id),
+      ...(g.subgroups ? { subs: shape(g.subgroups) } : {}),
+    }));
+
+  test("groupPrs: none -> no groups at all", () =>
+    assert.strictEqual(prGroup.groupPrs([gp("a", 1, "r1", "S-1")], "none", "parent"), null));
+
+  test("groupPrs: repo then parent task splits each repo by its Jira clusters", () => {
+    const prs = [
+      gp("a", 1, "r1", "S-1", "T-1"),
+      gp("b", 2, "r1", "S-2", "T-1"),
+      gp("c", 3, "r1", "S-3", "T-9"),
+      gp("d", 4, "r2", "S-4", "T-2"),
+      gp("e", 5, "r2", "S-5", "T-2"),
+      gp("f", 6, "r2", "S-6", "T-3"),
+      gp("g", 7, "r2", "S-7", "T-3"),
+    ];
+    assert.deepStrictEqual(shape(prGroup.groupPrs(prs, "repo", "parent")), [
+      { id: "GH/r1", prs: ["a", "b", "c"], subs: [
+        { id: "GH/r1›T-1", prs: ["a", "b"] },
+        { id: `GH/r1›${OTHER}`, prs: ["c"] },
+      ] },
+      { id: "GH/r2", prs: ["d", "e", "f", "g"], subs: [
+        { id: "GH/r2›T-2", prs: ["d", "e"] },
+        { id: "GH/r2›T-3", prs: ["f", "g"] },
+      ] },
+    ]);
+  });
+
+  test("groupPrs: a split into one subgroup stays flat (all Other, or all one key)", () => {
+    const prs = [gp("a", 1, "r1", "S-1", "T-1"), gp("b", 2, "r1", "S-2", "T-1"), gp("c", 3, "r2", "S-3", "T-8")];
+    const groups = prGroup.groupPrs(prs, "repo", "parent");
+    assert.strictEqual(groups[0].subgroups, undefined); // r1: everything under T-1
+    assert.strictEqual(groups[1].subgroups, undefined); // r2: one PR, all "Other"
+  });
+
+  test("groupPrs: then by the same axis is no split", () => {
+    const prs = [gp("a", 1, "r1", "S-1"), gp("b", 2, "r2", "S-2")];
+    assert.ok(prGroup.groupPrs(prs, "repo", "repo").every((g) => g.subgroups === undefined));
+  });
+
+  test("groupPrs: the parent hierarchy is read from the whole list, not one repo's PRs", () => {
+    // r1 holds two subtasks of different tasks; only a PR in r2 says both tasks
+    // sit under epic E-1, so within r1 they still cluster under E-1.
+    const prs = [
+      gp("a", 1, "r1", "S-1", "T-1"),
+      gp("b", 2, "r1", "S-2", "T-2"),
+      gp("c", 3, "r1", "S-9", null),
+      gp("x", 4, "r2", "T-1", "E-1"),
+      gp("y", 5, "r2", "T-2", "E-1"),
+    ];
+    const r1 = prGroup.groupPrs(prs, "repo", "parent")[0];
+    assert.deepStrictEqual(shape(r1.subgroups), [
+      { id: "GH/r1›E-1", prs: ["a", "b"] },
+      { id: `GH/r1›${OTHER}`, prs: ["c"] },
+    ]);
+  });
+
+  test("groupPrs: issue then repo keeps the issue key on the group and the repo on the subgroup", () => {
+    const prs = [gp("a", 1, "r1", "S-1"), gp("b", 2, "r2", "S-1")];
+    const [g] = prGroup.groupPrs(prs, "issue", "repo");
+    assert.strictEqual(g.key, "S-1");
+    assert.strictEqual(g.mode, "issue");
+    assert.deepStrictEqual(g.subgroups.map((s) => [s.key, s.mode, s.label]), [["GH/r1", "repo", "r1"], ["GH/r2", "repo", "r2"]]);
+  });
+
+  test("groupPrs: by number orders every leaf, subgroups included", () => {
+    const prs = [gp("b", 9, "r1", "S-1", "T-1"), gp("a", 2, "r1", "S-2", "T-1"), gp("c", 5, "r1", "S-3", "T-2"), gp("d", 1, "r1", "S-4", "T-2")];
+    const [g] = prGroup.groupPrs(prs, "repo", "parent", true);
+    assert.deepStrictEqual(g.prs.map((p) => p.number), [1, 2, 5, 9]);
+    assert.deepStrictEqual(g.subgroups.map((s) => s.prs.map((p) => p.number)), [[2, 9], [1, 5]]);
+  });
+
+  test("groupSelectChoice: a plain mode sets the first level, a then: mode only the second", () => {
+    assert.deepStrictEqual(prGroup.groupSelectChoice("issue"), { groupBy: "issue" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("none"), { groupBy: "none" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("then:parent"), { thenBy: "parent" });
+    assert.deepStrictEqual(prGroup.groupSelectChoice("then:none"), { thenBy: "none" });
+  });
+
+  test("groupSelectChoice: an unknown value at either level sets nothing", () => {
+    for (const v of ["epic", "then:epic", "then:", "", "then:then:repo", "Then:repo"]) {
+      assert.strictEqual(prGroup.groupSelectChoice(v), null, v);
+    }
+  });
+
+  test("groupingForJira: Jira not configured drops 'parent' at both levels, other modes stay", () => {
+    assert.deepStrictEqual(prGroup.groupingForJira("parent", "parent", false), { groupBy: "repo", thenBy: "none" });
+    assert.deepStrictEqual(prGroup.groupingForJira("repo", "parent", false), { groupBy: "repo", thenBy: "none" });
+    assert.deepStrictEqual(prGroup.groupingForJira("issue", "repo", false), { groupBy: "issue", thenBy: "repo" });
+  });
+
+  test("groupingForJira: a saved 'parent' survives while Jira's status is unknown or configured", () => {
+    assert.deepStrictEqual(prGroup.groupingForJira("parent", "parent", undefined), { groupBy: "parent", thenBy: "parent" });
+    assert.deepStrictEqual(prGroup.groupingForJira("repo", "parent", true), { groupBy: "repo", thenBy: "parent" });
+  });
+
+  test("isFolded: a PR is folded when its group or only its subgroup is collapsed", () => {
+    const keys = ["GH/r1", "GH/r1›T-1"];
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r1"])), true);
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r1›T-1"])), true);
+    assert.strictEqual(prGroup.isFolded(keys, new Set(["GH/r2", "GH/r2›T-1"])), false);
+    assert.strictEqual(prGroup.isFolded([], new Set(["GH/r1"])), false);
+  });
+
+  test("expandKeys: opens both levels, leaves other groups folded, same set when nothing to open", () => {
+    const keys = ["GH/r1", "GH/r1›T-1"];
+    const opened = prGroup.expandKeys(new Set(["GH/r1", "GH/r1›T-1", "GH/r2"]), keys);
+    assert.deepStrictEqual([...opened], ["GH/r2"]);
+    assert.strictEqual(prGroup.isFolded(keys, opened), false);
+    const untouched = new Set(["GH/r2"]);
+    assert.strictEqual(prGroup.expandKeys(untouched, keys), untouched);
+  });
 }
 
 // --- view-mode: the display-variant switch -----------------------------------
@@ -10427,6 +10539,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: ["/abs.md"] }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", guidanceDocs: "AGENTS.md" }), /guidanceDocs/],
         [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: "no" }), /dryRun/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", fresh: "yes" }), /fresh must be true or false/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", noTask: 1 }), /noTask must be true or false/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: ["ENG-1"] }), /task must be null or text/],
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", task: "x".repeat(2001) }), /task must be null or text of up to 2000/],
+        // A status comment is a write: the helper would post it, and agent runs ask for none.
+        [JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", status: { body: "x" } }), /carries status, which the preflight doesn't take/],
         ["[]", /not a JSON object/],
         ["not json", /not JSON/],
       ]) {
@@ -10437,6 +10555,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(bash("rereview", `node "${HELPER}" < "C:/T/prd-agent/r/out/missing.json"`).reason, /request file can't be read/);
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/acme/widgets/pull/12/", guidanceDocs: ["AGENTS.md", ".ai/rules.md"] })).allow, true, "case and a trailing slash");
       assert.match(refused(JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", rereview: "a".repeat(21) })).reason, /rereview/);
+      // The request creatio-development 1.7.214's workflow sends (its fields all set) goes through.
+      for (const task of [null, "ENG-108118", "t".repeat(2000)]) {
+        const full = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true, fresh: true, rereview: "auto", guidanceDocs: [], task, noTask: false });
+        assert.strictEqual(refused(full).allow, true, `the workflow's own request, task ${String(task).slice(0, 12)}`);
+      }
       // Nothing is locked: a refused request, corrected in the same file, goes through — and its new text is what node reads.
       assert.strictEqual(refused(JSON.stringify({ pr: "https://github.com/Other/Secret/pull/12" })).allow, false);
       const fixed = JSON.stringify({ pr: "https://github.com/Acme/Widgets/pull/12", dryRun: true });
@@ -10980,12 +11103,22 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
 
     test("agent rules: a review whose skill has a workflow only orchestrates it — the whole call spelled out, then the turn ends; no task list, no tool rules of a reviewer", () => {
       const folder = { wrapperPath: "C:\\T\\bin\\pr-review-publish.sh", outDir: "C:\\T\\out" };
-      const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review" };
+      const head = "0123456789abcdef0123456789abcdef01234567";
+      const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review", key: `PR_1|review|${head}` };
       const args = agentCore.reviewWorkflowArgs(item, folder, { sonnetReviewers: true, sonnetWorkflow: false });
-      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, reviewerModel: "sonnet" });
+      // publish: true — since creatio-development 1.7.214 a PR review without it is a chat review: dryRun, nothing reaches the wrapper.
+      // approve: true, pinned to the run's head — the workflow never approves without it; the app's opt-ins decide what goes out.
+      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, approve: true, approveHeadSha: head, reviewerModel: "sonnet" });
+      // A key with no full commit id approves nothing.
+      for (const key of ["PR_1|review|-", "PR_1|review|0123abc", "PR_1|review"]) {
+        const a = agentCore.reviewWorkflowArgs({ ...item, key }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
+        assert.ok(!("approve" in a) && !("approveHeadSha" in a), key);
+      }
+      // Without the wrapper the run is dry, and approves nothing either.
       assert.deepStrictEqual(agentCore.reviewWorkflowArgs({ ...item, scenario: "rereview", threadsOnly: true }, null, { sonnetReviewers: false, sonnetWorkflow: true }), {
         pr: item.url,
         dryRun: true,
+        keepRun: false,
         rereview: "threads-only",
         model: "sonnet",
         reviewerModel: "sonnet",
@@ -12293,6 +12426,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // The new head was pushed a minute ago: it waits 14 more, and the Board says until when.
         await until(() => (f.agent.getState().idle.PR_R ?? "").startsWith(policy.SETTLING_WHY));
         assert.match(f.agent.getState().idle.PR_R, / the agent starts at \d\d:\d\d$/);
+        assert.strictEqual(f.agent.getState().settling.PR_R, new Date(t - 60_000 + 15 * 60_000).toISOString(), "the Board gets the time too");
         t += 13 * 60_000;
         await new Promise((r) => setTimeout(r, 100));
         assert.deepStrictEqual([f.children.length, only(f).length], [1, 1], "not before it settled");
@@ -13123,6 +13257,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const xOne = (pr, items = [], o = {}) => xBoard([pr], items, o).entries[0];
     const choice = (e, label) => e.choices.find((c) => c.label === label);
 
+    test("agent board words: your PR ready on GitHub with no merge offer of the agent's merges on GitHub, never a Merge with no run", () => {
+      const e = xOne(xPr({ id: "M", canBeMerged: true, awaitingReview: false }));
+      assert.strictEqual(e.ask, "Merge it on GitHub.");
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, Boolean(c.primary), Boolean(c.url), c.act?.type ?? null]), [["Merge on GitHub", true, true, null]]);
+      // With the agent's offer the app merges it.
+      const offered = xOne(xPr({ id: "M", canBeMerged: true, awaitingReview: false }), [sIt({ prId: "M", scenario: "merge", state: "needsYou", key: "M|merge|h" })]);
+      assert.strictEqual(choice(offered, "Merge").act.type, "merge");
+      assert.ok(choice(offered, "Merge").act.runId);
+    });
+
     test("agent board words: Your turn first and readiest first, then the agent's, the others', done", () => {
       const prs = [
         xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true }),
@@ -13475,6 +13619,43 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["Clone and try again", { type: "enqueue", prId: "F", clone: true }],
         ["Leave it", { type: "skip", runId: RID }],
       ]);
+    });
+
+    test("agent board words: a review waiting for the PR to settle is a countdown and Review now — nothing else", () => {
+      const at = new Date(sNow + 12 * 60_000).toISOString();
+      const clock = new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      const why = `${view.SETTLING_WHY} — no push, reply or review request for 15 min; the agent starts at ${clock}`;
+      const asked = xPr({ id: "P", roles: ["reviewer"], requestedOfMe: true });
+      // As the Board calls it: main's idle reasons go in as the stage's context too.
+      const one = (o) => ex.explainBoard([asked], [asked], xState([], o), { today: sToday, idle: o.idle }).entries[0];
+      const e = one({ idle: { P: why }, settling: { P: at } });
+      assert.strictEqual(e.owner, "you");
+      assert.strictEqual(e.autoAt, at);
+      assert.strictEqual(e.now, `Your review is requested — the agent reviews it by itself at ${clock}.`);
+      assert.deepStrictEqual([e.ask, e.next], [null, ""]);
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act ?? c.url, Boolean(c.primary)]), [
+        ["Review now", { type: "enqueue", prId: "P" }, true],
+        ["Review on GitHub", "https://github.com/a/b/pull/1", false],
+      ]);
+      // No time from main, a reason that is no longer the settling one, or a clone it would need first: the full card, as before.
+      for (const [what, o] of [
+        ["no time", { idle: { P: why } }],
+        ["another reason", { idle: { P: "Nothing for the agent" }, settling: { P: at } }],
+        ["no checkout", { idle: { P: why }, settling: { P: at }, noCheckout: ["P"] }],
+      ]) {
+        const full = one(o);
+        assert.strictEqual(full.autoAt, null, what);
+        assert.notStrictEqual(full.choices[0].label, "Review now", what);
+      }
+      // The countdown's words, rounded up, and when they next change.
+      const t0 = Date.parse(at);
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 12 * 60_000), { text: "in 12 min", nextInMs: 60_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 11 * 60_000 - 30_000), { text: "in 12 min", nextInMs: 30_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 61_000), { text: "in 2 min", nextInMs: 1_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 60_000), { text: "in 1 min", nextInMs: 0 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0 - 59_000), { text: "in less than a minute", nextInMs: 59_000 });
+      assert.deepStrictEqual(ex.autoStartIn(at, t0), { text: "any moment now", nextInMs: null });
+      assert.deepStrictEqual(ex.autoStartIn("not a date", t0), { text: "any moment now", nextInMs: null });
     });
 
     test("agent board words: main's list of PRs with no checkout reaches every column — Re-review now and Self-review again ask for the clone too", () => {
@@ -15812,7 +15993,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       nfsA.writeFileSync(script, "export const meta = { name: 'creatio-code-review-workflow' }");
       const on = await runOnce();
       assert.strictEqual(on.g.orchestrator, true);
-      assert.ok(on.rules.includes(`Workflow({ scriptPath: ${JSON.stringify(script.replace(/\\/g, "/"))}, args: {"pr":${JSON.stringify(on.url)},"dryRun":false,"publishCommand":`), on.rules);
+      assert.ok(on.rules.includes(`Workflow({ scriptPath: ${JSON.stringify(script.replace(/\\/g, "/"))}, args: {"pr":${JSON.stringify(on.url)},"dryRun":false,"keepRun":false,"publish":true,"publishCommand":`), on.rules);
       assert.match(on.rules, /"statusComment":false/);
       assert.match(on.rules, /you only orchestrate/);
       nfsA.rmSync(script);
@@ -16357,7 +16538,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         if (scenario) continue;
         const minutes = (over.limits?.settleMinutes ?? 15);
         assert.strictEqual(r.idle.get("PR_R"), `${policy.SETTLING_WHY} — no push, reply or review request for ${minutes} min; the agent starts at ${clock(wake)}`, what);
+        assert.strictEqual(r.settling.get("PR_R"), ago(-wake), `${what}: the Board's countdown`);
       }
+      assert.strictEqual(policy.planJobs([first()], agentOn(), ctx).settling.size, 0, "a settled PR has no countdown");
       // Several PRs waiting: the plan wakes for the first to settle.
       const two = policy.planJobs([first({ lastCommitPushedAt: ago(2) }), first({ lastCommitPushedAt: ago(9) }, { id: "PR_S" })], agentOn(), ctx);
       assert.strictEqual(two.wakeAt, ago(-6));
@@ -16686,6 +16869,109 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       g("reset", "-q", "--hard", base);
       assert.deepStrictEqual((await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, [], h))).drive.commits, []);
       await assert.rejects(driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, "HEAD~1", [], h)), /no head commit/);
+    });
+
+    await atest("drive: a run that merged the base in lists its own commits and its own changes, not the base's", async () => {
+      const repo = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-drive-"));
+      const g = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+      const write = (f, text) => nfsA.writeFileSync(path.join(repo, f), text);
+      g("init", "-q", "-b", "master");
+      write("f.txt", "a\nb\nc\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "init");
+      g("checkout", "-q", "-b", "pr");
+      write("f.txt", "a\nPR\nc\n");
+      g("commit", "-q", "-am", "pr change");
+      const base = g("rev-parse", "HEAD").stdout.trim();
+      g("checkout", "-q", "master");
+      for (const n of ["1", "2", "3"]) {
+        write(`master${n}.txt`, `${n}\n`);
+        g("add", ".");
+        g("commit", "-q", "-m", `master ${n}`);
+      }
+      write("f.txt", "a\nMASTER\nc\n");
+      g("commit", "-q", "-am", "master conflict");
+      g("checkout", "-q", "pr");
+      g("merge", "-q", "master", "-m", "Merge master");
+      write("f.txt", "a\nRESOLVED\nc\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "Merge master");
+      write("fix.txt", "fix\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "fix");
+      const read = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(read.drive.commits.map((c) => c.subject), ["Merge master", "fix"], "master's own commits are not the run's");
+      assert.deepStrictEqual([read.fastForward, read.merges], [true, 1]);
+      assert.doesNotMatch(read.drive.stat, /master\d\.txt/, "the files master brought are not in the stat");
+      assert.match(read.drive.stat, /f\.txt/);
+      assert.match(read.drive.stat, /fix\.txt \| \+1 -0/);
+      assert.match(read.drive.stat, /2 files changed/);
+      assert.doesNotMatch(read.drive.patch, /master\d\.txt/);
+      assert.match(read.drive.patch, /^\+RESOLVED$/m, "the conflict the run resolved is on the card");
+      assert.match(read.drive.patch, /^\+fix$/m);
+      const gitDir = g("rev-parse", "--absolute-git-dir").stdout.trim();
+      assert.strictEqual((await wt.readLocalWork(wt.runGit, repo, [base], gitDir)).ahead, 2, "not on the PR: the run's 2 commits, not master's");
+    });
+
+    await atest("drive: a clean merge of the base adds nothing of its own; binary files and renames are summed; a git that refuses remerge falls back to the range", async () => {
+      const repo = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-drive-"));
+      const g = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+      const write = (f, text) => nfsA.writeFileSync(path.join(repo, f), text);
+      g("init", "-q", "-b", "master");
+      write("f.txt", "a\n");
+      write("old.txt", "one\ntwo\nthree\nfour\nfive\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "init");
+      g("checkout", "-q", "-b", "pr");
+      const base = g("rev-parse", "HEAD").stdout.trim();
+      g("checkout", "-q", "master");
+      write("master.txt", "m\n");
+      g("add", ".");
+      g("commit", "-q", "-m", "master");
+      g("checkout", "-q", "pr");
+      g("merge", "-q", "--no-ff", "--no-edit", "master");
+      const gitDir = g("rev-parse", "--absolute-git-dir").stdout.trim();
+      const merged = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(merged.drive.commits.length, 1, "the merge alone");
+      assert.strictEqual(merged.drive.stat, "", "a clean merge resolved nothing by hand");
+      assert.doesNotMatch(merged.drive.patch, /master\.txt/);
+      // Only a merge ahead of the PR: one commit not on it, and it still keeps the worktree unless the card showed that HEAD.
+      const work = await wt.readLocalWork(wt.runGit, repo, [base], gitDir);
+      assert.strictEqual(work.ahead, 1, "the merge, not master's commit");
+      assert.strictEqual(wt.holdsWork(work), true);
+      assert.strictEqual(wt.unseenDriveWork({ head: work.head }, false, work), false, "the card showed this HEAD");
+      assert.strictEqual(wt.unseenDriveWork({ head: base }, false, work), true, "a HEAD past the card's is new work");
+      // A file edited twice, a binary file and a rename, after the merge.
+      write("f.txt", "a\nb\n");
+      nfsA.writeFileSync(path.join(repo, "img.bin"), Buffer.from([0, 1, 2, 0, 255]));
+      g("add", ".");
+      g("commit", "-q", "-m", "one");
+      write("f.txt", "a\nb\nc\n");
+      g("mv", "old.txt", "new.txt");
+      g("commit", "-q", "-am", "two");
+      const read = await driveMod.withNoHooks((h) => driveMod.collectDrive(wt.runGit, repo, base, ["ci"], h));
+      assert.match(read.drive.stat, /f\.txt \| \+2 -0/, "both edits summed");
+      assert.match(read.drive.stat, /img\.bin \| Bin/);
+      assert.match(read.drive.stat, /old\.txt => new\.txt|new\.txt/);
+      assert.doesNotMatch(read.drive.stat, /master\.txt/);
+      // A git older than 2.36 refuses --diff-merges=remerge: the card shows the whole range rather than failing.
+      const oldGit = (args, cwd) => (args.includes("--diff-merges=remerge") ? Promise.reject(new Error("unknown value for --diff-merges")) : wt.runGit(args, cwd));
+      const fallback = await driveMod.withNoHooks((h) => driveMod.collectDrive(oldGit, repo, base, ["ci"], h));
+      assert.deepStrictEqual(fallback.drive.commits.map((c) => c.subject), read.drive.commits.map((c) => c.subject));
+      assert.match(fallback.drive.stat, /master\.txt/, "the range as one diff, base changes included");
+      assert.match(fallback.drive.patch, /^\+c$/m);
+    });
+
+    test("drive: Run again and the worktree sweep call commits unseen only when HEAD moved past the card's", () => {
+      const head = "a".repeat(40);
+      const other = "b".repeat(40);
+      // A merged-base drive: ahead (first-parent) need not equal the card's commit count — HEAD alone decides.
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 5, dirty: false, head }), false);
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 3, dirty: false, head: other }), true, "a HEAD past the card's");
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: 0, dirty: false, head: other }), false, "nothing off the PR");
+      assert.strictEqual(wt.unseenDriveWork({ head }, true, { ahead: 2, dirty: false, head }), true, "a result from before a restart vouches for nothing");
+      assert.strictEqual(wt.unseenDriveWork(undefined, false, { ahead: 1, dirty: false, head }), true, "no card at all");
+      assert.strictEqual(wt.unseenDriveWork({ head }, false, { ahead: null, dirty: null, head: null }), true, "a count git couldn't make");
     });
 
     test("drive: the app pushes the exact commit you saw, to the URL read before the run — no --force, no hooks", () => {

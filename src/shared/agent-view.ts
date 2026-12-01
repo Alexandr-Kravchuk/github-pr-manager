@@ -12,6 +12,9 @@ import type { AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest }
  */
 export const OWN_SESSION_WHY = "Your Claude session is on it";
 
+/** The start of the idle reason of a PR the agent waits on to settle (`settlesUntil` in agent-policy.ts). */
+export const SETTLING_WHY = "Waiting for the PR to settle";
+
 /** True when `why` says a Claude session of yours holds the PR. */
 export function isOwnSessionWhy(why: string | null | undefined): boolean {
   return typeof why === "string" && why.toLowerCase().includes(OWN_SESSION_WHY.toLowerCase());

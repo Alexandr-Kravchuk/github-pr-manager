@@ -1373,6 +1373,12 @@ export interface AgentState {
   /** Why each PR on the dashboard is idle, by PR id. */
   idle: Record<string, string>;
   /**
+   * When each PR the agent waits on to settle starts by itself (ISO), by PR
+   * id — the countdown on its Board card. Only PRs whose `idle` reason is
+   * still the settling one.
+   */
+  settling?: Record<string, string>;
+  /**
    * Each PR's head commit now, by PR id — what tells a result the PR moved
    * past (`staleRun`) where no PR is at hand: the chip, the tray, the popover.
    */

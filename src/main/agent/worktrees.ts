@@ -187,7 +187,8 @@ export interface LocalWork {
 
 /**
  * Counts the commits in a run's worktree that are not on the PR —
- * `rev-list --count HEAD ^<base>` against the first of `bases` git knows (the
+ * `rev-list --count --first-parent HEAD ^<base>` (a merge of the base is one
+ * commit, not every commit it brought) against the first of `bases` git knows (the
  * PR's head now, then the head the run started from) — and, only when
  * `checkFiles`, whether files are changed. Hooks and fsmonitor off, as for
  * every app command in a worktree, and the git folder named outright: with
@@ -216,7 +217,7 @@ export async function readLocalWork(
     for (const base of bases) {
       if (!base || !/^[0-9a-f]{7,40}$/.test(base)) continue;
       try {
-        ahead = Number.parseInt((await g(["rev-list", "--count", "HEAD", `^${base}`])).trim(), 10) || 0;
+        ahead = Number.parseInt((await g(["rev-list", "--count", "--first-parent", "HEAD", `^${base}`])).trim(), 10) || 0;
         break;
       } catch {
         // Not a commit this clone has (someone pushed since): the next base.
@@ -240,6 +241,18 @@ export async function readLocalWork(
  */
 export function holdsWork(w: LocalWork): boolean {
   return w.ahead !== 0 || w.dirty === true;
+}
+
+/**
+ * Commits in a drive's worktree not on the PR that its card didn't show — what
+ * Run again warns about first and what `keepForWork` keeps the worktree for.
+ * Only HEAD decides "shown": a drive that merged the base in counts its
+ * first-parent line in `ahead`, which need not equal the card's commit count,
+ * while a HEAD that moved past the card's is new work.
+ */
+export function unseenDriveWork(drive: { head: string } | undefined, needsRerun: boolean | undefined, w: LocalWork): boolean {
+  const shown = Boolean(drive && !needsRerun && w.head === drive.head);
+  return w.ahead !== 0 && !shown;
 }
 
 /**
