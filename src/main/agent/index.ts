@@ -1550,6 +1550,8 @@ export function createAgent(deps: AgentDeps): Agent {
       item.published = true;
       item.finishedAt = stamp();
       item.headline = `Approved by you on ${head.slice(0, 7)}`;
+      // The held verdict went out: the card neither names it nor offers it again.
+      delete item.verdictHeld;
       store.data.ledger[item.key] = { state: "published", at: item.finishedAt, runId: item.runId };
       logRun(item, "approved", { headOid: head, detail: "Approved on your click — the agent's review of this head found nothing blocking" });
       void store.save();
@@ -3172,6 +3174,7 @@ export function createAgent(deps: AgentDeps): Agent {
     item.state = "done";
     const held = holdApprove && item.plan.event === "APPROVE";
     const consentHeld = out.consentHeld;
+    if (consentHeld && !held) item.verdictHeld = consentHeld;
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
       : consentHeld
