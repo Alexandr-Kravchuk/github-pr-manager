@@ -11,6 +11,7 @@ import {
   mergeBlocker,
   planJobs,
   renderAgentPrompt,
+  SETTLING_WHY,
   withAgentReview,
   type AgentJob,
   type AgentReview,
@@ -90,7 +91,7 @@ import { claudeConfigDir } from "../claude-sessions";
 import { openStore, type AgentItemRecord, type AgentLogEntry, type AgentStore, type BaseOnlyMark, type LedgerEntry, type ReapproveMark } from "./store";
 import { describeOrchestratorRun, orchestratorRoots, orchestratorRunFor, type OrchestratorRun } from "./sdlc";
 import { GH_HELPER, ensureAgentClone, findAgentClone, isAgentClone, prefetchForDrive } from "./clones";
-import { holdsWork, keepRef, prepareWorktree, readLocalWork, recoverPlace, remoteFor, removeWorktree, runGit, runGitLong, worktreeBase, type GitRunner, type LocalWork } from "./worktrees";
+import { holdsWork, keepRef, prepareWorktree, readLocalWork, recoverPlace, remoteFor, removeWorktree, runGit, runGitLong, unseenDriveWork, worktreeBase, type GitRunner, type LocalWork } from "./worktrees";
 import { normalizeRemote, prRemoteKey } from "../../shared/claude-launch";
 import os from "node:os";
 
@@ -341,21 +342,44 @@ export interface ReviewWorkflowCall {
   args: Record<string, string | boolean>;
 }
 
+/** The workflow's approve args for a run's key: none unless its head is a full commit id. */
+function approveArgs(key: string): { approve: true; approveHeadSha: string } | Record<string, never> {
+  const head = keyHead(key);
+  return head && /^[0-9a-f]{40}$/i.test(head) ? { approve: true, approveHeadSha: head } : {};
+}
+
 /**
  * The args of the review skill's workflow for this run, as the app knows them
  * — the session only passes them on: the PR, publishing through the app's
  * wrapper (dry run without one, and no status comment either way), a re-review
  * over the threads only, and the Sonnet options of Settings › Agent.
+ *
+ * `publish: true` with the wrapper: since creatio-development 1.7.214 a PR
+ * review that says neither `publish` nor `dryRun` is a chat review — run dry,
+ * nothing handed to the wrapper — and `dryRun: false` alone no longer
+ * publishes, so every review ended as "nothing to post". Publishing still only
+ * reaches the wrapper, which records; the app posts. `keepRun: false`: the app
+ * never posts a saved run later (`publishFromRun`), and saving one runs
+ * `mktemp`, which the guard refuses. An older plugin ignores both.
+ *
+ * `approve: true`, pinned to the head the run reviews (`approveHeadSha`): the
+ * workflow never APPROVEs without it, in any plugin version. Before the app
+ * spelled the args out, the session wrote this call itself and passed it;
+ * since, no agent review could approve. The app still decides what goes out:
+ * an APPROVE without Settings' Approve opt-in is posted as a COMMENT
+ * (`consentHeld`), Shadow waits for your Publish, and a re-review's approve
+ * stays behind its own switch (`allowApprove`).
  */
 export function reviewWorkflowArgs(
-  item: Pick<AgentItem, "url" | "scenario" | "threadsOnly">,
+  item: Pick<AgentItem, "url" | "scenario" | "threadsOnly" | "key">,
   folder: Pick<RunFolder, "wrapperPath"> | null,
   models: { sonnetReviewers: boolean; sonnetWorkflow: boolean },
 ): Record<string, string | boolean> {
   return {
     pr: item.url,
     dryRun: folder === null,
-    ...(folder ? { publishCommand: gitBashPath(folder.wrapperPath), statusComment: false } : {}),
+    keepRun: false,
+    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key) } : {}),
     ...(item.scenario === "rereview" && item.threadsOnly ? { rereview: "threads-only" } : {}),
     ...(models.sonnetWorkflow ? { model: "sonnet" } : {}),
     ...(models.sonnetWorkflow || models.sonnetReviewers ? { reviewerModel: "sonnet" } : {}),
@@ -688,6 +712,8 @@ export function createAgent(deps: AgentDeps): Agent {
   });
   const running = new Map<string, Running>();
   let idle: Record<string, string> = {};
+  /** When each PR waiting to settle starts by itself (the plan's `settling`), by PR id. */
+  let settling: Record<string, string> = {};
   /**
    * Set once you let go of Claude's usage hold before its time (Try now,
    * Resume): your limit was raised or reset, which no reading tells the app.
@@ -1675,6 +1701,7 @@ export function createAgent(deps: AgentDeps): Agent {
     }
     if (!s?.enabled) {
       idle = Object.fromEntries(snapshot.pullRequests.map((p) => [p.id, "The agent is off"]));
+      settling = {};
       sdlcBadges = {};
       noCheckoutIds = [];
       replanAt = null;
@@ -1757,6 +1784,7 @@ export function createAgent(deps: AgentDeps): Agent {
     // may not clone by itself, once per repository (`cloneOf`).
     noCheckoutIds = s.cloneMissing ? [] : snapshot.pullRequests.filter((pr) => !cloneOf(pr)).map((pr) => pr.id);
     idle = Object.fromEntries(plan.idle);
+    settling = Object.fromEntries(plan.settling);
     sweepWorktrees();
     const byId = new Map(snapshot.pullRequests.map((p) => [p.id, p]));
     const wanted = new Set(plan.jobs.map((j) => j.key));
@@ -2541,8 +2569,7 @@ export function createAgent(deps: AgentDeps): Agent {
   async function keepForWork(item: AgentItemRecord, dir: string): Promise<boolean> {
     const work = await localWorkOf(item, dir);
     // The HEAD the card showed: every commit up to it was on the card, however many of them reached the PR since.
-    const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head);
-    const unseen = work.ahead !== 0 && !shown;
+    const unseen = unseenDriveWork(item.drive, item.needsRerun, work);
     if (!unseen && work.dirty !== true) return false;
     if (!holdsWork(work)) return false;
     let ref: string | undefined;
@@ -3758,8 +3785,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // runs, and the old worktree stays with them (`keepForWork`).
         if (item.scenario === "drive" && !item.rerunWarned && item.worktree && fs.existsSync(item.worktree)) {
           const work = await localWorkOf(item, item.worktree);
-          const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head && work.ahead === item.drive.commits.length);
-          if (work.ahead !== 0 && !shown) {
+          if (unseenDriveWork(item.drive, item.needsRerun, work)) {
             item.rerunWarned = true;
             void store.save();
             changed();
@@ -3817,6 +3843,8 @@ export function createAgent(deps: AgentDeps): Agent {
         items: store.data.items,
         running: [...running.entries()].map(([runId, r]) => ({ runId, progress: r.progress, recent: r.recent, paused: r.paused })),
         idle,
+        // Only while the PR's reason still says it settles: the ledger or your own ask may have replaced it since.
+        settling: Object.fromEntries(Object.entries(settling).filter(([id]) => idle[id]?.startsWith(SETTLING_WHY))),
         heads: Object.fromEntries((deps.getSnapshot()?.pullRequests ?? []).filter((p) => p.headOid).map((p) => [p.id, p.headOid!])),
         runsToday: store.data.runsToday,
         perDay: s?.limits.perDay ?? 0,
