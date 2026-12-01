@@ -466,6 +466,14 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
       case "merge": {
         const approved = pr?.reviewers.filter((r) => r.reviewState === "approved").map((r) => r.login) ?? [];
         now = `Ready to merge${approved.length > 0 ? ` — approved by ${approved.join(", ")}` : ""}${pr?.ciState === "success" ? ", CI green" : ""}.`;
+        // GitHub's say-so with no offer of the agent's (merge offers off, or not made yet):
+        // there is no run to merge, so the button is GitHub's — a "merge" with no run id is refused.
+        if (!item) {
+          ask = "Merge it on GitHub.";
+          choices = [{ ...open("Merge on GitHub"), primary: true }];
+          next = "Once it is merged, the card leaves.";
+          break;
+        }
         ask = "Merge it.";
         choices = [
           { label: "Merge", primary: true, control: "merge", does: "Merges exactly this commit on GitHub — GitHub refuses it if anyone pushes first.", act: { type: "merge", runId } },
