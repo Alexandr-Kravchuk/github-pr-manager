@@ -9639,6 +9639,21 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({ prompts: { reviewGroup: v391 } }).prompts.reviewGroup, cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup);
     });
 
+    test("review prompt: PR #96 can receive authorized REQUEST_CHANGES without a recorded Copilot review", () => {
+      const pr = { url: "https://creatio.ghe.com/engineering/usercustom-ai-skills/pull/96" };
+      const copilotReadiness = /Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES\. Treat it as a PR readiness note, not a reason to keep the verdict in chat\./;
+      for (const kind of ["review", "codexReview"]) {
+        const prompt = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: true });
+        assert.match(prompt, copilotReadiness, kind);
+        assert.match(prompt, /A request-changes verdict needs a Blocker or a high-confidence Major/);
+        assert.match(prompt, /Verify the current head is the commit you reviewed, bind the GitHub review to that SHA with commit_id/);
+        assert.match(prompt, /Submit one formal review with the findings only if its verdict is authorized/);
+
+        const approveOnly = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: false });
+        assert.doesNotMatch(approveOnly, copilotReadiness, kind);
+      }
+    });
+
     test("reviewConsentFor: a draft or your own PR among them takes the permission away, for one PR and for Review all", () => {
       const on = { autoApproveReviews: true, autoRequestChangesReviews: true, enabled: true };
       const due = { isDraft: false, roles: ["reviewer"] };
