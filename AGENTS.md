@@ -572,7 +572,11 @@ already has keeps the ledger's reason
   first (a merge or an approval in one click, then a question or a brief, a
   failure, then a review nobody started), each saying what happened, what to
   read (the summary, findings, what goes out on GitHub, the commits, the
-  pushed-back comments), your move with what its button does, and what comes
+  pushed-back comments; a drive's commits are its branch's first-parent line
+  and its diff is each of them in turn, a merge shown against git's own merge
+  of its parents (`withoutBaseChanges` in `main/agent/drive.ts`; a git older than 2.36 has no remerge and shows the whole range), so a run
+  that merged the base in shows its own work and the conflicts it resolved,
+  not every commit of the base — one card listed 43 of master's commits), your move with what its button does, and what comes
   next; then rows that ask nothing of you — the agent is on it, waiting on
   others, done today — each with what comes next and what you could do one
   click away. Where a PR stands is still `boardStage` in

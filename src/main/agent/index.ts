@@ -91,7 +91,7 @@ import { claudeConfigDir } from "../claude-sessions";
 import { openStore, type AgentItemRecord, type AgentLogEntry, type AgentStore, type BaseOnlyMark, type LedgerEntry, type ReapproveMark } from "./store";
 import { describeOrchestratorRun, orchestratorRoots, orchestratorRunFor, type OrchestratorRun } from "./sdlc";
 import { GH_HELPER, ensureAgentClone, findAgentClone, isAgentClone, prefetchForDrive } from "./clones";
-import { holdsWork, keepRef, prepareWorktree, readLocalWork, recoverPlace, remoteFor, removeWorktree, runGit, runGitLong, worktreeBase, type GitRunner, type LocalWork } from "./worktrees";
+import { holdsWork, keepRef, prepareWorktree, readLocalWork, recoverPlace, remoteFor, removeWorktree, runGit, runGitLong, unseenDriveWork, worktreeBase, type GitRunner, type LocalWork } from "./worktrees";
 import { normalizeRemote, prRemoteKey } from "../../shared/claude-launch";
 import os from "node:os";
 
@@ -2569,8 +2569,7 @@ export function createAgent(deps: AgentDeps): Agent {
   async function keepForWork(item: AgentItemRecord, dir: string): Promise<boolean> {
     const work = await localWorkOf(item, dir);
     // The HEAD the card showed: every commit up to it was on the card, however many of them reached the PR since.
-    const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head);
-    const unseen = work.ahead !== 0 && !shown;
+    const unseen = unseenDriveWork(item.drive, item.needsRerun, work);
     if (!unseen && work.dirty !== true) return false;
     if (!holdsWork(work)) return false;
     let ref: string | undefined;
@@ -3786,8 +3785,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // runs, and the old worktree stays with them (`keepForWork`).
         if (item.scenario === "drive" && !item.rerunWarned && item.worktree && fs.existsSync(item.worktree)) {
           const work = await localWorkOf(item, item.worktree);
-          const shown = Boolean(item.drive && !item.needsRerun && work.head === item.drive.head && work.ahead === item.drive.commits.length);
-          if (work.ahead !== 0 && !shown) {
+          if (unseenDriveWork(item.drive, item.needsRerun, work)) {
             item.rerunWarned = true;
             void store.save();
             changed();
