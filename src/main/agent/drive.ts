@@ -69,6 +69,43 @@ export function safeGit(hooksDir: string, place?: GitPlace): string[] {
 const PLAIN = ["--no-color", "--no-ext-diff", "--no-textconv"];
 
 /**
+ * A drive that merged the base in: `base..HEAD` as one diff would show every
+ * change the base brought (a card listed 43 of master's commits and 98 files
+ * for 2 commits of the run). So each commit of the branch's own line, in
+ * order, with a merge shown against git's own merge of its parents
+ * (`--diff-merges=remerge`): what the run resolved by hand, never what the
+ * base changed. The stat sums the commits' counts per file.
+ */
+async function withoutBaseChanges(g: (args: string[]) => Promise<string>, range: string): Promise<{ stat: string; patch: string }> {
+  const own = ["--first-parent", "--diff-merges=remerge", "--no-show-signature", ...PLAIN];
+  const patch = await g(["log", ...own, "--reverse", "-p", "--format=commit %h %s%n", range]);
+  const numstat = await g(["log", ...own, "--numstat", "--format=", range]);
+  const files = new Map<string, { add: number; del: number; binary: boolean }>();
+  for (const line of numstat.split("\n")) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
+    if (!m) continue;
+    const f = files.get(m[3]) ?? { add: 0, del: 0, binary: false };
+    if (m[1] === "-") f.binary = true;
+    else {
+      f.add += Number(m[1]);
+      f.del += Number(m[2]);
+    }
+    files.set(m[3], f);
+  }
+  if (files.size === 0) return { stat: "", patch };
+  let add = 0;
+  let del = 0;
+  const rows = [...files].map(([name, f]) => {
+    add += f.add;
+    del += f.del;
+    return ` ${name} | ${f.binary ? "Bin" : `+${f.add} -${f.del}`}`;
+  });
+  const n = files.size;
+  rows.push(` ${n} file${n === 1 ? "" : "s"} changed, ${add} insertion${add === 1 ? "" : "s"}(+), ${del} deletion${del === 1 ? "" : "s"}(-)`);
+  return { stat: rows.join("\n"), patch };
+}
+
+/**
  * The commits a drive run made on top of `base` (oldest first), their stat
  * and patch, the head they end at — the one commit a Push may send — and
  * whether they are a fast-forward of `base`: a rebase or an amend of a
@@ -86,7 +123,8 @@ export async function collectDrive(
   const g = (args: string[]) => git([...safeGit(hooksDir, place), ...args], dir);
   const range = `${base}..HEAD`;
   const head = (await g(["rev-parse", "HEAD"])).trim();
-  const log = await g(["log", "--no-color", "--no-show-signature", "--format=%H%x09%s", range]);
+  // The branch's own line only: a merge of the base is one commit here, not every base commit it brought in.
+  const log = await g(["log", "--first-parent", "--no-color", "--no-show-signature", "--format=%H%x09%s", range]);
   const commits = log
     .split("\n")
     .filter((l) => l.trim())
@@ -104,8 +142,10 @@ export async function collectDrive(
   }
   // Merge commits among them: a stack's layer must not get one (its history has to stay linear).
   const merges = Number.parseInt((await g(["rev-list", "--count", "--min-parents=2", range])).trim(), 10) || 0;
-  const stat = await g(["diff", ...PLAIN, "--stat", range]);
-  let patch = await g(["diff", ...PLAIN, range]);
+  const ownMerges = Number.parseInt((await g(["rev-list", "--count", "--first-parent", "--min-parents=2", range])).trim(), 10) || 0;
+  const whole = async () => ({ stat: await g(["diff", ...PLAIN, "--stat", range]), patch: await g(["diff", ...PLAIN, range]) });
+  // `--diff-merges=remerge` needs git 2.36+: an older git refuses it, and the card falls back to the whole range rather than to no card at all.
+  let { stat, patch } = ownMerges > 0 ? await withoutBaseChanges(g, range).catch(whole) : await whole();
   if (patch.length > PATCH_MAX) patch = `${patch.slice(0, PATCH_MAX)}\n… (cut at 100 kB)`;
   return { drive: { base, head, reasons, commits, stat: stat.trim(), patch }, fastForward, merges };
 }
@@ -228,6 +268,19 @@ export async function gitFingerprint(git: GitRunner, place: GitPlace, commonDir:
     h.update("hooks\0<none>\0");
   }
   return h.digest("hex");
+}
+
+/**
+ * The config file a git build ships with, beside its programs: git's
+ * `$(prefix)/share/git-core/gitconfig` for an exec path of
+ * `$(prefix)/libexec/git-core`. Apple's git reads one in Xcode (or the
+ * Command Line Tools) that sets `credential.helper=osxkeychain`; its
+ * `--show-scope` says "unknown", and `git var GIT_CONFIG_SYSTEM` names
+ * /etc/gitconfig instead. Not trusting it refused every push place after a
+ * restart on a Mac with Apple's git.
+ */
+export function gitBuiltinConfig(execPath: string): string {
+  return path.resolve(execPath, "..", "..", "share", "git-core", "gitconfig");
 }
 
 /**

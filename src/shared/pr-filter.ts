@@ -21,10 +21,11 @@ import type { PrRole, PullRequest } from "./types";
  *   sixth source because "show me what I approved" is not what anyone wants
  *   from it — see `isFinishedApproval`;
  * - **reveal** chips (`Drafts`, `Ignored`) un-hide a category that is hidden by
- *   default. They ADD to the list, and a PR in both categories (an ignored
- *   draft) needs only ONE of them — see `isRevealed`. Requiring both is what
- *   made a live `Drafts (2)` / `Ignored (2)` pair show zero cards: the two PRs
- *   were ignored drafts, so each chip alone was vetoed by the other's gate.
+ *   default. They ADD to the list. Ignoring outranks being a draft: an ignored
+ *   draft belongs to `Ignored` alone, so `Drafts` never brings back a PR you
+ *   muted — see `isRevealed`. (Requiring BOTH chips, the rule before an OR,
+ *   made a live `Drafts (2)` / `Ignored (2)` pair show zero cards; the OR then
+ *   let `Drafts` surface muted drafts.)
  *
  * `role`, `host`, `author` and `search` are plain narrowing gates: they apply to
  * whatever the sources produced, so a source never smuggles a PR past them.
@@ -187,15 +188,16 @@ export function isPassiveReviewed(pr: Pick<PullRequest, "roles">): boolean {
 
 /**
  * Whether a PR survives the two reveal chips. Drafts and ignored PRs are hidden
- * by default; ANY chip that owns one of the PR's categories reveals it, so an
- * ignored draft needs `Drafts` OR `Ignored`, not both.
+ * by default. An ignored PR — a draft too — is revealed by `Ignored` only: you
+ * muted it, and `Drafts` is for your work in progress, not for bringing muted
+ * PRs back. A draft you did not ignore is revealed by `Drafts`.
  */
 export function isRevealed(
   pr: Pick<PullRequest, "isDraft" | "isIgnored">,
   { showDrafts, showIgnored }: Pick<FilterState, "showDrafts" | "showIgnored">,
 ): boolean {
-  if (!pr.isDraft && !pr.isIgnored) return true;
-  return (showDrafts && pr.isDraft) || (showIgnored && pr.isIgnored);
+  if (pr.isIgnored) return showIgnored;
+  return !pr.isDraft || showDrafts;
 }
 
 /**
@@ -385,13 +387,12 @@ export function revealDelta(
  * source chips are not asked: they always render, so the row in front of the
  * reveal group never reflows.
  *
- * The category is measured with the SIBLING reveal chip off — unlike the
- * badge (`revealDelta`), which is sibling-aware. Either flag alone reveals an
- * ignored draft, so with the sibling's flag in the sum a click on Ignored
- * could mount or unmount Drafts right next to it and slide the clicked chip
- * out from under the cursor. Neither the sibling's click nor the chip's own
- * click changes this number, so only an ON chip being switched off over an
- * empty category leaves the row.
+ * The category is measured with the SIBLING reveal chip off. The two
+ * categories no longer overlap (an ignored draft is `Ignored`'s alone), so
+ * the sibling cannot change this number today; measuring without it keeps a
+ * click on one chip from ever mounting or unmounting the other if they
+ * overlap again. Only an ON chip being switched off over an empty category
+ * leaves the row.
  */
 export function isRevealChipShown(
   prs: readonly FilterablePr[],

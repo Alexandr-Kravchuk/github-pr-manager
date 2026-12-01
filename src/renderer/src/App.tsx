@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 
 import { AgentCompanion } from "./components/AgentCompanion";
 import { AgentContext } from "./components/agent-context";
@@ -33,7 +33,18 @@ import {
   type FilterState,
   type RoleFilter,
 } from "../../shared/pr-filter";
-import { basePrIndex, groupKeyOf, groupLabel, orderStacks, parentGroupKeys, type IssueGroupMode } from "../../shared/pr-group";
+import {
+  basePrIndex,
+  expandKeys,
+  GROUP_MODES,
+  groupingForJira,
+  groupPrs,
+  groupSelectChoice,
+  orderStacks,
+  OTHER_GROUP_KEY,
+  type GroupMode,
+  type PrGroup,
+} from "../../shared/pr-group";
 import { configLooksStale, hasBudgetReading, hostHealth, type HostHealth } from "../../shared/host-status";
 import { createJiraStatusLoader } from "../../shared/jira-status";
 import { AuthorFilterContext } from "./components/author-filter-context";
@@ -81,7 +92,6 @@ import type {
 } from "../../shared/types";
 
 type SortKey = "action" | "waiting" | "active" | "newest" | "name";
-type GroupMode = "none" | "repo" | "issue" | "parent";
 
 // Minimum time between forced polls from `refresh()`, regardless of trigger.
 // Short enough that a deliberate second press barely notices, long enough that
@@ -169,18 +179,14 @@ function actionRank(pr: PullRequest, trackComments: boolean): number {
   return 4;
 }
 
-/** Group bucket key for PRs that don't belong to a multi-PR issue cluster. */
-const OTHER_GROUP_KEY = "￿__other";
+type Group = PrGroup;
 
-/** A rendered group of PR cards. `hostLabel` is null for issue groups (may span repos). */
-interface Group {
-  /** Stable identity used for the collapse state. */
-  key: string;
-  /** Heading text — the repo name, the issue key, or "Other". */
-  label: string;
-  hostLabel: string | null;
-  prs: PullRequest[];
-}
+/** How each grouping axis is named in the Grouping control. */
+const GROUP_NAMES: Record<Exclude<GroupMode, "none">, string> = {
+  repo: "repo",
+  issue: "issue",
+  parent: "parent task",
+};
 
 /**
  * View preferences persisted across launches (renderer-side, in localStorage —
@@ -209,6 +215,8 @@ interface ViewPrefs {
    */
   tableColumnWidths: ColumnWidths;
   groupBy: GroupMode;
+  /** The second level: each group split again by this ("none": flat groups). */
+  thenBy: GroupMode;
   attentionOnly: boolean;
   failingOnly: boolean;
   newOnly: boolean;
@@ -230,6 +238,7 @@ const DEFAULT_PREFS: ViewPrefs = {
   tableSort: DEFAULT_TABLE_SORT,
   tableColumnWidths: {},
   groupBy: "repo",
+  thenBy: "none",
   attentionOnly: false,
   failingOnly: false,
   newOnly: false,
@@ -264,7 +273,8 @@ function loadPrefs(): ViewPrefs {
       // Pull-request column could be dragged; its width carries over.
       tableColumnWidths: parseColumnWidths(p.tableColumnWidths ?? { pr: p.tablePrWidthRem }),
       sortBy: oneOf(p.sortBy, ["action", "waiting", "active", "newest", "name"] as const, "action"),
-      groupBy: oneOf(p.groupBy, ["none", "repo", "issue", "parent"] as const, "repo"),
+      groupBy: oneOf(p.groupBy, GROUP_MODES, "repo"),
+      thenBy: oneOf(p.thenBy, GROUP_MODES, "none"),
       attentionOnly: Boolean(p.attentionOnly),
       failingOnly: Boolean(p.failingOnly),
       newOnly: Boolean(p.newOnly),
@@ -349,6 +359,9 @@ export function App() {
   const [hideApproved, setHideApproved] = useState(boot.hideApproved);
   const [sortBy, setSortBy] = useState<SortKey>(boot.sortBy);
   const [groupBy, setGroupBy] = useState<GroupMode>(boot.groupBy);
+  const [thenBy, setThenBy] = useState<GroupMode>(boot.thenBy);
+  // "then by" the same axis, or under no grouping at all, is no split.
+  const subBy: GroupMode = groupBy === "none" || thenBy === groupBy ? "none" : thenBy;
   // Display variant + the Cozy table's column sort. Not filters: they change
   // how the same rows are drawn, so `clearFilters` leaves them alone.
   const [viewMode, setViewMode] = useState<ViewMode>(boot.viewMode);
@@ -633,6 +646,7 @@ export function App() {
       tableSort,
       tableColumnWidths,
       groupBy,
+      thenBy,
       attentionOnly,
       failingOnly,
       newOnly,
@@ -651,6 +665,7 @@ export function App() {
     tableSort,
     tableColumnWidths,
     groupBy,
+    thenBy,
     attentionOnly,
     failingOnly,
     newOnly,
@@ -673,10 +688,10 @@ export function App() {
   // A persisted "parent" grouping is meaningless once Jira is disconnected —
   // fall back to grouping by repo.
   useEffect(() => {
-    if (groupBy === "parent" && jiraStatus && !jiraStatus.configured) {
-      setGroupBy("repo");
-    }
-  }, [jiraStatus, groupBy]);
+    const next = groupingForJira(groupBy, thenBy, jiraStatus?.configured);
+    if (next.groupBy !== groupBy) setGroupBy(next.groupBy);
+    if (next.thenBy !== thenBy) setThenBy(next.thenBy);
+  }, [jiraStatus, groupBy, thenBy]);
 
   // Keyboard shortcuts. The accelerators themselves live in the application
   // menu (main process), which is what makes them work no matter which element
@@ -931,70 +946,11 @@ export function App() {
     // only, so the question a sortable column exists for ("the oldest PR of all
     // of them") could not be asked.
     if (!supportsGrouping(viewMode)) return null;
-    if (groupBy === "none") return null;
-    // Under "By name" the nested PRs of a group order by PR number, not by the
-    // differing text after the shared Jira key — the key only decides which
-    // group a PR sits in; within it, the number is the stable, meaningful rank.
-    // Reapply stack ordering after that sort to keep each stack bottom-first.
-    const finalize = (clusters: Group[]): Group[] =>
-      sortBy === "name"
-        ? clusters.map((g) => ({ ...g, prs: orderStacks([...g.prs].sort((a, b) => a.number - b.number)) }))
-        : clusters;
-    if (groupBy === "repo") {
-      const map = new Map<string, Group>();
-      for (const pr of sorted) {
-        const key = `${pr.hostLabel}/${pr.repo}`;
-        const g = map.get(key);
-        if (g) g.prs.push(pr);
-        else map.set(key, { key, label: pr.repo, hostLabel: pr.hostLabel, prs: [pr] });
-      }
-      // Map insertion order = order of each group's first (top-sorted) PR, so the
-      // group holding your most important PR under the active sort leads. Within
-      // a group, PRs already follow `sorted` (or by number — see finalize).
-      return finalize([...map.values()]);
-    }
-    // Issue / parent modes cluster only keys that actually have 2+ related PRs —
-    // the point is to review related PRs together. Everything else (single-PR
-    // keys and PRs without one) collapses into one "Other" bucket instead of a
-    // forest of one-card groups.
-    //
-    //  - "issue"  groups by the PR's own issue key (ENG-93374).
-    //  - "parent" groups by the Jira hierarchy (`parentGroupKeys`): the PRs of
-    //    a task's subtasks, of the task itself and of its epic sit together,
-    //    under the top key among them; a task with no parent still groups its
-    //    own PRs.
-    // Which key and what the heading above it says are `shared/pr-group.ts` —
-    // pure, and unit-tested there rather than eyeballed through the DOM.
-    const mode: IssueGroupMode = groupBy === "parent" ? "parent" : "issue";
-    const parentKeys = mode === "parent" ? parentGroupKeys(sorted) : null;
-    const keyOf = (p: PullRequest) => (parentKeys ? (parentKeys.get(p.id) ?? null) : groupKeyOf(p, mode));
-
-    const byKey = new Map<string, PullRequest[]>();
-    for (const pr of sorted) {
-      const k = keyOf(pr);
-      if (!k) continue;
-      const list = byKey.get(k);
-      if (list) list.push(pr);
-      else byKey.set(k, [pr]);
-    }
-    // `byKey` preserves first-appearance order, so clusters lead with the one
-    // holding your most important PR under the active sort (not alphabetically).
-    const multi = new Set([...byKey].filter(([, prs]) => prs.length >= 2).map(([k]) => k));
-    const clusters: Group[] = [...multi].map((key) => {
-      // `byKey` already holds this key's PRs in `sorted` order — re-filtering
-      // `sorted` per cluster would just walk the list again for the same answer.
-      const prs = byKey.get(key) ?? [];
-      return { key, label: groupLabel(key, prs, mode), hostLabel: null, prs };
-    });
-    const other = sorted.filter((p) => {
-      const k = keyOf(p);
-      return !k || !multi.has(k);
-    });
-    if (other.length > 0) {
-      clusters.push({ key: OTHER_GROUP_KEY, label: "Other", hostLabel: null, prs: other });
-    }
-    return finalize(clusters);
-  }, [sorted, groupBy, viewMode, sortBy]);
+    // The clustering rules (repo; issue / parent with the "Other" bucket; the
+    // optional "then by" split) are `groupPrs` in `shared/pr-group.ts`, pure
+    // and unit-tested there. Under "By name" a group's PRs order by number.
+    return groupPrs(sorted, groupBy, subBy, sortBy === "name");
+  }, [sorted, groupBy, subBy, viewMode, sortBy]);
 
   // The style offer is a set of buttons to click, so it waits for an app that
   // answers clicks: past the first snapshot, and until main and the window
@@ -1013,20 +969,22 @@ export function App() {
   }, [styleOffer, styleOfferReady, hasData]);
 
   const allCollapsed =
-    groups !== null && groups.length > 0 && groups.every((g) => collapsed.has(g.key));
+    groups !== null && groups.length > 0 && groups.every((g) => collapsed.has(g.id));
 
   // Every PR on the Roomy/Compact list with its group, for the "need you" pill.
   const listedPrs = useMemo<ListedPr[]>(
-    () => (groups ? groups.flatMap((g) => g.prs.map((pr) => ({ pr, groupKey: g.key }))) : sorted.map((pr) => ({ pr, groupKey: null }))),
+    () =>
+      groups
+        ? groups.flatMap((g) =>
+            g.subgroups
+              ? g.subgroups.flatMap((s) => s.prs.map((pr) => ({ pr, groupKeys: [g.id, s.id] })))
+              : g.prs.map((pr) => ({ pr, groupKeys: [g.id] })),
+          )
+        : sorted.map((pr) => ({ pr, groupKeys: [] })),
     [groups, sorted],
   );
-  const expandGroup = useCallback((key: string) => {
-    setCollapsed((prev) => {
-      if (!prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
+  const expandGroup = useCallback((keys: readonly string[]) => {
+    setCollapsed((prev) => expandKeys(prev, keys));
   }, []);
 
   const toggleGroup = useCallback((key: string) => {
@@ -1058,8 +1016,8 @@ export function App() {
       case "no-prs":
         return "No open pull requests where you're involved on the configured hosts.";
       case "all-hidden": {
-        // One number, not an "N drafts · M ignored" split: the categories overlap,
-        // so the two would double-count an ignored draft.
+        // One number, not an "N drafts · M ignored" split: an ignored draft is
+        // both, so a split would have to pick a side for it.
         const hidden = `${allPrs.length} ${allPrs.length === 1 ? "PR is" : "PRs are"} hidden by the Drafts / Ignored chips`;
         const waiting = hiddenAttentionCount(allPrs);
         return waiting > 0
@@ -1325,9 +1283,17 @@ export function App() {
                 ))}
               </select>
 
+              {/* One control for both levels, so a narrow window's header does
+                  not wrap: the second level is the menu's "Then by" section,
+                  and the closed control names both ("By repo › parent task").
+                  A "then:" value only sets the second level. */}
               <select
                 value={groupBy}
-                onChange={(e) => setGroupBy(e.target.value as GroupMode)}
+                onChange={(e) => {
+                  const choice = groupSelectChoice(e.target.value);
+                  if (choice && "thenBy" in choice) setThenBy(choice.thenBy);
+                  else if (choice) setGroupBy(choice.groupBy);
+                }}
                 disabled={!supportsGrouping(viewMode)}
                 title={
                   supportsGrouping(viewMode) ? "Grouping" : "Cozy is one flat table — no grouping"
@@ -1336,16 +1302,34 @@ export function App() {
                 className="rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm text-fg-secondary disabled:text-fg-faint"
               >
                 <option value="none">No grouping</option>
-                <option value="repo">Group by repo</option>
-                <option value="issue">Group by issue</option>
-                {jiraStatus?.configured && <option value="parent">Group by parent task</option>}
+                {(["repo", "issue", "parent"] as const)
+                  .filter((m) => m !== "parent" || jiraStatus?.configured)
+                  .map((m) => (
+                    <option key={m} value={m}>
+                      {m === groupBy && subBy !== "none"
+                        ? `By ${GROUP_NAMES[m]} › ${GROUP_NAMES[subBy]}`
+                        : `Group by ${GROUP_NAMES[m]}`}
+                    </option>
+                  ))}
+                {groupBy !== "none" && (
+                  <optgroup label="Then by">
+                    {(["none", "repo", "issue", "parent"] as const)
+                      .filter((m) => m !== groupBy && (m !== "parent" || jiraStatus?.configured))
+                      .map((m) => (
+                        <option key={m} value={`then:${m}`}>
+                          {m === subBy ? "✓ " : "\u2003"}
+                          {m === "none" ? "Nothing" : GROUP_NAMES[m][0].toUpperCase() + GROUP_NAMES[m].slice(1)}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </select>
 
               {groups && groups.length > 0 && (
                 <button
                   type="button"
                   onClick={() =>
-                    setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.key)))
+                    setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.id)))
                   }
                   title={allCollapsed ? "Expand all groups" : "Collapse all groups"}
                   aria-label={allCollapsed ? "Expand all groups" : "Collapse all groups"}
@@ -1625,11 +1609,15 @@ export function App() {
         )
       ) : groups ? (
         <div>
-          {groups.map((g) => {
-            const isCollapsed = collapsed.has(g.key);
+          {groups.map(function renderGroup(g: Group, _i: number, _all: unknown, outer?: Group): ReactElement {
+            const isCollapsed = collapsed.has(g.id);
             const attention = g.prs.filter((p) => p.needsAttention).length;
+            const sub = outer !== undefined;
+            // The level grouped by parent task names the cluster the cards'
+            // parent hint is relative to; "Other" is no cluster.
+            const parentLevel = [g, outer].find((x) => x?.mode === "parent");
             return (
-              <section key={g.key} className={isCollapsed ? "mb-3" : "mb-8"}>
+              <section key={g.id} className={sub ? (isCollapsed ? "mb-1" : "mb-4") : isCollapsed ? "mb-3" : "mb-8"}>
                 {/* "Explain all" sits right after the PR count but outside the
                     toggle: a button inside a button is invalid and its click
                     would fold the group too. Only the heading button folds it:
@@ -1638,9 +1626,12 @@ export function App() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => toggleGroup(g.key)}
+                    onClick={() => toggleGroup(g.id)}
                     aria-expanded={!isCollapsed}
-                    className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md py-2 pr-2 text-left hover:bg-elevated/40"
+                    className={cn(
+                      "flex min-w-0 cursor-pointer items-center gap-2 rounded-md pr-2 text-left hover:bg-elevated/40",
+                      sub ? "py-1" : "py-2",
+                    )}
                   >
                     <ChevronIcon collapsed={isCollapsed} />
                     {g.hostLabel && (
@@ -1648,9 +1639,15 @@ export function App() {
                         {g.hostLabel}
                       </span>
                     )}
-                    <h2 className="truncate text-sm font-semibold text-fg-secondary" title={g.label}>
-                      {g.label}
-                    </h2>
+                    {sub ? (
+                      <h3 className="truncate text-sm font-medium text-fg-muted" title={g.label}>
+                        {g.label}
+                      </h3>
+                    ) : (
+                      <h2 className="truncate text-sm font-semibold text-fg-secondary" title={g.label}>
+                        {g.label}
+                      </h2>
+                    )}
                     <span className="rounded-full border border-line-strong px-2 py-0.5 text-xs text-fg-muted">
                       {g.prs.length}
                     </span>
@@ -1664,24 +1661,31 @@ export function App() {
                       </span>
                     )}
                   </button>
-                  {groupBy !== "repo" && (
-                    <GroupClaudeButton groupKey={g.key} prs={g.prs} />
-                  )}
+                  {g.mode !== "repo" && <GroupClaudeButton groupKey={g.key} prs={g.prs} />}
                 </div>
-                {!isCollapsed && (
-                  <PrList
-                    prs={g.prs}
-                    mode={viewMode}
-                    className="mt-3 pl-2"
-                    hideRepo={groupBy === "repo"}
-                    parentGroupKey={groupBy === "parent" && g.key !== OTHER_GROUP_KEY ? g.key : null}
-                    jiraBaseUrl={jiraStatus?.baseUrl ?? null}
-                    trackComments={trackComments}
-                    onOpen={openPr}
-                    onMarkSeen={(p) => postSeen([p])}
-                    onToggleIgnore={toggleIgnore}
-                  />
-                )}
+                {!isCollapsed &&
+                  (g.subgroups ? (
+                    // Subgroups hang off a rule under their group's heading, so
+                    // the two levels read apart without a second heading size.
+                    <div className="mt-2 ml-2 border-l border-line pl-4">
+                      {g.subgroups.map((s, i, all) => renderGroup(s, i, all, g))}
+                    </div>
+                  ) : (
+                    <PrList
+                      prs={g.prs}
+                      mode={viewMode}
+                      className={sub ? "mt-2" : "mt-3 pl-2"}
+                      hideRepo={g.mode === "repo" || outer?.mode === "repo"}
+                      parentGroupKey={
+                        parentLevel && parentLevel.key !== OTHER_GROUP_KEY ? parentLevel.key : null
+                      }
+                      jiraBaseUrl={jiraStatus?.baseUrl ?? null}
+                      trackComments={trackComments}
+                      onOpen={openPr}
+                      onMarkSeen={(p) => postSeen([p])}
+                      onToggleIgnore={toggleIgnore}
+                    />
+                  ))}
               </section>
             );
           })}
@@ -2222,7 +2226,7 @@ function NeedsYouOffscreen({
 }: {
   listed: ListedPr[];
   collapsed: ReadonlySet<string>;
-  onExpand: (groupKey: string) => void;
+  onExpand: (groupKeys: readonly string[]) => void;
 }) {
   const waiting = useNeedsYouPrs(listed);
   return <NeedsYouPill waiting={waiting} collapsed={collapsed} onExpand={onExpand} />;
@@ -2230,7 +2234,7 @@ function NeedsYouOffscreen({
 
 /** A collapsed group's count of PRs whose Claude session waits for you. */
 function FoldedNeedsYou({ prs }: { prs: PullRequest[] }) {
-  const listed = useMemo(() => prs.map((pr) => ({ pr, groupKey: null })), [prs]);
+  const listed = useMemo(() => prs.map((pr) => ({ pr, groupKeys: [] })), [prs]);
   const n = useNeedsYouPrs(listed).length;
   const badge = useRef<HTMLSpanElement>(null);
   usePulse(badge, n > 0, 1.2);

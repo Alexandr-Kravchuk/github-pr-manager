@@ -80,7 +80,12 @@ Three layers:
   and a parentless task's PRs land together under the cluster's top key; a
   subtask whose task has no PR of its own still reaches the epic, because the
   Jira enricher looks one level above a subtask's task (`grandparentKey`), and
-  the card then names that skipped task (`hiddenParentOf`) — plus `orderStacks`, which
+  the card then names that skipped task (`hiddenParentOf`); `groupPrs` builds
+  the whole grouping — Group by plus the header's optional "then by" split, a
+  subgroup level shown only when it yields two or more subgroups, its parent
+  keys read from the whole list, collapse keyed by `id` (`<group>›<key>`); the
+  header has one Grouping select for both levels — "then by" is its "Then by"
+  section, so a narrow window's header does not wrap — plus `orderStacks`, which
   keeps the PRs of one native GitHub stack together bottom-first in the
   Roomy/Compact list — and so a hand-made stack, where each PR is opened on
   the previous one's head branch: `basePrIndex` maps a PR to the listed PR
@@ -344,7 +349,11 @@ Three layers:
   Settings › Agent › Limits' `settleMinutes` (15; 0 is off). The push time
   falls back to the commit's date, so a time further ahead than the wait
   counts for nothing. The PR's reason then says until when
-  (`SETTLING_WHY`), a job the ledger already has keeps the ledger's reason
+  (`SETTLING_WHY`) and the plan's `settling` gives the Board that time
+(`AgentState.settling`): such a review's card is only "The agent reviews it
+by itself in N min" (`autoStartIn`, re-rendered as its words change, not
+while hidden) and "Review now", which skips the wait; a job the ledger
+already has keeps the ledger's reason
   (`known`), and the plan's `wakeAt` — the first PR to settle — has the
   tick plan again then, since a quiet PR brings no new snapshot. A drive, an
   offer and a run you ask for never wait. And a review or re-review
@@ -432,7 +441,11 @@ Three layers:
   posts — its skill's `publishCommand` is a wrapper of the app's that only
   records each write, checked like the skill's own `pr-review-publish.sh`, and
   the app posts the plan with `gh api` afterwards, signature added, one write
-  at a time with progress on disk so a retry never posts twice) and
+  at a time with progress on disk so a retry never posts twice; it reads the
+  PR's files first (`readDiffLines`), and a review's inline comment on a line
+  the diff doesn't have goes into the review's body under "Outside the diff"
+  (`commentInDiff`) — GitHub refuses the whole review over one comment it
+  can't place, HTTP 422 "Line could not be resolved") and
   `agent-diagrams.ts` (Mermaid diagrams of a PR's change — Settings › Agent ›
   Diagrams: after a review or a brief of a PR at least `minLines` big,
   `main/agent/diagrams.ts` runs one short `claude -p` of its own — no tools,
@@ -564,7 +577,11 @@ Three layers:
   first (a merge or an approval in one click, then a question or a brief, a
   failure, then a review nobody started), each saying what happened, what to
   read (the summary, findings, what goes out on GitHub, the commits, the
-  pushed-back comments), your move with what its button does, and what comes
+  pushed-back comments; a drive's commits are its branch's first-parent line
+  and its diff is each of them in turn, a merge shown against git's own merge
+  of its parents (`withoutBaseChanges` in `main/agent/drive.ts`; a git older than 2.36 has no remerge and shows the whole range), so a run
+  that merged the base in shows its own work and the conflicts it resolved,
+  not every commit of the base — one card listed 43 of master's commits), your move with what its button does, and what comes
   next; then rows that ask nothing of you — the agent is on it, waiting on
   others, done today — each with what comes next and what you could do one
   click away. Where a PR stands is still `boardStage` in
@@ -1140,7 +1157,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `node <helper> --digest <payload folder>` — paths followed through links,
   any other `node` call refused. The helper runs `gh` with your login on
   whatever PR the request names, so the request is held to the run's own PR
-  and the four keys the skill sends (`requestProblem`). `node` never reads
+  and the keys the skill sends (`requestProblem`): `pr`, `dryRun`, `fresh`,
+  `rereview`, `guidanceDocs`, `task` (text the helper only searches for a
+  Jira key to read with `twg`) and `noTask`. A key the guard doesn't know
+  refuses the request, and the workflow then aborts every review — so a
+  plugin release that adds one needs it listed here (1.7.214 added `fresh`,
+  `task` and `noTask`, and every review ended as "nothing to post" until it
+  was). `status` stays refused: with it the helper posts a status comment,
+  and agent runs ask for none. `node` never reads
   the session's own file, which it could rewrite or rename over after the
   check: the hook copies the checked text into `<runDir>/requests`, where
   the session writes nothing (`requestStore`), and hands Claude Code the
@@ -1216,7 +1240,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   review or re-review prompt's skill has exactly one `*.workflow.js`
   (`skillWorkflows`; a full-context drive never), the session is told the
   whole call — `Workflow({ scriptPath, args })`, the args the app knows
-  (`reviewWorkflowArgs`: the PR, `dryRun`, the wrapper as `publishCommand`,
+  (`reviewWorkflowArgs`: the PR, `dryRun`, `keepRun: false`, with the
+  wrapper `publish: true` and the wrapper as `publishCommand` — since
+  creatio-development 1.7.214 a review with neither `publish` nor `dryRun`
+  is a chat review that hands the wrapper nothing, and `dryRun: false` alone
+  no longer publishes — `approve: true` pinned to the run's head
+  (`approveHeadSha`; the workflow never approves without it, and since the
+  app spelled the args out no agent review approved until it was passed —
+  the opt-ins above still decide what goes out),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

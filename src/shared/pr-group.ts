@@ -290,3 +290,154 @@ export function stackTitle(pr: PullRequest): string {
     ? `${where}. GitHub merges only the bottom PR — this one waits for #${bottom.number}`
     : `${where}. This is the bottom PR — GitHub merges it first`;
 }
+
+/** Every way the Roomy/Compact list can be grouped, at either level. */
+export type GroupMode = "none" | "repo" | "issue" | "parent";
+
+export const GROUP_MODES: readonly GroupMode[] = ["none", "repo", "issue", "parent"];
+
+/** Group bucket key for PRs that don't belong to a multi-PR issue cluster. */
+export const OTHER_GROUP_KEY = "￿__other";
+
+/** A rendered group of PR cards, possibly split into subgroups. */
+export interface PrGroup {
+  /**
+   * What the group is: the `host/repo`, the Jira key, or `OTHER_GROUP_KEY`.
+   * A Jira-keyed heading's Claude button and the cards' parent hint read it.
+   */
+  key: string;
+  /**
+   * Stable identity for the collapse state: the key for a top-level group,
+   * `<parent id>›<key>` for a subgroup, since one Jira key or one repo can be
+   * a subgroup of several groups and each folds on its own.
+   */
+  id: string;
+  /** Heading text — the repo name, the issue key (with its summary), or "Other". */
+  label: string;
+  /** Null for issue groups (they may span repos). */
+  hostLabel: string | null;
+  /** How this level was grouped, so the heading knows what its key means. */
+  mode: Exclude<GroupMode, "none">;
+  prs: PullRequest[];
+  /** The `then by` split, only when it yields two or more subgroups. */
+  subgroups?: PrGroup[];
+}
+
+/**
+ * Groups the list (already in display order) by `mode`, and each group again
+ * by `thenBy`. Group order is the order of each group's first PR, so the group
+ * holding your most important PR under the active sort leads.
+ *
+ * Issue / parent modes cluster only keys with 2+ PRs; the rest collapses into
+ * one "Other" bucket instead of a forest of one-card groups. The parent keys
+ * come from the whole list even for a subgroup: the Jira hierarchy that links
+ * a PR to its epic may run through a PR in another repository.
+ *
+ * A split that yields a single subgroup (every PR in "Other", or all under one
+ * key) adds a heading and says nothing, so the group stays flat. `thenBy` equal
+ * to `mode` is no split. `byNumber` orders each leaf by PR number (the "By
+ * name" sort), with stacks kept bottom-first.
+ */
+export function groupPrs(
+  prs: PullRequest[],
+  mode: GroupMode,
+  thenBy: GroupMode = "none",
+  byNumber = false,
+): PrGroup[] | null {
+  if (mode === "none") return null;
+  const parentKeys = mode === "parent" || thenBy === "parent" ? parentGroupKeys(prs) : null;
+  const leaf = (list: PullRequest[]) =>
+    byNumber ? orderStacks([...list].sort((a, b) => a.number - b.number)) : list;
+  const top = clusterBy(prs, mode, parentKeys, "");
+  return top.map((g) => {
+    const sub = thenBy !== "none" && thenBy !== mode ? clusterBy(g.prs, thenBy, parentKeys, `${g.id}›`) : [];
+    if (sub.length < 2) return { ...g, prs: leaf(g.prs) };
+    return { ...g, prs: leaf(g.prs), subgroups: sub.map((s) => ({ ...s, prs: leaf(s.prs) })) };
+  });
+}
+
+function clusterBy(
+  prs: PullRequest[],
+  mode: Exclude<GroupMode, "none">,
+  parentKeys: Map<string, string | null> | null,
+  idPrefix: string,
+): PrGroup[] {
+  if (mode === "repo") {
+    const map = new Map<string, PrGroup>();
+    for (const pr of prs) {
+      const key = `${pr.hostLabel}/${pr.repo}`;
+      const g = map.get(key);
+      if (g) g.prs.push(pr);
+      else map.set(key, { key, id: idPrefix + key, label: pr.repo, hostLabel: pr.hostLabel, mode, prs: [pr] });
+    }
+    return [...map.values()];
+  }
+  const keyOf = (p: PullRequest) =>
+    mode === "parent" ? (parentKeys?.get(p.id) ?? null) : groupKeyOf(p, mode);
+  const byKey = new Map<string, PullRequest[]>();
+  for (const pr of prs) {
+    const k = keyOf(pr);
+    if (!k) continue;
+    const list = byKey.get(k);
+    if (list) list.push(pr);
+    else byKey.set(k, [pr]);
+  }
+  const multi = new Set([...byKey].filter(([, list]) => list.length >= 2).map(([k]) => k));
+  const clusters: PrGroup[] = [...multi].map((key) => {
+    const list = byKey.get(key) ?? [];
+    return { key, id: idPrefix + key, label: groupLabel(key, list, mode), hostLabel: null, mode, prs: list };
+  });
+  const other = prs.filter((p) => {
+    const k = keyOf(p);
+    return !k || !multi.has(k);
+  });
+  if (other.length > 0) {
+    clusters.push({ key: OTHER_GROUP_KEY, id: idPrefix + OTHER_GROUP_KEY, label: "Other", hostLabel: null, mode, prs: other });
+  }
+  return clusters;
+}
+
+/**
+ * What a pick in the Grouping select sets: a plain mode is the first level, a
+ * `then:` mode the second. Anything else (a stale or garbled value) sets nothing.
+ */
+export function groupSelectChoice(value: string): { groupBy: GroupMode } | { thenBy: GroupMode } | null {
+  const then = value.startsWith("then:");
+  const mode = then ? value.slice(5) : value;
+  if (!(GROUP_MODES as readonly string[]).includes(mode)) return null;
+  return then ? { thenBy: mode as GroupMode } : { groupBy: mode as GroupMode };
+}
+
+/**
+ * The grouping once Jira's status is known: "parent task" needs Jira, so with
+ * Jira not configured the first level falls back to repo and the second to
+ * none. `jiraConfigured` is undefined until the status loads — a saved
+ * "parent" must survive the start, so nothing changes then.
+ */
+export function groupingForJira(
+  groupBy: GroupMode,
+  thenBy: GroupMode,
+  jiraConfigured: boolean | undefined,
+): { groupBy: GroupMode; thenBy: GroupMode } {
+  if (jiraConfigured !== false) return { groupBy, thenBy };
+  return {
+    groupBy: groupBy === "parent" ? "repo" : groupBy,
+    thenBy: thenBy === "parent" ? "none" : thenBy,
+  };
+}
+
+/** A PR is folded away when any group it sits in (its group or its subgroup) is collapsed. */
+export function isFolded(groupKeys: readonly string[], collapsed: ReadonlySet<string>): boolean {
+  return groupKeys.some((k) => collapsed.has(k));
+}
+
+/**
+ * The collapsed set with every one of `keys` opened. The same set comes back
+ * when none of them was collapsed, so React skips the re-render.
+ */
+export function expandKeys(collapsed: ReadonlySet<string>, keys: readonly string[]): ReadonlySet<string> {
+  if (!isFolded(keys, collapsed)) return collapsed;
+  const next = new Set(collapsed);
+  for (const k of keys) next.delete(k);
+  return next;
+}
