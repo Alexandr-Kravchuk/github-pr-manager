@@ -9737,10 +9737,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             // What makes a verdict eligible goes with any grant: no Major of any confidence for an
             // APPROVE, a checked low-confidence Major for REQUEST_CHANGES, and no APPROVE past the reviewed head.
             const rules = approve || changes;
-            // The workflow never posts on its own — an "approve (minor issues)" would go out over a
-            // low-confidence Major — so every launch runs it dry and the session decides the verdict.
-            assert.ok(prompt.includes("Run the review workflow with dryRun: true, so it posts nothing to the PR itself"), `${kind} ${approve} ${changes}`);
-            assert.strictEqual(prompt.includes("the workflow's own decision, an approve (minor issues) included, does not decide it"), rules);
+            // Each client reviews without posting, regardless of which verdicts it may submit afterward.
+            if (kind === "codexReview") {
+              assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
+              assert.match(prompt, /Do not invoke the Claude Code Workflow/);
+              assert.doesNotMatch(prompt, /dryRun:/);
+            } else {
+              assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
+              assert.doesNotMatch(prompt, /skill for Codex/);
+            }
+            assert.strictEqual(prompt.includes("Then decide the verdict yourself by the rules below"), rules);
             // A double quote can't reach codex through a Windows command line.
             assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
             assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), rules);

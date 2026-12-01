@@ -157,10 +157,11 @@ Three layers:
   never carries one (`reviewConsentFor`, the one rule for a single launch and
   for Review all, where a draft or your PR among the group takes it away). The
   switches show in Settings with Claude sessions off too, since the PR agent
-  reads them. Every such launch, granted or not, tells the session to
-  run the review workflow with `dryRun: true` (`REVIEW_DRY_RUN`) and post the
-  verdict itself: the workflow's own publish APPROVEs an "approve (minor
-  issues)" over a low-confidence Major, which the rule above forbids. The PR agent reads the same two opt-ins: in On, a
+  reads them. Every such launch keeps the review read-only regardless of the
+  opt-ins. Claude runs the review workflow with `dryRun: true` (`REVIEW_DRY_RUN`).
+  Codex uses its installed `creatio-code-review` skill without calling the
+  Claude Code Workflow (`CODEX_READ_ONLY_REVIEW`). The session then applies
+  the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure), and an
   On re-approval without the Approve opt-in waits as an offer; a Publish or

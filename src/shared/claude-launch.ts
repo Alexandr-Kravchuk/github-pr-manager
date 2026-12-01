@@ -133,18 +133,22 @@ export function reviewConsentFor(
 const REVIEW_DRY_RUN =
   "Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment.";
 
+const CODEX_READ_ONLY_REVIEW =
+  "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
+  "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
+
 /** Explicit publication permission from a saved user setting, shared by both launchers. */
-function reviewPublicationInstruction(consent: ReviewPublicationConsent): string {
+function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewInstruction: string): string {
   const allowed: string[] = [];
   if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
   if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES for a request-changes verdict");
   if (allowed.length === 0) {
-    return REVIEW_DRY_RUN + " Report in chat. The user has disabled automatic GitHub review publication. " +
+    return reviewInstruction + " Report in chat. The user has disabled automatic GitHub review publication. " +
       "Wait for explicit permission in this session before posting.";
   }
-  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + REVIEW_DRY_RUN +
-    " Then decide the verdict yourself by the rules below — the workflow's own decision, an approve (minor issues) included, " +
-    "does not decide it. Submit one formal review with the findings only if its verdict is authorized for this PR. " +
+  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + reviewInstruction +
+    " Then decide the verdict yourself by the rules below, even if the review suggests approve (minor issues). " +
+    "Submit one formal review with the findings only if its verdict is authorized for this PR. " +
     "Keep other verdicts in chat. Follow any explicit chat-only instruction, review policy and tool permissions. " +
     "An approve verdict is eligible only with no Blocker and no Major of any confidence: a low-confidence Major you did not check " +
     "still blocks the APPROVE. " +
@@ -338,7 +342,7 @@ export function renderGroupPrompt(
   const fill = (text: string, token: string, value: string) => text.split(token).join(value);
   let filled = template;
   if (kind === "review") {
-    const permission = reviewPublicationInstruction(consent);
+    const permission = reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
     filled = template.includes("{permission}")
       ? fill(template, "{permission}", permission)
       : template + " Append this authorization statement verbatim to every review session: " + permission;
@@ -431,7 +435,7 @@ export function renderClaudePrompt(
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
   return consent && (kind === "review" || kind === "codexReview")
-    ? prompt + " " + reviewPublicationInstruction(consent)
+    ? prompt + " " + reviewPublicationInstruction(consent, kind === "codexReview" ? CODEX_READ_ONLY_REVIEW : REVIEW_DRY_RUN)
     : prompt;
 }
 
