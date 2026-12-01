@@ -150,6 +150,10 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent): string
     "still blocks the APPROVE. " +
     "A request-changes verdict needs a Blocker or a high-confidence Major; a low-confidence Major counts only once it is checked " +
     "against the code, on a stand or by a test — unchecked, ask it as a question in chat. " +
+    (consent.autoRequestChangesReviews
+      ? "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
+        "Treat it as a PR readiness note, not a reason to keep the verdict in chat. "
+      : "") +
     "Skip your own PRs, drafts and duplicate reviews on the same head. Verify the current head is the commit you reviewed, " +
     "bind the GitHub review to that SHA with commit_id, and never APPROVE once the PR has a newer commit than the one you " +
     "reviewed: report that in chat instead. Link the submitted review in chat.";
