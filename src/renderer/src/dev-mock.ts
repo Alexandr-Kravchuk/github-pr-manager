@@ -41,6 +41,8 @@ function pr(overrides: Partial<PullRequest>): PullRequest {
     baseIsDefaultBranch: true,
     stack: null,
     blockedByStack: false,
+    dependsOn: [],
+    waitsForPrs: [],
     requiredReviewPending: false,
     author: { login: "octocat", avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4" },
     createdAt: new Date(Date.now() - 864e5).toISOString(),
@@ -111,6 +113,13 @@ const FIXTURES: Record<string, PullRequest[]> = {
       needsAttention: true,
     }),
     pr({ title: "Quiet green one", number: 102, hasHumanApproval: true, canBeMerged: true }),
+    pr({
+      title: "Approved, but its description says merge after #102",
+      number: 103,
+      hasHumanApproval: true,
+      dependsOn: [{ repo: "acme/widgets", number: 102, url: "https://github.com/acme/widgets/pull/102" }],
+      waitsForPrs: [{ repo: "acme/widgets", number: 102, url: "https://github.com/acme/widgets/pull/102" }],
+    }),
   ],
   curious: [
     pr({

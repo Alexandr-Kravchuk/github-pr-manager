@@ -13,6 +13,7 @@ import { CheckBadge, CheckGroupBadge } from "./CheckBadge";
 import { collapseChecks } from "../../../shared/check-groups";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { StackBadge } from "./StackBadge";
+import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentStatusLine } from "./AgentStatus";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { CopyLinkButton, IgnoreButton, JiraKeyPill } from "./card-controls";
@@ -345,6 +346,8 @@ export function PrCard({
           ) : (
             <span className={cn(pill, review.cls)}>{review.text}</span>
           ))}
+
+        <WaitsForBadge pr={pr} variant="pill" />
 
         {pr.returnedToMe && (
           <span

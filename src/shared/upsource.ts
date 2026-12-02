@@ -217,6 +217,8 @@ export function toUpsourcePrs(
       baseIsDefaultBranch: true,
       stack: null,
       blockedByStack: false,
+      dependsOn: [],
+      waitsForPrs: [],
       requiredReviewPending: false,
       author: author ? { login: author.login, avatarUrl: author.avatarUrl } : null,
       createdAt,

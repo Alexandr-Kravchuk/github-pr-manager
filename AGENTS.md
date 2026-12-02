@@ -104,7 +104,18 @@ Three layers:
   says `REVIEW_REQUIRED` with a `BLOCKED` merge state, typically while the code
   owners have not approved — sets `requiredReviewPending`, which keeps
   `canBeMerged` false, the accent off green (grey on your own PR) and turns the
-  card's review pill amber; a host
+  card's review pill amber; a merge order only the description states
+  ("Merge after #4620", "Depends on owner/repo#12", "Blocked by <PR URL>" —
+  `parseDependencies` in `shared/pr-dependency.ts`, Node-free, which skips
+  comments, code, negations and other hosts) does the same while a PR it names
+  is open (`waitsForPrs`, set by `resolveDependencies` for the poll and for the
+  agent's re-read before a merge alike: PRs the search listed are open, the rest
+  are read in one request, a failed read keeps them open; it only ever takes
+  `canBeMerged` away) — GitHub calls such a PR CLEAN, so creatio-ui#4618 showed
+  "Ready to merge" while its own description said #4620 first. The body is
+  read in the hydrate but never kept on the PR; the card's "⏸ Waits for #N"
+  pill (`WaitsForBadge`), the agent's idle reason and the Board's hold
+  (`MERGE_HOLDS`' `dependency`, first) name it; a host
   whose schema has no `stack` field is read again without it and remembered for
   the app run. The stack badge's menu is portalled to <body> because table
   cells clip with `overflow-hidden`), `view-mode.ts` (the four

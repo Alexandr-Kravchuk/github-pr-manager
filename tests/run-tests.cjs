@@ -118,6 +118,7 @@ for (const mod of [
   "ui-style.js",
   "check-groups.js",
   "upsource.js",
+  "pr-dependency.js",
 ]) {
   test(`${mod} compiles free of node: builtin references`, () => {
     const src = require("node:fs").readFileSync(
@@ -2798,6 +2799,47 @@ test("mapPr.stack: waits for the lowest OPEN PR; a merged one below no longer bl
   assert.strictEqual(second.stack.bottom, null);
   assert.strictEqual(second.blockedByStack, false);
   assert.strictEqual(second.canBeMerged, true);
+});
+
+
+// --- merge order written in the description ("Merge after #4620") -------------
+// GitHub calls such a PR CLEAN; creatio-ui#4618 showed "Ready to merge" while its
+// description said to merge #4620 first. The fixture is that description verbatim.
+const prDependency = require(path.join(__dirname, "../dist/main/shared/pr-dependency.js"));
+const deps = (body, url = "https://creatio.ghe.com/engineering/creatio-ui/pull/4618") =>
+  prDependency.parseDependencies(body, url).map((r) => `${r.repo}#${r.number}`);
+test("parseDependencies: the real #4618 description names #4620 once", () => {
+  const body = require("node:fs").readFileSync(path.join(__dirname, "fixtures/pr-body-merge-after.md"), "utf8");
+  assert.deepStrictEqual(deps(body), ["engineering/creatio-ui#4620"]);
+  const [ref] = prDependency.parseDependencies(body, "https://creatio.ghe.com/engineering/creatio-ui/pull/4618");
+  assert.strictEqual(ref.url, "https://creatio.ghe.com/engineering/creatio-ui/pull/4620");
+});
+test("parseDependencies: the keywords and reference forms", () => {
+  assert.deepStrictEqual(deps("Depends on #12."), ["engineering/creatio-ui#12"]);
+  assert.deepStrictEqual(deps("Blocked by engineering/core#7 and #8"), ["engineering/core#7", "engineering/creatio-ui#8"]);
+  assert.deepStrictEqual(deps("Merge only after https://creatio.ghe.com/engineering/core/pull/99"), ["engineering/core#99"]);
+  assert.deepStrictEqual(deps("**Merged after** [#5](https://creatio.ghe.com/engineering/creatio-ui/pull/5)"), ["engineering/creatio-ui#5"]);
+});
+test("parseDependencies: what is not a merge order", () => {
+  assert.deepStrictEqual(deps("Fixes #12. Related to #13."), []);
+  assert.deepStrictEqual(deps("No longer depends on #12."), []);
+  assert.deepStrictEqual(deps("It does not depend on #3; this does not depend on #4"), []);
+  assert.deepStrictEqual(deps("<!-- Depends on #123 -->\nBody"), [], "a template's comment");
+  assert.deepStrictEqual(deps("```\nDepends on #1\n```"), [], "fenced code");
+  assert.deepStrictEqual(deps("Use `depends on #1` to say so"), [], "inline code");
+  assert.deepStrictEqual(deps("Depends on #4618"), [], "itself");
+  assert.deepStrictEqual(deps("Merge after #10. See also #11."), ["engineering/creatio-ui#10"], "only the keyword's sentence");
+  assert.deepStrictEqual(deps("Depends on https://github.com/x/y/pull/3"), [], "another host");
+  assert.deepStrictEqual(deps("Depends on [ENG-1](https://creatio.atlassian.net/browse/ENG-1#comment-5)"), [], "a link's anchor");
+  assert.deepStrictEqual(deps(""), []);
+  assert.strictEqual(deps("Depends on #1 #2 #3 #4 #5 #6 #7").length, prDependency.MAX_DEPENDENCIES);
+});
+test("mapPr: a description's merge order is parsed, and nothing is waited for yet", () => {
+  const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
+  assert.deepStrictEqual(pr.dependsOn.map((r) => r.number), [2]);
+  assert.deepStrictEqual(pr.waitsForPrs, []);
+  assert.strictEqual(pr.canBeMerged, true, "until resolveDependencies says #2 is open");
+  assert.strictEqual("body" in pr, false, "the body never rides on the snapshot");
 });
 
 // --- github: mapPr defaults isIgnored to false (set later by ignored.ts) -----
@@ -22093,6 +22135,53 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /onUpdate: \(\) => poller\?\.rebuildSnapshot\(\)/);
     });
   }
+
+
+  await atest("resolveDependencies: an open dependency takes Ready to merge away; a merged one gives it back", async () => {
+    const make = () => github.mapPr(rawPr({ body: "Merge after #2 and a/c#3." }), "GH", ["author"], null);
+    let pr = make();
+    let asked = null;
+    await github.resolveDependencies([pr], new Set(["a/b#2"]), async (refs) => {
+      asked = refs.map((r) => `${r.repo}#${r.number}`);
+      return { open: new Set(), cost: 1 };
+    });
+    assert.deepStrictEqual(asked, ["a/c#3"], "a PR the search listed is open without a read");
+    assert.deepStrictEqual(pr.waitsForPrs.map((r) => r.number), [2]);
+    assert.strictEqual(pr.canBeMerged, false);
+    assert.strictEqual(prFilter.prSignal(pr, { trackComments: true }), "attention");
+
+    pr = make();
+    const cost = await github.resolveDependencies([pr], new Set(), async () => ({ open: new Set(), cost: 2 }));
+    assert.strictEqual(cost, 2);
+    assert.deepStrictEqual(pr.waitsForPrs, []);
+    assert.strictEqual(pr.canBeMerged, true);
+
+    pr = make();
+    await github.resolveDependencies([pr], new Set(), async () => ({ open: new Set(["a/c#3"]), cost: 1 }));
+    assert.deepStrictEqual(pr.waitsForPrs.map((r) => `${r.repo}#${r.number}`), ["a/c#3"]);
+    assert.strictEqual(pr.canBeMerged, false);
+  });
+  await atest("resolveDependencies: a failed read keeps them open; never makes a PR ready", async () => {
+    const pr = github.mapPr(rawPr({ body: "Depends on #2" }), "GH", ["author"], null);
+    await github.resolveDependencies([pr], new Set(), async () => { throw new Error("HTTP 502"); });
+    assert.strictEqual(pr.canBeMerged, false);
+    const notReady = github.mapPr(rawPr({ isDraft: true }), "GH", ["author"], null);
+    await github.resolveDependencies([notReady], new Set(), async () => ({ open: new Set(), cost: 0 }));
+    assert.strictEqual(notReady.canBeMerged, false);
+    const none = github.mapPr(rawPr(), "GH", ["author"], null);
+    let called = false;
+    await github.resolveDependencies([none], new Set(), async () => { called = true; return { open: new Set(), cost: 0 }; });
+    assert.strictEqual(called, false, "no request without a merge order");
+  });
+  await atest("mergeBlocker and the Board name the PR it waits for", async () => {
+    const view = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+    const policy = require(path.join(__dirname, "../dist/main/shared/agent-policy.js"));
+    const defaults = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
+    const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
+    await github.resolveDependencies([pr], new Set(["a/b#2"]), async () => ({ open: new Set(), cost: 0 }));
+    assert.strictEqual(policy.mergeBlocker(pr, defaults.DEFAULT_AGENT_SETTINGS), "Waits for #2 to merge first");
+    assert.deepStrictEqual(view.approvedHold(pr), { who: "#2", text: "its description says to merge #2 first", short: "waits for #2" });
+  });
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

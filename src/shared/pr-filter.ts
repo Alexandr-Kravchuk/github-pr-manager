@@ -94,7 +94,7 @@ export type SignalPr = Pick<
   | "ciState"
   | "blockedByStack"
   | "requiredReviewPending"
->;
+> & Partial<Pick<PullRequest, "waitsForPrs">>;
 
 /** The PR fields the filters read — a structural subset, so tests can use light fixtures. */
 export type FilterablePr = SignalPr & Pick<
@@ -587,7 +587,8 @@ export type PrSignal = "blocked" | "myReview" | "waiting" | "attention" | "appro
  *    non-author PR you're reviewing: an approved PR you authored with open
  *    threads was already caught by `blocked`.
  *  - attention (amber): new comments, open threads, CI running — and an
- *    otherwise green PR that waits for a lower PR of its stack (`blockedByStack`).
+ *    otherwise green PR that waits for a lower PR of its stack (`blockedByStack`)
+ *    or for a PR its description says to merge first (`waitsForPrs`).
  *
  * `trackComments` mirrors the same flag in `state.ts`'s `needsAttention`: off,
  * `hasUnaddressedComments` and `unresolvedThreads` stop feeding the accent too,
@@ -641,7 +642,8 @@ export function prSignal(pr: SignalPr, { trackComments }: { trackComments: boole
   ) {
     // Green means "can merge now". A PR above the bottom of a native stack
     // cannot — GitHub merges stacks bottom-up — so it waits in amber instead.
-    return pr.blockedByStack ? "attention" : "approved";
+    // The same for a merge order its description sets ("Merge after #4620").
+    return pr.blockedByStack || (pr.waitsForPrs?.length ?? 0) > 0 ? "attention" : "approved";
   }
   if (pr.hasNewActivity || (trackComments && pr.unresolvedThreads > 0) || pr.pendingChecks.length > 0) {
     return "attention";
