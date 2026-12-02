@@ -170,7 +170,8 @@ Three layers:
   checkout (`in <folder>:`, started through `start_session`'s `cwd`), since a
   review in a foreign folder loads that folder's CLAUDE.md as its rules and
   searches the wrong code. The parent passes the saved publication permission
-  verbatim to each Claude review session via `{permission}`. Single and group
+  verbatim to each Claude review session via `{permission}`, and is told
+  that statement's "you" is that session, never the parent itself. Single and group
   review launches in Claude and Codex share three explicit opt-ins under Settings →
   Integrations → Claude. Approve defaults on when its setting is missing.
   Request changes and review comments with inline findings default off.
@@ -185,7 +186,9 @@ Three layers:
   Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
-  (`REVIEW_DRY_RUN`), and Codex uses its installed `creatio-code-review` skill
+  (`REVIEW_DRY_RUN`, worded as two steps — the workflow computes, the session
+  publishes — since "dry run" beside rules on what to post read as a
+  contradiction), and Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
