@@ -9,6 +9,7 @@ import { AuthorButton } from "./AuthorButton";
 import { BasePrContext } from "./base-pr-context";
 import { BasePrMarker } from "./BasePrMarker";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
+import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
@@ -255,6 +256,7 @@ export function PrTile({ pr, onOpen, onToggleIgnore, hideRepo = false, trackComm
             </span>
           )}
         </span>
+        <ReviewReadinessButton pr={pr} compact />
         {/* Icon only: a labelled button took a line of its own and made every
             tile taller. Its colour still says which action a click starts. */}
         {/* The PR agent's state on this PR, as a dot with its words in the title. */}

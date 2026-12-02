@@ -155,14 +155,17 @@ Three layers:
   exists in Desktop, so with a terminal the item is disabled and says why).
   "Review all in Codex" opens one Codex Desktop draft using the same
   `isReviewDue` filter across the entire group. After the user sends the
-  draft, the parent gives each Codex subagent its PR, checkout when found,
-  and the shared publication rules (`codexGroupReviewInstructions`).
+  draft, the parent runs `codex-review-coordinator.ts` (copied as a standalone
+  Node script beside the temporary `assignment.json`). Each `dispatch` call
+  renders one review prompt from its PR, checkout when found, and the verbatim
+  shared publication rules (`codexGroupReviewInstructions`).
   Each subagent reviews read-only, then submits its own eligible verdict
   or COMMENT review if the matching opt-in is on. If the head changed
   or the reviewer already reviewed it, the subagent skips publication.
-  The parent collects the outcomes, skip reasons and review links in its
-  chat. If the encoded link exceeds the
-  Windows limit, the draft reads the assignment from a temporary JSON file.
+  The parent runs `reconcile` on `results.json` before summarizing. A complete
+  batch has one result per assigned PR with a full head SHA, findings, verdict,
+  and either a formal review link or a chat-only reason. The deep link carries
+  paths to the assignment and script, so it stays short for large groups.
   All three send only the kind, the key and the PR ids; main picks the PRs again
   (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
   and runs in the checkout of the repository most of them belong to; Review
@@ -788,6 +791,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
 
 ## Conventions
 
+- **Review readiness** is an on-demand GitHub read (`pr:reviewReadiness`,
+  `shared/review-readiness.ts`). It verifies the dashboard head, reads checks
+  and commit statuses by SHA, and matches Copilot reviews by `commit_id`.
+  Keep this evidence outside merge and review-publication policy.
 - Two tsconfigs: `tsconfig.main.json` (CommonJS, `rootDir: src`) and
   `tsconfig.renderer.json` (ESNext). The packaged entry is
   `dist/main/main/main.js` — keep `rootDir: src` so that path stays stable.

@@ -1796,6 +1796,15 @@ test("hotkey wiring: the renderer still handles F5 itself", () => {
   );
 });
 
+test("review readiness dialog moves focus inside on open and restores it on close", () => {
+  const source = require("node:fs").readFileSync(
+    path.join(__dirname, "../src/renderer/src/components/ReviewReadiness.tsx"),
+    "utf8",
+  );
+  assert.match(source, /useLayoutEffect\(\(\) => \{[\s\S]*?dialog\.focus\(/);
+  assert.match(source, /return \(\) => \{[\s\S]*?trigger\.focus\(/);
+});
+
 // --- defaultSettings ---------------------------------------------------------
 test("defaultSettings: empty + 60s + toggles", () => {
   const d = cfg.defaultSettings();
@@ -2381,6 +2390,70 @@ const rawPr = (overrides = {}) => ({
 });
 
 // --- the PR agent's inputs: head commit, size, merge methods -----------------
+async function testReviewReadiness() {
+  const { fetchReviewReadiness } = require(path.join(__dirname, "../dist/main/shared/review-readiness.js"));
+  const sha = "a".repeat(40);
+  const oldSha = "b".repeat(40);
+  const pr = { headOid: sha, repo: "acme/widgets", number: 42, url: "https://github.com/acme/widgets/pull/42" };
+  const host = { graphqlUrl: "https://api.github.com/graphql", token: "test-token" };
+  const run = (name, status, conclusion, head_sha = sha, app = null) => ({ name, status, conclusion, head_sha, app });
+  const review = (commit_id, state, id = 17) => ({ commit_id, state, id, is_copilot_code_review: true });
+  const read = ({ head = sha, reviews = [], checks = [], statuses = [], requested_reviewers = [], deny, nextReviews } = {}) => {
+    const seen = [];
+    return fetchReviewReadiness(host, pr, async (rawUrl, options) => {
+      const url = new URL(rawUrl);
+      const resource = url.pathname.split("/").at(-1);
+      seen.push(url);
+      assert.strictEqual(options.method, "GET");
+      assert.strictEqual(url.origin, "https://api.github.com");
+      if (resource === deny) return new Response(null, { status: 403 });
+      const fixtures = { 42: { head: { sha: head }, requested_reviewers }, reviews, "check-runs": { check_runs: checks }, statuses };
+      const secondPage = resource === "reviews" && url.searchParams.get("page") === "2";
+      return Response.json(secondPage ? nextReviews : fixtures[resource], {
+        headers: resource === "reviews" && nextReviews && !secondPage ? { link: `<${url}>; rel="next"` } : {},
+      });
+    }).then((result) => ({ ...result, seen }));
+  };
+
+  const oldReview = await read({ reviews: [review(oldSha, "COMMENTED")] });
+  assert.strictEqual(oldReview.sha, sha);
+  assert.strictEqual(oldReview.copilot.state, "absent");
+  const wrongCheck = await read({ checks: [run("other head", "completed", "success", oldSha)] });
+  assert.strictEqual(wrongCheck.ci.state, "inaccessible", "a response carrying an unrelated check cannot attest to this head");
+  assert.ok(oldReview.seen.filter((url) => /check-runs|statuses/.test(url.pathname)).every((url) => url.pathname.includes(`/commits/${sha}/`)));
+
+  const finished = await read({ reviews: [review(oldSha, "COMMENTED")], nextReviews: [review(sha, "COMMENTED", 18)],
+    checks: [run("tests", "completed", "cancelled"), run("lint", "in_progress", null), run("build", "completed", "success")],
+    statuses: [{ context: "TeamCity", state: "success" }, { context: "TeamCity", state: "pending" }] });
+  assert.strictEqual(finished.copilot.state, "completed");
+  assert.strictEqual(finished.copilot.reviewUrl, `${pr.url}#pullrequestreview-18`);
+  assert.strictEqual(finished.ci.state, "pending");
+  assert.deepStrictEqual(finished.ci.checks.map(({ name, state }) => [name, state]),
+    [["tests", "canceled"], ["lint", "pending"], ["build", "passed"], ["TeamCity", "passed"]]);
+  const canceled = await read({ checks: [run("Copilot code review", "completed", "cancelled", sha, { slug: "copilot-pull-request-reviewer" }), run("CI", "completed", "cancelled")] });
+  assert.strictEqual(canceled.copilot.state, "canceled");
+  assert.strictEqual(canceled.ci.state, "canceled");
+  const copilotActions = run("copilot-pull-request-reviewer", "completed", "failure", sha, { slug: "github-actions" });
+  const misnamedCi = run("copilot-pull-request-reviewer", "completed", "success", sha, { slug: "another-app" });
+  const actions = await read({ checks: [copilotActions, misnamedCi, run("Build", "completed", "success")] });
+  assert.strictEqual(actions.copilot.state, "failed", "GitHub Actions runs the Copilot review check");
+  assert.strictEqual(actions.ci.state, "passed", "a Copilot failure must not mark CI failed");
+  assert.deepStrictEqual(actions.ci.checks.map(({ name }) => name), [misnamedCi.name, "Build"]);
+  assert.strictEqual((await read({ reviews: [review(sha, "PENDING")] })).copilot.state, "pending");
+  assert.strictEqual((await read()).ci.state, "absent");
+  const restricted = await read({ deny: "check-runs", statuses: [{ context: "TeamCity", state: "success" }] });
+  assert.strictEqual(restricted.ci.state, "inaccessible");
+  assert.strictEqual(restricted.ci.checks[0].name, "TeamCity");
+  assert.strictEqual((await read({ deny: "reviews" })).copilot.state, "inaccessible");
+  const unbound = await read({ requested_reviewers: [{ login: "copilot-pull-request-reviewer[bot]" }] });
+  assert.strictEqual(unbound.copilot.state, "inaccessible");
+  assert.match(unbound.copilot.detail, /request.*without.*SHA/i);
+  const moved = await read({ head: oldSha });
+  assert.strictEqual(moved.ci.state, "inaccessible");
+  assert.match(moved.ci.detail, /head changed/i);
+  assert.strictEqual(moved.seen.length, 1, "a moved head stops the remaining reads");
+}
+
 test("mapPr: head oid, size and merge methods reach the PR", () => {
   const pr = github.mapPr(
     rawPr({
@@ -5180,6 +5253,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
 });
 
 (async () => {
+  await atest("review readiness reads the exact head and distinguishes pending, canceled, absent and inaccessible", testReviewReadiness);
   await atest("handleSecondInstance: no window -> defers focus until a window is created", async () => {
     let focused = 0;
     let signalWindowReady;
@@ -10061,14 +10135,10 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const prompt = opened[0].searchParams.get("prompt");
         assert.match(prompt, /one subagent per PR/i);
         assert.match(prompt, /wait for every subagent/i);
-        assert.match(prompt, /copy reviewInstructions verbatim/i);
+        assert.match(prompt, /fork_turns="none"/);
         assert.match(prompt, /the parent session only delegates, waits, and summarizes/i);
-        const readAssignment = (draft) => {
-          const reference = draft.match(/Read the review assignment from (".*")\./);
-          if (reference) return JSON.parse(fs.readFileSync(JSON.parse(reference[1]), "utf8"));
-          const block = draft.split("\n```json\n")[1]?.split("\n```")[0];
-          return JSON.parse(block);
-        };
+        const readAssignment = (draft) => JSON.parse(fs.readFileSync(
+          JSON.parse(draft.match(/Assignment JSON: ("[^\r\n]+")/)[1]), "utf8"));
         const assignment = readAssignment(prompt);
         assert.deepStrictEqual(assignment.prs, due.map(({ url }, i) => ({ url, checkout: [ui, core, null][i] })));
         assert.match(assignment.reviewInstructions, /Settings: APPROVE for an eligible approve verdict\./);
@@ -10092,11 +10162,59 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 2);
         assert.ok(opened[1].href.length <= 2081);
         const longDraft = opened[1].searchParams.get("prompt");
-        assert.match(longDraft, /Read the review assignment from/);
+        assert.match(longDraft, /Assignment JSON:/);
         assert.deepStrictEqual(readAssignment(longDraft), {
           reviewInstructions: assignment.reviewInstructions,
           prs: large.map(({ url }) => ({ url, checkout: ui })),
         });
+
+        const coordinator = JSON.parse(prompt.match(/Coordinator script: ("[^\r\n]+")/)[1]);
+        const run = (...args) => require("node:child_process").spawnSync(process.execPath, [coordinator, ...args], { encoding: "utf8" });
+        const jobs = assignment.prs.map((_, i) => {
+          const dispatch = run("dispatch", String(i + 1));
+          assert.strictEqual(dispatch.status, 0, dispatch.stderr);
+          return JSON.parse(dispatch.stdout);
+        });
+        assert.deepStrictEqual(jobs.map(({ url, checkout }) => ({ url, checkout })), assignment.prs);
+        jobs.forEach(({ url, message }, i) => {
+          assert.ok(message.endsWith("\n\n" + assignment.reviewInstructions), "the assignment instructions are copied verbatim");
+          assert.ok(message.includes(url));
+          assert.ok(jobs.every((job, j) => i === j || !message.includes(job.url)), "only this PR is named");
+        });
+        assert.match(jobs[0].message, /AGENTS\.md/);
+        assert.match(jobs[2].message, /review through GitHub/i);
+
+        const sha = "a".repeat(40);
+        const results = [
+          { url: jobs[0].url, sha, findings: ["Major: first finding", "Minor: second finding"], verdict: "REQUEST_CHANGES", reviewUrl: `${jobs[0].url}#pullrequestreview-123` },
+          { url: jobs[1].url, sha, findings: [], verdict: "APPROVE", chatOnlyReason: "Publication disabled" },
+          { url: jobs[2].url, sha, findings: ["One minor issue"], verdict: "APPROVE_WITH_MINOR_ISSUES", chatOnlyReason: "Head changed" },
+        ];
+        const resultsFile = path.join(path.dirname(coordinator), "results.json");
+        fs.writeFileSync(resultsFile, JSON.stringify(results.slice().reverse()));
+        const reconciled = run("reconcile");
+        assert.strictEqual(reconciled.status, 0, reconciled.stderr);
+        assert.deepStrictEqual(JSON.parse(reconciled.stdout), results, "keep all findings and SHAs in assignment order");
+        for (const [invalid, error] of [
+          [results.slice(1), /missing/i],
+          [[...results, results[0]], /duplicate/i],
+          [[...results, { ...results[0], url: "https://github.com/acme/other/pull/9" }], /unexpected/i],
+          [[{ ...results[0], sha: "unknown" }, ...results.slice(1)], /sha/i],
+          [[{ ...results[0], findings: undefined }, ...results.slice(1)], /findings/i],
+          [[{ ...results[0], verdict: "" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], verdict: "unknown" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], verdict: "COMMENT" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], reviewUrl: undefined }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
+          [[{ ...results[0], chatOnlyReason: "Also in chat" }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
+          [[{ ...results[0], reviewUrl: `${jobs[1].url}#pullrequestreview-123` }, ...results.slice(1)], /reviewUrl/i],
+        ]) {
+          fs.writeFileSync(resultsFile, JSON.stringify(invalid));
+          const rejected = run("reconcile");
+          assert.notStrictEqual(rejected.status, 0);
+          assert.match(rejected.stderr, error);
+          assert.strictEqual(rejected.stdout, "", "invalid results cannot be mistaken for a complete batch");
+        }
+        assert.match(jobs[0].message, /APPROVE, APPROVE_WITH_MINOR_ISSUES, REQUEST_CHANGES/);
 
         for (const [autoApproveReviews, autoRequestChangesReviews, autoCommentReviews, allowed] of [
           [false, false, false, null],

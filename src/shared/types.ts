@@ -15,6 +15,15 @@ export type CheckState =
   | "skipped"
   | "unknown";
 
+export type ReadinessState = "completed" | "passed" | "failed" | "pending" | "canceled" | "absent" | "inaccessible" | "skipped" | "neutral";
+
+export interface ReviewReadiness {
+  /** Exact dashboard head the evidence was requested for. */
+  sha: string | null;
+  copilot: { state: ReadinessState; detail?: string; reviewUrl?: string };
+  ci: { state: ReadinessState; detail?: string; checks: Array<{ name: string; state: ReadinessState }> };
+}
+
 /** PR-level review decision. */
 export type ReviewDecision =
   | "APPROVED"
@@ -1523,6 +1532,8 @@ export interface PrManagerApi {
   setIgnored(id: string, ignored: boolean): Promise<void>;
   /** Open a URL in the system browser. */
   openExternal(url: string): Promise<void>;
+  /** Read only the review and CI evidence for this GitHub PR's dashboard head. */
+  getReviewReadiness(id: string): Promise<ReviewReadiness>;
   /** Full settings (with graphqlUrl) for the settings screen. */
   getSettings(): Promise<Settings>;
   /** Validate + persist settings; applies immediately. */

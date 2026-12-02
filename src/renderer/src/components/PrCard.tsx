@@ -12,6 +12,7 @@ import { BasePrMarker } from "./BasePrMarker";
 import { CheckBadge, CheckGroupBadge } from "./CheckBadge";
 import { collapseChecks } from "../../../shared/check-groups";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
+import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StackBadge } from "./StackBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentStatusLine } from "./AgentStatus";
@@ -442,6 +443,7 @@ export function PrCard({
               ))}
           </>
         )}
+        <ReviewReadinessButton pr={pr} />
       </div>
 
       {/* What the PR agent is doing with it; nothing while it has nothing here. */}
