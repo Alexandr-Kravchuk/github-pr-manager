@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { ApproveHold } from "../../shared/agent-view";
 import { diffLinesOf, heldLabel, isUsableWrapperPath, planRequests, postedSteps, type DiffLines, readPlanLines, verdictConsented, type HeldWrite, type PublishContext, type PublishRequest, type PublishStep, type PublishSub } from "../../shared/agent-publish";
 import { launcherEnv } from "../../shared/claude-launch";
 import { PLAN_FILE, type CaptureRun } from "./capture";
@@ -182,7 +183,7 @@ function readDone(runDir: string): number {
 }
 
 /** `changed`: the plan is not the one you were shown (edited in the session since) — nothing was posted. */
-export type PublishOutcome = { ok: true; posted: number; total: number; consentHeld?: "APPROVE" | "REQUEST_CHANGES"; findingsHeld?: true; unboundHeld?: true } |{ ok: false; error: string; posted: number; total: number; changed?: boolean };
+export type PublishOutcome = { ok: true; posted: number; total: number; consentHeld?: "APPROVE" | "REQUEST_CHANGES"; findingsHeld?: ApproveHold; unboundHeld?: true } |{ ok: false; error: string; posted: number; total: number; changed?: boolean };
 
 const THREAD_PR_QUERY =
   "query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread { isResolved pullRequest { number repository { nameWithOwner } } comments(first:1){ nodes{ url author{ login } } } } } }";
@@ -573,7 +574,7 @@ export async function publishPlan(
     fs.writeFileSync(path.join(runDir, PROGRESS_FILE), JSON.stringify({ done }));
   }
   const consentHeld = requests.find((r) => r.consentHeld)?.consentHeld;
-  const findingsHeld = requests.some((r) => r.findingsHeld);
+  const findingsHeld = requests.find((r) => r.findingsHeld)?.findingsHeld;
   const unboundHeld = requests.some((r) => r.unboundHeld);
-  return { ok: true, posted: done, total: requests.length, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld: true as const } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
+  return { ok: true, posted: done, total: requests.length, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
 }
