@@ -254,13 +254,15 @@ export function PrCard({
           </div>
         ))}
 
-      {/* Title — clicking opens the PR and marks it as seen */}
+      {/* Title — clicking opens the PR and marks it as seen. Only as wide as
+          its text: the empty space to its right is no link, so a stray click
+          there opens nothing. */}
       <button
         type="button"
         onClick={() => onOpen(pr)}
         // One line, cut with "…": the full title is always on hover.
         title={pr.title}
-        className="mb-2 block w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
+        className="mb-2 block w-fit max-w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
       >
         {displayTitle}
       </button>
