@@ -137,9 +137,13 @@ export function reviewConsentFor(
  * The review workflow posts its own verdict — an APPROVE even over a
  * low-confidence Major ("approve (minor issues)") — unless it runs dry, so the
  * session reviews dry and posts the verdict itself, by the rules that follow.
+ * Spelled as two steps: "dryRun, posts nothing" next to rules on what to post
+ * read as a contradiction to people and models alike.
  */
 const REVIEW_DRY_RUN =
-  "Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment.";
+  "Step 1, the review: run the review workflow with dryRun: true. The workflow only computes the review and posts nothing " +
+  "on its own — no review, no comment, no status comment. " +
+  "Step 2, the publication: what goes to the PR after that is your own decision, made by the rules in this prompt.";
 
 const VERIFY_REVIEW_HEAD =
   "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
@@ -224,6 +228,8 @@ export const DEFAULT_CLAUDE_PROMPTS: Record<ClaudePromptKey, string> = {
     "session nested under this one. A prompt that starts with a folder (in, the folder, a colon) is that PR's own repository: start its " +
     "session there through start_session's cwd, so it reads that repository's rules and code; the others run in this folder. " +
     "Give each session its prompt word for word and append the following authorization statement verbatim: {permission} " +
+    "In that statement, you is the nested session that reviews its PR, not this one: this session runs no review workflow " +
+    "and publishes nothing on any PR. " +
     "Skip the PR when I already reviewed it after its last commit. " +
     "Start your report with the link to the review you published on the PR (#pullrequestreview-…) and your decision, " +
     "or with why you published none. " +
@@ -313,6 +319,22 @@ export const PREVIOUS_DEFAULT_PROMPTS: Partial<Record<ClaudePromptKey, readonly 
     "{permission} " +
     "d) Skip the PR when I already reviewed it after its last commit. " +
     "e) Start your report with the link to the review you published on the PR (#pullrequestreview-…) and your decision, " +
+    "or with why you published none. " +
+    "The prompts: {prompts}. " +
+    "When every session has reported, give me one summary: for each PR the link to its review, its decision and its Blocker and Major findings, " +
+    "then anything that spans several PRs — a change asked for in one PR that another already makes, a contract two PRs change differently. " +
+    "Read each report whole with list_events, paging back to the session's last message, since the note on a session's turn " +
+    "keeps only its first 400 characters. " +
+    "A later decision on one PR — a review its session could not publish, an APPROVE — is mine to give in that PR's session: " +
+    "link me to the session and leave my answer for me to type there, so each session hears it once and from me.",
+    // v3.13.0: `{permission}` verbatim, before it said whose "you" it addresses.
+    "Review the {count} pull requests of {key} that wait for my review. Do not review them here: start one session per PR " +
+    "with the start_session tool (initiation user_asked, context fresh, use_worktree false), so each review runs in its own " +
+    "session nested under this one. A prompt that starts with a folder (in, the folder, a colon) is that PR's own repository: start its " +
+    "session there through start_session's cwd, so it reads that repository's rules and code; the others run in this folder. " +
+    "Give each session its prompt word for word and append the following authorization statement verbatim: {permission} " +
+    "Skip the PR when I already reviewed it after its last commit. " +
+    "Start your report with the link to the review you published on the PR (#pullrequestreview-…) and your decision, " +
     "or with why you published none. " +
     "The prompts: {prompts}. " +
     "When every session has reported, give me one summary: for each PR the link to its review, its decision and its Blocker and Major findings, " +

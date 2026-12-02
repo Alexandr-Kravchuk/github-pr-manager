@@ -9685,7 +9685,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 0, "Claude Desktop must not open");
         assert.strictEqual(terminals.length, 1);
         assert.strictEqual(terminals[0].opts.terminal, "auto");
-        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\./);
+        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Step 1, the review: run the review workflow with dryRun: true\. The workflow only computes the review and posts nothing on its own — no review, no comment, no status comment\. Step 2, the publication: what goes to the PR after that is your own decision, made by the rules in this prompt\./);
         assert.match(terminals[0].command.posix, /Report in chat\. The user has disabled automatic GitHub review publication/);
         assert.deepStrictEqual(terminals[0].command.windows.slice(-3, -1), ["claude", "--brief"]);
         const desktop = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, kind: "review" });
@@ -9815,7 +9815,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
                 assert.match(prompt, /If the head changed, review the new head and recheck it/);
                 assert.doesNotMatch(prompt, /dryRun:/);
               } else {
-                assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
+                assert.match(prompt, /Step 1, the review: run the review workflow with dryRun: true\. The workflow only computes the review and posts nothing on its own/);
+                assert.match(prompt, /Step 2, the publication: what goes to the PR after that is your own decision/);
+                assert.doesNotMatch(prompt, /posts nothing to the PR itself/);
               }
               assert.doesNotMatch(prompt, /newer commits are unread/);
               if (!canPublish) {
@@ -9834,6 +9836,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.ok(v391, "the v3.9.1 Review all default is listed");
       assert.match(v391, /d\) Skip the PR when I already reviewed it after its last commit\. e\) Start your report/);
       assert.strictEqual(cfg.validateClaude({ prompts: { reviewGroup: v391 } }).prompts.reviewGroup, cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup);
+      // The parent passes {permission} on verbatim, and its Step 2 says "your own decision": the parent is
+      // told the "you" there is each nested session, never itself.
+      assert.match(cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup, /verbatim: \{permission\} In that statement, you is the nested session that reviews its PR, not this one: this session runs no review workflow and publishes nothing on any PR\./);
+      assert.ok(!cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup.includes('"'), "no double quote in the Review all default");
+      const v3130 = cl.PREVIOUS_DEFAULT_PROMPTS.reviewGroup.at(-1);
+      assert.match(v3130, /verbatim: \{permission\} Skip the PR/);
+      assert.strictEqual(cfg.validateClaude({ prompts: { reviewGroup: v3130 } }).prompts.reviewGroup, cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup);
     });
 
     test("review prompt: PR #96 can receive authorized REQUEST_CHANGES without a recorded Copilot review", () => {
