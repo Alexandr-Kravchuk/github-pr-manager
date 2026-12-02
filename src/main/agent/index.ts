@@ -3207,8 +3207,8 @@ export function createAgent(deps: AgentDeps): Agent {
     if (consentHeld && !held) item.verdictHeld = consentHeld;
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
-      : out.findingsHeld
-        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: ${RESULT_HELD_WHY[out.findingsHeld]})`
+      : out.resultHeld
+        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: ${RESULT_HELD_WHY[out.resultHeld]})`
       : out.unboundHeld
         ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: not bound to the reviewed commit)`
       : consentHeld
@@ -3223,7 +3223,7 @@ export function createAgent(deps: AgentDeps): Agent {
       sessionId: item.sessionId,
       detail: describePlan(item.plan),
       // Who sent it, and whether it went out as prepared: what the Shadow → On hint counts.
-      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.findingsHeld ? { findingsHeld: out.findingsHeld } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
+      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.resultHeld ? { resultHeld: out.resultHeld } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
     });
     await dropWorktree(item);
     void store.save();

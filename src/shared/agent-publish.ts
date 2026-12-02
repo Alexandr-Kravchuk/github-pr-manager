@@ -227,7 +227,7 @@ export interface PublishRequest {
   /** A review whose verdict went out as a comment because its automatic opt-in is off. */
   consentHeld?: "APPROVE" | "REQUEST_CHANGES";
   /** A review whose APPROVE went out as a comment because of its own result (`resultHold`), and why. */
-  findingsHeld?: ApproveHold;
+  resultHeld?: ApproveHold;
   /** A review whose APPROVE went out as a comment because it was not bound to the reviewed commit. */
   unboundHeld?: true;
 }
@@ -479,16 +479,16 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         const consentHeld =
           !held && !noApprove && s.event !== "COMMENT" && ctx.currentReviewConsent && !verdictConsented(s.event, consent) ? s.event : undefined;
         // An automatic approve over a Blocker or a Major (the workflow's "approve (minor issues)").
-        const findingsHeld = !held && !noApprove && !consentHeld && s.event === "APPROVE" && ctx.resultHold ? ctx.resultHold : undefined;
+        const resultHeld = !held && !noApprove && !consentHeld && s.event === "APPROVE" && ctx.resultHold ? ctx.resultHold : undefined;
         // An automatic approve goes out only bound to the commit its run reviewed.
         const bindTo = ctx.approveHeadSha !== undefined && s.event === "APPROVE" ? ctx.approveHeadSha : undefined;
         const unboundHeld =
-          !held && !noApprove && !consentHeld && !findingsHeld && bindTo !== undefined &&
+          !held && !noApprove && !consentHeld && !resultHeld && bindTo !== undefined &&
           (bindTo === null || (s.commitId !== undefined && s.commitId.toLowerCase() !== bindTo));
         const note = held
           ? HELD_APPROVE_NOTE
-          : findingsHeld
-            ? RESULT_HELD_NOTE[findingsHeld]
+          : resultHeld
+            ? RESULT_HELD_NOTE[resultHeld]
             : unboundHeld
               ? UNBOUND_HELD_NOTE
               : consentHeld
@@ -498,7 +498,7 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         const moved = s.comments.filter((c) => !commentInDiff(c, ctx.diffLines));
         const text = [s.body.trimEnd(), moved.length > 0 ? offDiffSection(moved) : "", note ?? ""].filter(Boolean).join("\n\n");
         const body: Record<string, unknown> = {
-          event: held || noApprove || findingsHeld || unboundHeld || consentHeld ? "COMMENT" : s.event,
+          event: held || noApprove || resultHeld || unboundHeld || consentHeld ? "COMMENT" : s.event,
           body: signedBody(text, ctx.signature),
         };
         if (s.commitId) body.commit_id = s.commitId;
@@ -506,14 +506,14 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         if (inline.length) body.comments = inline.map((c) => commentBody(c, null));
         const label = held
           ? "review (approve held)"
-          : findingsHeld
-            ? `review (approve held: ${RESULT_HELD_WHY[findingsHeld]})`
+          : resultHeld
+            ? `review (approve held: ${RESULT_HELD_WHY[resultHeld]})`
           : unboundHeld
             ? "review (approve held: not bound to the reviewed commit)"
           : consentHeld
             ? `review (${consentHeld.toLowerCase().replace("_", " ")} held: automatic publication off)`
             : `review (${s.event.toLowerCase().replace("_", " ")})`;
-        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
+        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(resultHeld ? { resultHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
       }
       case "comment":
         return { label: `comment on ${s.comment.path}`, endpoint: `${base}/comments`, body: { ...commentBody(s.comment, ctx.signature), commit_id: s.commitId } };
