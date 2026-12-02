@@ -165,7 +165,9 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewI
       : "") +
     (consent.autoRequestChangesReviews
       ? "A request-changes verdict needs a Blocker or a high-confidence Major. A low-confidence Major counts only once it is checked " +
-        "against the code, on a stand or by a test. Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
+        "against the code, on a stand or by a test. If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors " +
+        "out of the published review and ask about them as questions in chat. " +
+        "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
         "Treat it as a PR readiness note, not a reason to keep the verdict in chat. "
       : "") +
     "If the verdict is an authorized, eligible APPROVE or REQUEST_CHANGES, submit one formal review with that event. " +

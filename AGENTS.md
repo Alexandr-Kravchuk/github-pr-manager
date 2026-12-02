@@ -152,10 +152,12 @@ Three layers:
   Integrations → Claude. Each defaults off. The APPROVE and REQUEST_CHANGES
   switches authorize their own verdicts. An APPROVE needs no Blocker or Major
   of any confidence, and a low-confidence Major backs REQUEST_CHANGES only
-  once checked. Other verdicts go to chat unless the separate switch for
-  review comments with inline findings is on. That switch authorizes one
-  `COMMENT` review, with inline Blocker and Major findings and unchecked
-  low-confidence Majors phrased as questions. Your own PRs and drafts carry
+  once checked. When another finding justifies REQUEST_CHANGES, unchecked
+  low-confidence Majors are questions in chat. Other verdicts go to chat
+  unless the separate switch for review comments with inline findings is on.
+  That switch authorizes one `COMMENT` review with inline Blocker and Major
+  findings and unchecked low-confidence Majors phrased as questions.
+  Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
   (`REVIEW_DRY_RUN`), and Codex uses its installed `creatio-code-review` skill

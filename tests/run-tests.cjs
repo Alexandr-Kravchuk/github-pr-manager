@@ -9748,6 +9748,10 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
               assert.strictEqual(prompt.includes("Keep other verdicts in chat"), !comment && canPublish);
               assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), approve);
               assert.strictEqual(prompt.includes("A low-confidence Major counts only once it is checked"), changes);
+              assert.strictEqual(
+                prompt.includes("If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors out of the published review and ask about them as questions in chat."),
+                changes,
+              );
               assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
               if (kind === "codexReview") {
                 assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
