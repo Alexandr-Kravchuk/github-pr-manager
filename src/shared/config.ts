@@ -315,6 +315,7 @@ export function validateClaude(raw: unknown): ClaudeSettings {
     // Review all flag covered group reviews only and is not read.
     autoApproveReviews: obj.autoApproveReviews === undefined ? d.autoApproveReviews : obj.autoApproveReviews === true,
     autoRequestChangesReviews: obj.autoRequestChangesReviews === true,
+    autoCommentReviews: obj.autoCommentReviews === true,
   };
 }
 

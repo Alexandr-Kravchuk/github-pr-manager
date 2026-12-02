@@ -106,6 +106,8 @@ function pr(overrides: Partial<PullRequest> & { id: string; number: number }): P
     baseIsDefaultBranch: true,
     stack: null,
     blockedByStack: false,
+    dependsOn: [],
+    waitsForPrs: [],
     requiredReviewPending: false,
     author: { login: "me", avatarUrl: OCTOCAT },
     createdAt: new Date(Date.now() - 2 * 864e5).toISOString(),

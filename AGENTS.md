@@ -104,10 +104,23 @@ Three layers:
   says `REVIEW_REQUIRED` with a `BLOCKED` merge state, typically while the code
   owners have not approved — sets `requiredReviewPending`, which keeps
   `canBeMerged` false, the accent off green (grey on your own PR) and turns the
-  card's review pill amber; a host
+  card's review pill amber; a merge order only the description states
+  ("Merge after #4620", "Depends on owner/repo#12", "Blocked by <PR URL>" —
+  `parseDependencies` in `shared/pr-dependency.ts`, Node-free, which skips
+  comments, code, negations and other hosts) does the same while a PR it names
+  is open (`waitsForPrs`, set by `resolveDependencies` for the poll and for the
+  agent's re-read before a merge alike: PRs the search listed are open, the rest
+  are read in one request, a failed read keeps them open; it only ever takes
+  `canBeMerged` away) — GitHub calls such a PR CLEAN, so creatio-ui#4618 showed
+  "Ready to merge" while its own description said #4620 first. The body is
+  read in the hydrate but never kept on the PR; the card's "⏸ Waits for #N"
+  pill (`WaitsForBadge`), the agent's idle reason and the Board's hold
+  (`MERGE_HOLDS`' `dependency`, first) name it; a host
   whose schema has no `stack` field is read again without it and remembered for
-  the app run. The stack badge's menu is portalled to <body> because table
-  cells clip with `overflow-hidden`), `view-mode.ts` (the four
+  the app run. The stack badge and Claude split buttons use `useAnchoredMenu`
+  and portal their menus to <body> so table cells cannot clip them. The menu
+  opens above its button when it needs more space and scrolls within the
+  window when neither side fits), `view-mode.ts` (the four
   display variants behind the header's Finder-style switch — `roomy` cards,
   `cozy` table, `compact` tiles, `board` (the PR agent's work by state) — with
   the guard that validates the persisted
@@ -140,30 +153,44 @@ Three layers:
   that starts one nested session per PR awaiting your review through Claude
   Desktop's `start_session` tool and sums their reports up; nesting only
   exists in Desktop, so with a terminal the item is disabled and says why).
-  Both send only the kind, the key and the PR ids; main picks the PRs again
+  "Review all in Codex" opens one Codex Desktop draft using the same
+  `isReviewDue` filter across the entire group. After the user sends the
+  draft, the parent gives each Codex subagent its PR, checkout when found,
+  and the shared publication rules (`codexGroupReviewInstructions`).
+  Each subagent reviews read-only, then submits its own eligible verdict
+  or COMMENT review if the matching opt-in is on. If the head changed
+  or the reviewer already reviewed it, the subagent skips publication.
+  The parent collects the outcomes, skip reasons and review links in its
+  chat. If the encoded link exceeds the
+  Windows limit, the draft reads the assignment from a temporary JSON file.
+  All three send only the kind, the key and the PR ids; main picks the PRs again
   (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
   and runs in the checkout of the repository most of them belong to; Review
   all also names, for each PR from another repository, that PR's own
   checkout (`in <folder>:`, started through `start_session`'s `cwd`), since a
   review in a foreign folder loads that folder's CLAUDE.md as its rules and
   searches the wrong code. The parent passes the saved publication permission
-  verbatim to each review session via `{permission}`. Single Claude and Codex
-  review launches use the same two explicit opt-ins under Settings →
-  Integrations → Claude. Approve defaults to on (the workflow approved a clean
-  review by default before the switch; a saved value stands, only a missing
-  one takes the default), Request changes to chat, and each applies to its own
-  formal verdict on the reviewed head; a grant also carries what makes a
-  verdict eligible (an APPROVE only with no Blocker and no Major of any
-  confidence and only while the reviewed commit is the head; a low-confidence
-  Major backs REQUEST_CHANGES only once checked), and your own PR or a draft
-  never carries one (`reviewConsentFor`, the one rule for a single launch and
-  for Review all, where a draft or your PR among the group takes it away). The
-  switches show in Settings with Claude sessions off too, since the PR agent
-  reads them. Every such launch keeps the review read-only regardless of the
-  opt-ins. Claude runs the review workflow with `dryRun: true` (`REVIEW_DRY_RUN`).
-  Codex uses its installed `creatio-code-review` skill without calling the
-  Claude Code Workflow (`CODEX_READ_ONLY_REVIEW`). The session then applies
-  the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
+  verbatim to each Claude review session via `{permission}`. Single and group
+  review launches in Claude and Codex share three explicit opt-ins under Settings →
+  Integrations → Claude. Approve defaults on when its setting is missing.
+  Request changes and review comments with inline findings default off.
+  Saved values are preserved. The APPROVE and REQUEST_CHANGES
+  switches authorize their own verdicts. An APPROVE needs no Blocker or Major
+  of any confidence, and a low-confidence Major backs REQUEST_CHANGES only
+  once checked. When another finding justifies REQUEST_CHANGES, unchecked
+  low-confidence Majors are questions in chat. Other verdicts go to chat
+  unless the separate switch for review comments with inline findings is on.
+  That switch authorizes one `COMMENT` review with inline Blocker and Major
+  findings and unchecked low-confidence Majors phrased as questions.
+  Your own PRs and drafts carry
+  no publication permission (`reviewConsentFor`, also used for Review all).
+  Every launch keeps the review itself read-only. Claude uses `dryRun: true`
+  (`REVIEW_DRY_RUN`), and Codex uses its installed `creatio-code-review` skill
+  (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
+  reporting or publishing. If it moved, a single review or Claude group
+  review checks the new head again. Publication is bound to the verified SHA with `commit_id`
+  and skips duplicate reviews on that head. The PR agent reads the approval
+  and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure); an
   automatic APPROVE whose run's `prd-result` lists a Blocker or a Major, has

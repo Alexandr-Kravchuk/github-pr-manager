@@ -13,6 +13,7 @@ import { CheckBadge, CheckGroupBadge } from "./CheckBadge";
 import { collapseChecks } from "../../../shared/check-groups";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { StackBadge } from "./StackBadge";
+import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentStatusLine } from "./AgentStatus";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { CopyLinkButton, IgnoreButton, JiraKeyPill } from "./card-controls";
@@ -253,13 +254,15 @@ export function PrCard({
           </div>
         ))}
 
-      {/* Title — clicking opens the PR and marks it as seen */}
+      {/* Title — clicking opens the PR and marks it as seen. Only as wide as
+          its text: the empty space to its right is no link, so a stray click
+          there opens nothing. */}
       <button
         type="button"
         onClick={() => onOpen(pr)}
         // One line, cut with "…": the full title is always on hover.
         title={pr.title}
-        className="mb-2 block w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
+        className="mb-2 block w-fit max-w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
       >
         {displayTitle}
       </button>
@@ -345,6 +348,8 @@ export function PrCard({
           ) : (
             <span className={cn(pill, review.cls)}>{review.text}</span>
           ))}
+
+        <WaitsForBadge pr={pr} variant="pill" />
 
         {pr.returnedToMe && (
           <span

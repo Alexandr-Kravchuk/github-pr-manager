@@ -15,6 +15,7 @@ import {
   MAX_GROUP_PRS,
   pickClaudeLaunch,
   type ClaudeLaunchKind,
+  type GroupLaunchAction,
   type GroupLaunchKind,
 } from "../../../shared/claude-launch";
 import {
@@ -492,7 +493,7 @@ function ClaudeMark({ size }: { size: number }) {
 }
 
 /**
- * The Claude button beside a Jira group heading's PR count. Two actions, both
+ * The session button beside a Jira group heading's PR count. Its actions
  * sending only the kind, the key and the PR ids — main reads the PRs from its
  * own snapshot and picks them again:
  *  - "Explain all" — one session that explains the group's open PRs together
@@ -502,11 +503,13 @@ function ClaudeMark({ size }: { size: number }) {
  *    session per PR awaiting your review and sums their reports up. Offered
  *    only with Claude Desktop, the one place a session can nest others; with a
  *    terminal it stays in the menu, disabled, saying why.
+ *  - "Review all in Codex" — one Codex chat draft that delegates to one
+ *    subagent per eligible PR and summarizes their reports after you send it.
  *
  * Split like the PR's own button: while a session of this key runs, the main
  * part shows its status in that kind's words (`GROUP_STATUS_TEXT`) and a click
  * switches to it; otherwise it starts "Explain all". The arrow lists the
- * running sessions and both actions. Renders nothing while the integration is
+ * running Claude sessions and the launch actions. Renders nothing while the integration is
  * off or the group offers neither action (`groupLaunchPrs`).
  */
 export function GroupClaudeButton({
@@ -525,12 +528,13 @@ export function GroupClaudeButton({
   const menu = useAnchoredMenu<HTMLSpanElement>(SESSIONS_MENU_WIDTH_PX);
   const explainPrs = useMemo(() => groupLaunchPrs("explain", groupKey, prs), [groupKey, prs]);
   const reviewPrs = useMemo(() => groupLaunchPrs("review", groupKey, prs), [groupKey, prs]);
+  const codexPrs = useMemo(() => groupLaunchPrs("codexReview", groupKey, prs), [groupKey, prs]);
   const launch = useCallback(
-    (kind: GroupLaunchKind) => {
-      const picked = kind === "explain" ? explainPrs : reviewPrs;
+    (kind: GroupLaunchAction) => {
+      const picked = kind === "codexReview" ? codexPrs : kind === "explain" ? explainPrs : reviewPrs;
       if (picked) run(() => window.api.launchClaudeGroup(kind, groupKey, picked.map((p) => p.id)));
     },
-    [run, groupKey, explainPrs, reviewPrs],
+    [run, groupKey, explainPrs, reviewPrs, codexPrs],
   );
 
   if (!enabled || (!explainPrs && !reviewPrs)) return null;
@@ -566,13 +570,21 @@ export function GroupClaudeButton({
     "inline-flex items-center border py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50",
     tone,
   );
-  const actions: Array<{ kind: GroupLaunchKind; text: string; title: string; disabled: boolean }> = [
+  const actions: Array<{ kind: GroupLaunchAction; text: string; title: string; disabled: boolean }> = [
     { kind: "explain", text: "Explain all", title: explainLabel, disabled: !explainPrs },
     {
       kind: "review",
       text: reviewPrs ? `Review all (${reviewPrs.length})` : "Review all",
       title: reviewLabel,
       disabled: !reviewPrs || !desktop,
+    },
+    {
+      kind: "codexReview",
+      text: codexPrs ? `Review all in Codex (${codexPrs.length})` : "Review all in Codex",
+      title: codexPrs
+        ? `Open one Codex chat for ${groupKey}. Send the prepared prompt to review each PR in a subagent and summarize the results there.`
+        : `None of the PRs of ${groupKey} waits for your review`,
+      disabled: !codexPrs,
     },
   ];
   return (
@@ -595,8 +607,8 @@ export function GroupClaudeButton({
         type="button"
         onClick={menu.toggle}
         disabled={state === "busy"}
-        title="Claude on this group"
-        aria-label="Claude on this group"
+        title="Claude and Codex on this group"
+        aria-label="Claude and Codex on this group"
         aria-haspopup="menu"
         aria-expanded={menu.open}
         className={cn(segment, "-ml-px rounded-r-md px-0.5")}
@@ -608,7 +620,7 @@ export function GroupClaudeButton({
           <div
             ref={menu.menuRef}
             role="menu"
-            aria-label="Claude on this group"
+            aria-label="Claude and Codex on this group"
             style={menu.style}
             className="z-50 overflow-hidden rounded-lg border border-line bg-surface py-1 text-sm shadow-xl"
           >

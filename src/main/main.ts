@@ -933,9 +933,9 @@ function registerIpc(): void {
     async (_event, rawKind: unknown, rawKey: unknown, rawIds: unknown): Promise<ClaudeGroupLaunchResult> => {
       const { kind, key, ids } = validateGroupLaunchArgs(rawKind, rawKey, rawIds);
       // A group can hold Upsource reviews; Claude works on GitHub PRs only.
-      const all = githubSnapshot()?.pullRequests ?? [];
+      const byId = new Map(githubSnapshot()?.pullRequests.map((p) => [p.id, p]));
       // In the order the renderer listed them, which is the order it shows.
-      const prs = ids.flatMap((id) => all.filter((p) => p.id === id));
+      const prs = ids.flatMap((id) => byId.get(id) ?? []);
       let settings: Settings;
       try {
         settings = loadSettings();
@@ -945,7 +945,7 @@ function registerIpc(): void {
       const result = await launchGroup(kind, key, prs, settings.claude, {
         openUrl: (url) => shell.openExternal(url),
       });
-      if (result.ok) setTimeout(() => void refreshClaudeSessions(), 2_000);
+      if (result.ok && kind !== "codexReview") setTimeout(() => void refreshClaudeSessions(), 2_000);
       return result;
     },
   );

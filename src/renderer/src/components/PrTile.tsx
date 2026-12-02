@@ -11,6 +11,7 @@ import { BasePrMarker } from "./BasePrMarker";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
+import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentGlyph } from "./AgentStatus";
 import { TileHoverActions } from "./card-controls";
 
@@ -167,6 +168,7 @@ export function PrTile({ pr, onOpen, onToggleIgnore, hideRepo = false, trackComm
           </span>
         )}
         <ReviewGlyph pr={pr} />
+        <WaitsForBadge pr={pr} variant="glyph" />
         {pr.returnedToMe && (
           <span
             title="New changes since you last looked — back in your court"

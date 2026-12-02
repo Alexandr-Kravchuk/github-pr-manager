@@ -93,7 +93,10 @@ export function claudeMenuTarget(
  */
 export type GroupLaunchKind = "explain" | "review";
 
-export const GROUP_LAUNCH_KINDS: readonly GroupLaunchKind[] = ["explain", "review"];
+/** Codex group launches are outside the Claude session scanner. */
+export type GroupLaunchAction = GroupLaunchKind | "codexReview";
+
+export const GROUP_LAUNCH_KINDS: readonly GroupLaunchAction[] = ["explain", "review", "codexReview"];
 
 /** A prompt template's key: one per PR launch kind, plus one per group launch kind. */
 export type ClaudePromptKey = ClaudeLaunchKind | "explainGroup" | "reviewGroup";
@@ -107,6 +110,7 @@ export const GROUP_PROMPT_KEY: Record<GroupLaunchKind, "explainGroup" | "reviewG
 const NO_REVIEW_PUBLICATION: ReviewPublicationConsent = {
   autoApproveReviews: false,
   autoRequestChangesReviews: false,
+  autoCommentReviews: false,
 };
 
 /**
@@ -121,7 +125,11 @@ export function reviewConsentFor(
 ): ReviewPublicationConsent {
   const eligible = prs.every((pr) => !pr.isDraft && !pr.roles.includes("author"));
   return eligible
-    ? { autoApproveReviews: consent.autoApproveReviews, autoRequestChangesReviews: consent.autoRequestChangesReviews }
+    ? {
+        autoApproveReviews: consent.autoApproveReviews,
+        autoRequestChangesReviews: consent.autoRequestChangesReviews,
+        autoCommentReviews: consent.autoCommentReviews,
+      }
     : NO_REVIEW_PUBLICATION;
 }
 
@@ -133,34 +141,60 @@ export function reviewConsentFor(
 const REVIEW_DRY_RUN =
   "Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment.";
 
+const VERIFY_REVIEW_HEAD =
+  "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
+
+const RECHECK_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
+  "If the head changed, review the new head and recheck it. If you cannot verify a review of the current head, stop and report that in chat.";
+
+const STOP_ON_MOVED_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
+  "If the head changed or cannot be verified, skip publication and report the reason to the parent session.";
+
 const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
-/** Explicit publication permission from a saved user setting, shared by both launchers. */
-function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewInstruction: string): string {
+/** Explicit publication permission from saved user settings, shared by both launchers. */
+function reviewPublicationInstruction(
+  consent: ReviewPublicationConsent,
+  reviewInstruction: string,
+  headInstruction = RECHECK_REVIEW_HEAD,
+): string {
   const allowed: string[] = [];
   if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
   if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES for a request-changes verdict");
+  if (consent.autoCommentReviews) allowed.push("COMMENT with inline findings for other verdicts");
+  const review = reviewInstruction + " " + headInstruction;
   if (allowed.length === 0) {
-    return reviewInstruction + " Report in chat. The user has disabled automatic GitHub review publication. " +
+    return review + " Report in chat. The user has disabled automatic GitHub review publication. " +
       "Wait for explicit permission in this session before posting.";
   }
-  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + reviewInstruction +
-    " Then decide the verdict yourself by the rules below, even if the review suggests approve (minor issues). " +
-    "Submit one formal review with the findings only if its verdict is authorized for this PR. " +
-    "Keep other verdicts in chat. Follow any explicit chat-only instruction, review policy and tool permissions. " +
-    "An approve verdict is eligible only with no Blocker and no Major of any confidence: a low-confidence Major you did not check " +
-    "still blocks the APPROVE. " +
-    "A request-changes verdict needs a Blocker or a high-confidence Major; a low-confidence Major counts only once it is checked " +
-    "against the code, on a stand or by a test — unchecked, ask it as a question in chat. " +
+  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + review +
+    " Decide the verdict yourself, even if the review suggests approve (minor issues). " +
+    "Follow explicit chat-only instructions, review policy and tool permissions. " +
+    (consent.autoApproveReviews
+      ? "An approve verdict is eligible only with no Blocker and no Major of any confidence. "
+      : "") +
     (consent.autoRequestChangesReviews
-      ? "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
+      ? "A request-changes verdict needs a Blocker or a high-confidence Major. A low-confidence Major counts only once it is checked " +
+        "against the code, on a stand or by a test. If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors " +
+        "out of the published review and ask about them as questions in chat. " +
+        "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
         "Treat it as a PR readiness note, not a reason to keep the verdict in chat. "
       : "") +
-    "Skip your own PRs, drafts and duplicate reviews on the same head. Verify the current head is the commit you reviewed, " +
-    "bind the GitHub review to that SHA with commit_id, and never APPROVE once the PR has a newer commit than the one you " +
-    "reviewed: report that in chat instead. Link the submitted review in chat.";
+    "If the verdict is an authorized, eligible APPROVE or REQUEST_CHANGES, submit one formal review with that event. " +
+    (consent.autoCommentReviews
+      ? "Otherwise publish one COMMENT review with a non-empty verdict summary. Put each Blocker and Major on its line as an inline comment, " +
+        "and ask each unchecked low-confidence Major as a question. "
+      : "Keep other verdicts in chat. ") +
+    "Skip your own PRs, drafts and duplicate reviews on the same head. " +
+    "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
+    "Link the submitted review in chat.";
+}
+
+/** Group subagents share the single-review publication rules and report a moved head to the parent. */
+export function codexGroupReviewInstructions(consent: ReviewPublicationConsent): string {
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD);
 }
 
 /**
@@ -366,15 +400,16 @@ export const JIRA_KEY_RE = new RegExp(`^${JIRA_KEY_PATTERN}$`);
 /**
  * The PRs a group launch takes, or null when the heading offers it none. Only
  * a Jira-key group (by issue or by parent task — the "Other" bucket and a
- * repository have no task); the first `MAX_GROUP_PRS` in the order shown.
+ * repository have no task). Claude takes the first `MAX_GROUP_PRS` in the
+ * order shown. Codex takes the entire eligible group.
  *  - `explain`: the open ones, drafts left out since nobody reviews them yet;
  *    at least two — one PR has its own Explain;
- *  - `review`: the ones your review is due on (`isReviewDue`, the card's
+ *  - `review` and `codexReview`: the ones your review is due on (`isReviewDue`, the card's
  *    "Review" and the `To review` segment), so it never reviews your own PR,
  *    a draft or one nobody asked you about; at least one.
  */
 export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" | "myReReviewDue" | "source">>(
-  kind: GroupLaunchKind,
+  kind: GroupLaunchAction,
   key: string,
   all: readonly T[],
 ): T[] | null {
@@ -382,7 +417,8 @@ export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" |
   // A Jira group can hold Upsource reviews; Claude reads GitHub PRs only.
   const prs = all.filter((p) => p.source !== "upsource");
   const picked = kind === "explain" ? prs.filter((p) => !p.isDraft) : prs.filter(isReviewDue);
-  return picked.length >= (kind === "explain" ? 2 : 1) ? picked.slice(0, MAX_GROUP_PRS) : null;
+  if (picked.length < (kind === "explain" ? 2 : 1)) return null;
+  return kind === "codexReview" ? picked : picked.slice(0, MAX_GROUP_PRS);
 }
 
 /** The integration is opt-in: nothing on the cards until it is switched on. */
@@ -397,6 +433,7 @@ export const DEFAULT_CLAUDE_SETTINGS: ClaudeSettings = {
   // review by default before the switch existed, and a launch is yours to send.
   autoApproveReviews: true,
   autoRequestChangesReviews: false,
+  autoCommentReviews: false,
 };
 
 export const CLAUDE_LAUNCH_LABEL: Record<ClaudeLaunchKind, string> = {
@@ -437,9 +474,10 @@ export function renderClaudePrompt(
 ): string {
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
-  return consent && (kind === "review" || kind === "codexReview")
-    ? prompt + " " + reviewPublicationInstruction(consent, kind === "codexReview" ? CODEX_READ_ONLY_REVIEW : REVIEW_DRY_RUN)
-    : prompt;
+  if (!consent) return prompt;
+  if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
+  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
+  return prompt;
 }
 
 /** POSIX shell single-quoting: safe for any text, including quotes. */

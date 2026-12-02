@@ -118,6 +118,7 @@ for (const mod of [
   "ui-style.js",
   "check-groups.js",
   "upsource.js",
+  "pr-dependency.js",
 ]) {
   test(`${mod} compiles free of node: builtin references`, () => {
     const src = require("node:fs").readFileSync(
@@ -2798,6 +2799,47 @@ test("mapPr.stack: waits for the lowest OPEN PR; a merged one below no longer bl
   assert.strictEqual(second.stack.bottom, null);
   assert.strictEqual(second.blockedByStack, false);
   assert.strictEqual(second.canBeMerged, true);
+});
+
+
+// --- merge order written in the description ("Merge after #4620") -------------
+// GitHub calls such a PR CLEAN; creatio-ui#4618 showed "Ready to merge" while its
+// description said to merge #4620 first. The fixture is that description verbatim.
+const prDependency = require(path.join(__dirname, "../dist/main/shared/pr-dependency.js"));
+const deps = (body, url = "https://creatio.ghe.com/engineering/creatio-ui/pull/4618") =>
+  prDependency.parseDependencies(body, url).map((r) => `${r.repo}#${r.number}`);
+test("parseDependencies: the real #4618 description names #4620 once", () => {
+  const body = require("node:fs").readFileSync(path.join(__dirname, "fixtures/pr-body-merge-after.md"), "utf8");
+  assert.deepStrictEqual(deps(body), ["engineering/creatio-ui#4620"]);
+  const [ref] = prDependency.parseDependencies(body, "https://creatio.ghe.com/engineering/creatio-ui/pull/4618");
+  assert.strictEqual(ref.url, "https://creatio.ghe.com/engineering/creatio-ui/pull/4620");
+});
+test("parseDependencies: the keywords and reference forms", () => {
+  assert.deepStrictEqual(deps("Depends on #12."), ["engineering/creatio-ui#12"]);
+  assert.deepStrictEqual(deps("Blocked by engineering/core#7 and #8"), ["engineering/core#7", "engineering/creatio-ui#8"]);
+  assert.deepStrictEqual(deps("Merge only after https://creatio.ghe.com/engineering/core/pull/99"), ["engineering/core#99"]);
+  assert.deepStrictEqual(deps("**Merged after** [#5](https://creatio.ghe.com/engineering/creatio-ui/pull/5)"), ["engineering/creatio-ui#5"]);
+});
+test("parseDependencies: what is not a merge order", () => {
+  assert.deepStrictEqual(deps("Fixes #12. Related to #13."), []);
+  assert.deepStrictEqual(deps("No longer depends on #12."), []);
+  assert.deepStrictEqual(deps("It does not depend on #3; this does not depend on #4"), []);
+  assert.deepStrictEqual(deps("<!-- Depends on #123 -->\nBody"), [], "a template's comment");
+  assert.deepStrictEqual(deps("```\nDepends on #1\n```"), [], "fenced code");
+  assert.deepStrictEqual(deps("Use `depends on #1` to say so"), [], "inline code");
+  assert.deepStrictEqual(deps("Depends on #4618"), [], "itself");
+  assert.deepStrictEqual(deps("Merge after #10. See also #11."), ["engineering/creatio-ui#10"], "only the keyword's sentence");
+  assert.deepStrictEqual(deps("Depends on https://github.com/x/y/pull/3"), [], "another host");
+  assert.deepStrictEqual(deps("Depends on [ENG-1](https://creatio.atlassian.net/browse/ENG-1#comment-5)"), [], "a link's anchor");
+  assert.deepStrictEqual(deps(""), []);
+  assert.strictEqual(deps("Depends on #1 #2 #3 #4 #5 #6 #7").length, prDependency.MAX_DEPENDENCIES);
+});
+test("mapPr: a description's merge order is parsed, and nothing is waited for yet", () => {
+  const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
+  assert.deepStrictEqual(pr.dependsOn.map((r) => r.number), [2]);
+  assert.deepStrictEqual(pr.waitsForPrs, []);
+  assert.strictEqual(pr.canBeMerged, true, "until resolveDependencies says #2 is open");
+  assert.strictEqual("body" in pr, false, "the body never rides on the snapshot");
 });
 
 // --- github: mapPr defaults isIgnored to false (set later by ignored.ts) -----
@@ -9311,6 +9353,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({ reviewGroupApprove: false }).autoApproveReviews, true, "the retired group flag is not read");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "false" }).autoApproveReviews, false, "a malformed value is off: it is consent");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: null }).autoApproveReviews, false, "null is there, so not the default");
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true, autoRequestChangesReviews: true }).autoCommentReviews, false);
+      assert.strictEqual(cfg.validateClaude({ autoCommentReviews: "true" }).autoCommentReviews, false);
+      const enabledComments = cfg.validateSettings({ hosts: [], claude: { autoCommentReviews: true } });
+      assert.strictEqual(cfg.validateSettings(cfg.toStoredSettings(enabledComments)).claude.autoCommentReviews, true);
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "true" }).autoApproveReviews, false);
+      assert.strictEqual(cl.DEFAULT_CLAUDE_SETTINGS.autoCommentReviews, false, "inline review comments are opt-in");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true }).autoApproveReviews, true);
       assert.strictEqual(cl.DEFAULT_CLAUDE_SETTINGS.autoApproveReviews, true, "a fresh install approves eligible reviews");
       assert.strictEqual(cfg.validateClaude({ autoRequestChangesReviews: true }).autoRequestChangesReviews, true);
@@ -9637,7 +9685,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 0, "Claude Desktop must not open");
         assert.strictEqual(terminals.length, 1);
         assert.strictEqual(terminals[0].opts.terminal, "auto");
-        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\. Report in chat/);
+        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\./);
+        assert.match(terminals[0].command.posix, /Report in chat\. The user has disabled automatic GitHub review publication/);
         assert.deepStrictEqual(terminals[0].command.windows.slice(-3, -1), ["claude", "--brief"]);
         const desktop = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, kind: "review" });
         assert.strictEqual(desktop.ok, true);
@@ -9683,8 +9732,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(viaSetting.ok, true);
         assert.strictEqual(opened.length, 1);
         assert.strictEqual(terminals.length, 2);
-        // Your own PR and a draft never carry a publication permission, both switches on or not.
-        const granted = { ...desktop, autoApproveReviews: true, autoRequestChangesReviews: true };
+        // Your own PR and a draft never carry a publication permission, even with all switches on.
+        const granted = { ...desktop, autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true };
         for (const [what, other] of [["your own PR", { ...quiet, roles: ["author"] }], ["a draft", { ...quiet, roles: ["reviewer"], isDraft: true }]]) {
           for (const kind of ["review", "codexReview"]) {
             const before = opened.length;
@@ -9694,7 +9743,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             const sent = opened[opened.length - 1];
             const text = new URL(sent).searchParams.get(sent.startsWith("codex://") ? "prompt" : "q");
             assert.match(text, /disabled automatic GitHub review publication/, `${what}, ${kind}`);
-            assert.doesNotMatch(text, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/, `${what}, ${kind}`);
+            assert.doesNotMatch(text, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict|COMMENT/, `${what}, ${kind}`);
           }
         }
       } finally {
@@ -9741,30 +9790,39 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       for (const kind of ["review", "codexReview"]) {
         for (const approve of [false, true]) {
           for (const changes of [false, true]) {
-            const consent = { autoApproveReviews: approve, autoRequestChangesReviews: changes };
-            const prompt = cl.renderClaudePrompt({}, kind, pr, consent);
-            assert.strictEqual(prompt.includes("APPROVE for an eligible approve verdict"), approve);
-            assert.strictEqual(prompt.includes("REQUEST_CHANGES for a request-changes verdict"), changes);
-            assert.strictEqual(prompt.includes("with commit_id"), approve || changes);
-            // What makes a verdict eligible goes with any grant: no Major of any confidence for an
-            // APPROVE, a checked low-confidence Major for REQUEST_CHANGES, and no APPROVE past the reviewed head.
-            const rules = approve || changes;
-            // Each client reviews without posting, regardless of which verdicts it may submit afterward.
-            if (kind === "codexReview") {
-              assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
-              assert.match(prompt, /Do not invoke the Claude Code Workflow/);
-              assert.doesNotMatch(prompt, /dryRun:/);
-            } else {
-              assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
-              assert.doesNotMatch(prompt, /skill for Codex/);
+            for (const comment of [false, true]) {
+              const consent = { autoApproveReviews: approve, autoRequestChangesReviews: changes, autoCommentReviews: comment };
+              const prompt = cl.renderClaudePrompt({}, kind, pr, consent);
+              const canPublish = approve || changes || comment;
+              assert.strictEqual(prompt.includes("APPROVE for an eligible approve verdict"), approve);
+              assert.strictEqual(prompt.includes("REQUEST_CHANGES for a request-changes verdict"), changes);
+              assert.strictEqual(prompt.includes("COMMENT with inline findings for other verdicts"), comment);
+              assert.strictEqual(prompt.includes("with commit_id"), canPublish);
+              assert.strictEqual(prompt.includes("Otherwise publish one COMMENT review with a non-empty verdict summary"), comment);
+              assert.strictEqual(prompt.includes("Put each Blocker and Major on its line as an inline comment"), comment);
+              assert.strictEqual(prompt.includes("ask each unchecked low-confidence Major as a question"), comment);
+              assert.strictEqual(prompt.includes("Keep other verdicts in chat"), !comment && canPublish);
+              assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), approve);
+              assert.strictEqual(prompt.includes("A low-confidence Major counts only once it is checked"), changes);
+              assert.strictEqual(
+                prompt.includes("If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors out of the published review and ask about them as questions in chat."),
+                changes,
+              );
+              assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
+              if (kind === "codexReview") {
+                assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
+                assert.match(prompt, /Do not invoke the Claude Code Workflow/);
+                assert.match(prompt, /If the head changed, review the new head and recheck it/);
+                assert.doesNotMatch(prompt, /dryRun:/);
+              } else {
+                assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
+              }
+              assert.doesNotMatch(prompt, /newer commits are unread/);
+              if (!canPublish) {
+                assert.match(prompt, /Report in chat\. The user has disabled automatic GitHub review publication/);
+                assert.doesNotMatch(prompt, /COMMENT/);
+              }
             }
-            assert.strictEqual(prompt.includes("Then decide the verdict yourself by the rules below"), rules);
-            // A double quote can't reach codex through a Windows command line.
-            assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
-            assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), rules);
-            assert.strictEqual(prompt.includes("a low-confidence Major you did not check still blocks the APPROVE"), rules);
-            assert.strictEqual(prompt.includes("a low-confidence Major counts only once it is checked"), rules);
-            assert.strictEqual(prompt.includes("never APPROVE once the PR has a newer commit than the one you reviewed"), rules);
           }
         }
       }
@@ -9785,8 +9843,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const prompt = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: true });
         assert.match(prompt, copilotReadiness, kind);
         assert.match(prompt, /A request-changes verdict needs a Blocker or a high-confidence Major/);
-        assert.match(prompt, /Verify the current head is the commit you reviewed, bind the GitHub review to that SHA with commit_id/);
-        assert.match(prompt, /Submit one formal review with the findings only if its verdict is authorized/);
+        assert.match(prompt, /Bind the GitHub review to the verified head SHA with commit_id/);
+        assert.match(prompt, /Keep other verdicts in chat/);
 
         const approveOnly = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: false });
         assert.doesNotMatch(approveOnly, copilotReadiness, kind);
@@ -9794,16 +9852,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     test("reviewConsentFor: a draft or your own PR among them takes the permission away, for one PR and for Review all", () => {
-      const on = { autoApproveReviews: true, autoRequestChangesReviews: true, enabled: true };
+      const on = { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true, enabled: true };
       const due = { isDraft: false, roles: ["reviewer"] };
-      const none = { autoApproveReviews: false, autoRequestChangesReviews: false };
-      assert.deepStrictEqual(cl.reviewConsentFor([due, due], on), { autoApproveReviews: true, autoRequestChangesReviews: true }, "only the two switches pass");
+      const none = { autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: false };
+      assert.deepStrictEqual(cl.reviewConsentFor([due, due], on), { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true }, "only the publication switches pass");
       assert.deepStrictEqual(cl.reviewConsentFor([due, { ...due, isDraft: true }], on), none);
       assert.deepStrictEqual(cl.reviewConsentFor([due, { isDraft: false, roles: ["author", "reviewer"] }], on), none);
       const prs = [{ url: "https://github.com/a/b/pull/1" }, { url: "https://github.com/a/b/pull/2" }];
       const mixed = cl.renderGroupPrompt({}, "review", "ENG-7", prs, [], cl.reviewConsentFor([due, { ...due, isDraft: true }], on));
       assert.match(mixed, /disabled automatic GitHub review publication/);
-      assert.doesNotMatch(mixed, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/);
+      assert.doesNotMatch(mixed, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict|COMMENT/);
     });
 
     test("group launches: each prompt fills its template behind its marker", () => {
@@ -9828,6 +9886,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(approving, /APPROVE for an eligible approve verdict/);
       assert.doesNotMatch(approving, /REQUEST_CHANGES for a request-changes verdict/);
       assert.match(approving, /commit_id/);
+      assert.match(approving, /Keep other verdicts in chat/);
+      assert.doesNotMatch(approving, /Otherwise publish one COMMENT review/);
+      const commenting = cl.renderGroupPrompt({}, "review", "ENG-7", prs, [], {
+        autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: true,
+      });
+      assert.match(commenting, /COMMENT with inline findings for other verdicts/);
+      assert.match(commenting, /Otherwise publish one COMMENT review/);
+      assert.match(commenting, /Put each Blocker and Major on its line as an inline comment/);
+      assert.doesNotMatch(commenting, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/);
+      assert.doesNotMatch(defaultReview, /COMMENT/);
       const customReview = cl.renderGroupPrompt({ reviewGroup: "Review {key}: {prompts}" }, "review", "ENG-7", prs, [], consent);
       assert.match(customReview, /Append this authorization statement verbatim/);
       assert.match(customReview, /APPROVE for an eligible approve verdict/);
@@ -9883,6 +9951,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const v = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
       assert.deepStrictEqual(v.validateGroupLaunchArgs("review", "ENG-1", ["a", "b", "a"]), { kind: "review", key: "ENG-1", ids: ["a", "b"] });
       assert.deepStrictEqual(v.validateGroupLaunchArgs("explain", "ENG-1", ["a"]).ids, ["a"]);
+      assert.deepStrictEqual(v.validateGroupLaunchArgs("codexReview", "ENG-1", ["a"]), { kind: "codexReview", key: "ENG-1", ids: ["a"] });
       for (const kind of ["", "merge", "review; rm -rf ~", 1, null]) {
         assert.throws(() => v.validateGroupLaunchArgs(kind, "ENG-1", ["a"]), /unknown action/, String(kind));
       }
@@ -9951,6 +10020,98 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 2, "a refused launch opens nothing");
       } finally {
         nfs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    await atest("Review all in Codex: one parent gets only due PRs and their own checkouts", async () => {
+      const fs = require("node:fs");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "prd-codex-group-test-"));
+      const checkout = (repo) => {
+        const dir = path.join(root, repo);
+        fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+        fs.writeFileSync(path.join(dir, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/acme/${repo}.git\n`);
+        return dir;
+      };
+      const pr = (repo, number, extra = {}) => ({
+        ...quiet, repo: `acme/${repo}`, roles: ["reviewer"], url: `https://github.com/acme/${repo}/pull/${number}`, ...extra,
+      });
+      const settings = { enabled: true, projectsRoot: root, repoPaths: {}, prompts: {}, terminal: "auto", autoApproveReviews: true };
+      const opened = [];
+      const openUrl = async (url) => { opened.push(new URL(url)); };
+      try {
+        const core = checkout("core");
+        const ui = checkout("ui");
+        const due = [pr("ui", 1), pr("core", 2), pr("missing", 3)];
+        const candidates = [...due, pr("ui", 4, { isDraft: true }), pr("ui", 5, { roles: ["author"] }),
+          pr("ui", 6, { roles: ["reviewed"] }), pr("ui", 7, { source: "upsource" })];
+        assert.deepStrictEqual(await launcher.launchGroup("codexReview", "ENG-7", candidates, settings, { openUrl, promptDirectory: root }),
+          { ok: true, count: 3, dir: ui });
+        assert.strictEqual(opened.length, 1);
+        assert.strictEqual(opened[0].protocol, "codex:");
+        assert.strictEqual(opened[0].searchParams.get("path"), ui);
+        const prompt = opened[0].searchParams.get("prompt");
+        assert.match(prompt, /one subagent per PR/i);
+        assert.match(prompt, /wait for every subagent/i);
+        assert.match(prompt, /copy reviewInstructions verbatim/i);
+        assert.match(prompt, /the parent session only delegates, waits, and summarizes/i);
+        const readAssignment = (draft) => {
+          const reference = draft.match(/Read the review assignment from (".*")\./);
+          if (reference) return JSON.parse(fs.readFileSync(JSON.parse(reference[1]), "utf8"));
+          const block = draft.split("\n```json\n")[1]?.split("\n```")[0];
+          return JSON.parse(block);
+        };
+        const assignment = readAssignment(prompt);
+        assert.deepStrictEqual(assignment.prs, due.map(({ url }, i) => ({ url, checkout: [ui, core, null][i] })));
+        assert.match(assignment.reviewInstructions, /Settings: APPROVE for an eligible approve verdict\./);
+        assert.match(assignment.reviewInstructions, /creatio-code-review skill for Codex/);
+        assert.match(assignment.reviewInstructions, /do not invoke the Claude Code Workflow/i);
+        assert.match(assignment.reviewInstructions, /no Blocker and no Major of any confidence/);
+        assert.match(assignment.reviewInstructions, /commit_id/);
+        assert.match(assignment.reviewInstructions, /duplicate reviews on the same head/);
+        assert.match(assignment.reviewInstructions, /If the head changed or cannot be verified, skip publication and report the reason to the parent session/);
+        assert.doesNotMatch(assignment.reviewInstructions, /review the new head and recheck it/);
+        const refused = await launcher.launchGroup("codexReview", "ENG-7", candidates.slice(3), settings, { openUrl, promptDirectory: root });
+        assert.strictEqual(refused.ok, false);
+        assert.strictEqual(opened.length, 1);
+
+        const large = Array.from({ length: 35 }, (_, i) => pr("ui", 100 + i));
+        const ids = large.map(({ url }) => url);
+        const validator = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
+        assert.deepStrictEqual(validator.validateGroupLaunchArgs("codexReview", "ENG-7", ids).ids, ids);
+        const result = await launcher.launchGroup("codexReview", "ENG-7", large, settings, { openUrl, promptDirectory: root });
+        assert.strictEqual(result.ok && result.count, 35);
+        assert.strictEqual(opened.length, 2);
+        assert.ok(opened[1].href.length <= 2081);
+        const longDraft = opened[1].searchParams.get("prompt");
+        assert.match(longDraft, /Read the review assignment from/);
+        assert.deepStrictEqual(readAssignment(longDraft), {
+          reviewInstructions: assignment.reviewInstructions,
+          prs: large.map(({ url }) => ({ url, checkout: ui })),
+        });
+
+        for (const [autoApproveReviews, autoRequestChangesReviews, autoCommentReviews, allowed] of [
+          [false, false, false, null],
+          [false, true, false, "REQUEST_CHANGES for a request-changes verdict"],
+          [true, true, false, "APPROVE for an eligible approve verdict; REQUEST_CHANGES for a request-changes verdict"],
+          [false, false, true, "COMMENT with inline findings for other verdicts"],
+        ]) {
+          const consent = { autoApproveReviews, autoRequestChangesReviews, autoCommentReviews };
+          const launched = await launcher.launchGroup("codexReview", "ENG-7", due.slice(0, 1),
+            { ...settings, ...consent }, { openUrl, promptDirectory: root });
+          assert.strictEqual(launched.ok, true);
+          const draft = opened.at(-1).searchParams.get("prompt");
+          const { reviewInstructions } = readAssignment(draft);
+          if (allowed) assert.ok(reviewInstructions.startsWith(`The user authorized automatic publication in PR Dashboard Settings: ${allowed}. `));
+          else assert.match(reviewInstructions, /user has disabled automatic GitHub review publication/);
+          const single = cl.renderClaudePrompt({}, "codexReview", due[0], consent);
+          const groupWithSingleHeadRule = reviewInstructions.replace(
+            "If the head changed or cannot be verified, skip publication and report the reason to the parent session.",
+            "If the head changed, review the new head and recheck it. If you cannot verify a review of the current head, stop and report that in chat.",
+          );
+          assert.ok(single.endsWith(" " + groupWithSingleHeadRule), "group and single Codex reviews share the same publication settings and rules");
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
@@ -22154,6 +22315,53 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /onUpdate: \(\) => poller\?\.rebuildSnapshot\(\)/);
     });
   }
+
+
+  await atest("resolveDependencies: an open dependency takes Ready to merge away; a merged one gives it back", async () => {
+    const make = () => github.mapPr(rawPr({ body: "Merge after #2 and a/c#3." }), "GH", ["author"], null);
+    let pr = make();
+    let asked = null;
+    await github.resolveDependencies([pr], new Set(["a/b#2"]), async (refs) => {
+      asked = refs.map((r) => `${r.repo}#${r.number}`);
+      return { open: new Set(), cost: 1 };
+    });
+    assert.deepStrictEqual(asked, ["a/c#3"], "a PR the search listed is open without a read");
+    assert.deepStrictEqual(pr.waitsForPrs.map((r) => r.number), [2]);
+    assert.strictEqual(pr.canBeMerged, false);
+    assert.strictEqual(prFilter.prSignal(pr, { trackComments: true }), "attention");
+
+    pr = make();
+    const cost = await github.resolveDependencies([pr], new Set(), async () => ({ open: new Set(), cost: 2 }));
+    assert.strictEqual(cost, 2);
+    assert.deepStrictEqual(pr.waitsForPrs, []);
+    assert.strictEqual(pr.canBeMerged, true);
+
+    pr = make();
+    await github.resolveDependencies([pr], new Set(), async () => ({ open: new Set(["a/c#3"]), cost: 1 }));
+    assert.deepStrictEqual(pr.waitsForPrs.map((r) => `${r.repo}#${r.number}`), ["a/c#3"]);
+    assert.strictEqual(pr.canBeMerged, false);
+  });
+  await atest("resolveDependencies: a failed read keeps them open; never makes a PR ready", async () => {
+    const pr = github.mapPr(rawPr({ body: "Depends on #2" }), "GH", ["author"], null);
+    await github.resolveDependencies([pr], new Set(), async () => { throw new Error("HTTP 502"); });
+    assert.strictEqual(pr.canBeMerged, false);
+    const notReady = github.mapPr(rawPr({ isDraft: true }), "GH", ["author"], null);
+    await github.resolveDependencies([notReady], new Set(), async () => ({ open: new Set(), cost: 0 }));
+    assert.strictEqual(notReady.canBeMerged, false);
+    const none = github.mapPr(rawPr(), "GH", ["author"], null);
+    let called = false;
+    await github.resolveDependencies([none], new Set(), async () => { called = true; return { open: new Set(), cost: 0 }; });
+    assert.strictEqual(called, false, "no request without a merge order");
+  });
+  await atest("mergeBlocker and the Board name the PR it waits for", async () => {
+    const view = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+    const policy = require(path.join(__dirname, "../dist/main/shared/agent-policy.js"));
+    const defaults = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
+    const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
+    await github.resolveDependencies([pr], new Set(["a/b#2"]), async () => ({ open: new Set(), cost: 0 }));
+    assert.strictEqual(policy.mergeBlocker(pr, defaults.DEFAULT_AGENT_SETTINGS), "Waits for #2 to merge first");
+    assert.deepStrictEqual(view.approvedHold(pr), { who: "#2", text: "its description says to merge #2 first", short: "waits for #2" });
+  });
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

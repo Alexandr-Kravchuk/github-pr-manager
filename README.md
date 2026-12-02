@@ -178,18 +178,26 @@ On first launch the dashboard is empty — open **Settings (⚙)** and add a hos
 The Settings screen also shows whether `gh` is installed and signed in for each
 host, with the exact `gh auth login` command if not.
 
-**Settings → Integrations → Claude** has two independent switches under
+**Settings → Integrations → Claude** has three independent switches under
 **Automatic review publication**. They authorize **Approve** and **Request
 changes** under your GitHub account for reviews launched by PR Dashboard with
-Claude or Codex. **Approve** starts on — the review workflow approved a clean
-review by default before the switch existed — and **Request changes** starts
-off. A switch you saved keeps its value; turn one off to revoke it for new
-launches. The built-in Agent
+Claude or Codex. **Approve** starts on. **Request changes** and **Review
+comments with inline findings** start off. The inline findings switch permits
+a **Comment** review for other verdicts. Saved settings keep their values.
+Turn a switch off to revoke its permission for new launches. The built-in Agent
 checks the same switches before it publishes a formal verdict automatically:
 without its switch, a verdict goes out as a comment with a note, and an
 automatic re-approval waits for your click. An explicit manual Publish still
 works. Reviews of your own PRs and drafts never get the permission. The old group-only approval preference
 does not carry over to these switches.
+
+With the integration enabled, open a Jira group's menu and choose
+**Review all in Codex** to open one Codex Desktop chat with a prepared prompt.
+Send it to start one read-only subagent per PR awaiting your review and get
+their findings together in the parent chat. Each subagent can submit its own
+eligible review after the read-only review step when the matching publication
+switch is on. If the head changed or the reviewer already reviewed that SHA,
+the subagent skips publication and the parent reports why.
 
 **Close to tray** (on by default, under Settings) turns the window's close
 button into "hide": the app stays in the tray, and while notifications are
