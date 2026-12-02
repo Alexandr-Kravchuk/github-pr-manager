@@ -36,6 +36,12 @@ export interface RunResultCard {
   authorQuestions: string[];
   /** Read from the session's own block, not guessed from its prose. */
   structured: boolean;
+  /**
+   * The block gave `findings` as a list and every entry was read with a known
+   * severity and text. False when the list is missing or an entry was dropped
+   * or had no severity this app knows; absent on a result stored before it.
+   */
+  findingsChecked?: boolean;
 }
 
 /** The scenarios of a PR you review: their questions are for the author, not for you. */
@@ -142,7 +148,7 @@ export function parseRunResult(text: string, scenario?: string): { card: RunResu
       raw = null;
     }
   }
-  if (!raw) return { card: { summary: summarizeOutput(body), asks: [], findings: [], authorQuestions: [], structured: false }, body };
+  if (!raw) return { card: { summary: summarizeOutput(body), asks: [], findings: [], authorQuestions: [], structured: false, findingsChecked: false }, body };
   const asks: RunAsk[] = (Array.isArray(raw.asks) ? raw.asks : [])
     .map((a): RunAsk | null => {
       if (!a || typeof a !== "object") return null;
@@ -157,7 +163,15 @@ export function parseRunResult(text: string, scenario?: string): { card: RunResu
     })
     .filter((a): a is RunAsk => a !== null)
     .slice(0, MAX.asks);
-  const findings: RunFinding[] = (Array.isArray(raw.findings) ? raw.findings : [])
+  const rawFindings: unknown[] = Array.isArray(raw.findings) ? raw.findings : [];
+  const findingsChecked =
+    Array.isArray(raw.findings) &&
+    rawFindings.every((f) => {
+      if (!f || typeof f !== "object") return false;
+      const o = f as Record<string, unknown>;
+      return typeof o.severity === "string" && (SEVERITIES as readonly string[]).includes(o.severity.toLowerCase()) && clip(o.text, MAX.text) !== "";
+    });
+  const findings: RunFinding[] = rawFindings
     .map((f): RunFinding | null => {
       if (!f || typeof f !== "object") return null;
       const o = f as Record<string, unknown>;
@@ -177,9 +191,9 @@ export function parseRunResult(text: string, scenario?: string): { card: RunResu
   // On a PR you review nothing is asked of you: a question the session asked
   // anyway is one for the author.
   if (scenario && REVIEWING.has(scenario)) {
-    return { card: { summary, asks: [], findings, authorQuestions: [...authorQuestions, ...asks.map((a) => a.question)].slice(0, 8), structured: true }, body };
+    return { card: { summary, asks: [], findings, authorQuestions: [...authorQuestions, ...asks.map((a) => a.question)].slice(0, 8), structured: true, findingsChecked }, body };
   }
-  return { card: { summary, asks, findings, authorQuestions, structured: true }, body };
+  return { card: { summary, asks, findings, authorQuestions, structured: true, findingsChecked }, body };
 }
 
 /** The card of an item: what main stored, else read from its output now (results from before the block). */

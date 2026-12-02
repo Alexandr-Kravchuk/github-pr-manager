@@ -27,6 +27,7 @@ import {
   answersReviewers,
   approvableRun,
   approvalStands,
+  resultHoldsApprove,
   boardStage,
   budgetSpent,
   cardKey,
@@ -342,10 +343,25 @@ export interface ReviewWorkflowCall {
   args: Record<string, string | boolean>;
 }
 
-/** The workflow's approve args for a run's key: none unless its head is a full commit id. */
-function approveArgs(key: string): { approve: true; approveHeadSha: string } | Record<string, never> {
+/** A full commit id, lower-cased, or null. */
+function fullSha(sha: string | null | undefined): string | null {
+  return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
+}
+
+/**
+ * The workflow's approve args for a run's key: none unless its head is a full
+ * commit id. A first review is also strict: the workflow approves only with no
+ * Blocker and no Major of any confidence, never on "approve (minor issues)".
+ * Not a re-review: the workflow's re-review is lenient, and a lenient round's
+ * strict verdict is never "approve" (`needs-check`), so every clean re-review
+ * would go out as a comment. Every automatic approve is held on the app's side
+ * by its own result too (`findingsHoldApprove`), which covers the re-review
+ * and older plugins that don't read `strictApprove`.
+ */
+function approveArgs(key: string, strict: boolean): { approve: true; approveHeadSha: string; strictApprove?: true } | Record<string, never> {
   const head = keyHead(key);
-  return head && /^[0-9a-f]{40}$/i.test(head) ? { approve: true, approveHeadSha: head } : {};
+  if (!head || !fullSha(head)) return {};
+  return strict ? { approve: true, approveHeadSha: head, strictApprove: true } : { approve: true, approveHeadSha: head };
 }
 
 /**
@@ -379,7 +395,7 @@ export function reviewWorkflowArgs(
     pr: item.url,
     dryRun: folder === null,
     keepRun: false,
-    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key) } : {}),
+    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key, item.scenario === "review") } : {}),
     ...(item.scenario === "rereview" && item.threadsOnly ? { rereview: "threads-only" } : {}),
     ...(models.sonnetWorkflow ? { model: "sonnet" } : {}),
     ...(models.sonnetWorkflow || models.sonnetReviewers ? { reviewerModel: "sonnet" } : {}),
@@ -3149,7 +3165,13 @@ export function createAgent(deps: AgentDeps): Agent {
         number: item.prNumber,
         signature: all.agent.policy.signature,
         holdApprove,
-        ...(byYou ? {} : { currentReviewConsent: () => loadAll()?.claude ?? null }),
+        ...(byYou
+          ? {}
+          : {
+              currentReviewConsent: () => loadAll()?.claude ?? null,
+              findingsHoldApprove: resultHoldsApprove(item),
+              approveHeadSha: fullSha(keyHead(item.key)),
+            }),
         ...(rr ? { allowResolve: rr.resolve, allowApprove: rr.approve } : {}),
         ...(item.plan.held?.length ? { held: item.plan.held } : {}),
       },
@@ -3185,6 +3207,10 @@ export function createAgent(deps: AgentDeps): Agent {
     if (consentHeld && !held) item.verdictHeld = consentHeld;
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
+      : out.findingsHeld
+        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: its review lists a Blocker or a Major)`
+      : out.unboundHeld
+        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: not bound to the reviewed commit)`
       : consentHeld
         ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (${consentHeld === "APPROVE" ? "approve" : "request changes"} held: automatic publication is off in Settings)`
         : `Published: ${describePlan(item.plan)}`;
@@ -3197,7 +3223,7 @@ export function createAgent(deps: AgentDeps): Agent {
       sessionId: item.sessionId,
       detail: describePlan(item.plan),
       // Who sent it, and whether it went out as prepared: what the Shadow → On hint counts.
-      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
+      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.findingsHeld ? { findingsHeld: true } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
     });
     await dropWorktree(item);
     void store.save();

@@ -310,8 +310,10 @@ export function validateClaude(raw: unknown): ClaudeSettings {
       obj.terminal === "iterm" || obj.terminal === "terminal" || obj.terminal === "desktop"
         ? obj.terminal
         : d.terminal,
-    // The old Review all flag covered group reviews only.
-    autoApproveReviews: obj.autoApproveReviews === true,
+    // A saved choice stands; only a missing one takes the default, and a
+    // malformed one is off — it is consent to post under your name. The old
+    // Review all flag covered group reviews only and is not read.
+    autoApproveReviews: obj.autoApproveReviews === undefined ? d.autoApproveReviews : obj.autoApproveReviews === true,
     autoRequestChangesReviews: obj.autoRequestChangesReviews === true,
     autoCommentReviews: obj.autoCommentReviews === true,
   };

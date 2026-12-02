@@ -599,7 +599,20 @@ export function approvableReview(item: AgentItem | null | undefined, pr: PullReq
   if (keyHead(item.key) !== pr.headOid) return false;
   const res = resultCard(item);
   if (!res?.structured || res.asks.length > 0 || res.authorQuestions.length > 0) return false;
-  return !res.findings.some((f) => f.severity === "blocker" || f.severity === "major");
+  return !resultHoldsApprove(item);
+}
+
+/**
+ * Whether a review's own result keeps an approval from resting on it: no
+ * structured `prd-result`, a findings list missing or not read in full
+ * (`findingsChecked` false), or a Blocker or a Major of any confidence among
+ * its findings. The workflow's "approve (minor issues)" passes a low-confidence
+ * Major, so an automatic APPROVE is checked here too, not only in the plugin.
+ */
+export function resultHoldsApprove(item: Parameters<typeof resultCard>[0]): boolean {
+  const res = resultCard(item);
+  if (!res?.structured || res.findingsChecked === false) return true;
+  return res.findings.some((f) => f.severity === "blocker" || f.severity === "major");
 }
 
 /**
