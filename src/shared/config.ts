@@ -310,10 +310,10 @@ export function validateClaude(raw: unknown): ClaudeSettings {
       obj.terminal === "iterm" || obj.terminal === "terminal" || obj.terminal === "desktop"
         ? obj.terminal
         : d.terminal,
-    // A saved choice stands; only a missing one takes the default. The old
+    // A saved choice stands; only a missing one takes the default, and a
+    // malformed one is off — it is consent to post under your name. The old
     // Review all flag covered group reviews only and is not read.
-    autoApproveReviews:
-      typeof obj.autoApproveReviews === "boolean" ? obj.autoApproveReviews : d.autoApproveReviews,
+    autoApproveReviews: obj.autoApproveReviews === undefined ? d.autoApproveReviews : obj.autoApproveReviews === true,
     autoRequestChangesReviews: obj.autoRequestChangesReviews === true,
   };
 }

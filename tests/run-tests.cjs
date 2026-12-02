@@ -9309,7 +9309,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({}).autoRequestChangesReviews, false);
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: false }).autoApproveReviews, false, "a saved off stays off");
       assert.strictEqual(cfg.validateClaude({ reviewGroupApprove: false }).autoApproveReviews, true, "the retired group flag is not read");
-      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "false" }).autoApproveReviews, true, "a malformed value takes the default");
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "false" }).autoApproveReviews, false, "a malformed value is off: it is consent");
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: null }).autoApproveReviews, false, "null is there, so not the default");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true }).autoApproveReviews, true);
       assert.strictEqual(cl.DEFAULT_CLAUDE_SETTINGS.autoApproveReviews, true, "a fresh install approves eligible reviews");
       assert.strictEqual(cfg.validateClaude({ autoRequestChangesReviews: true }).autoRequestChangesReviews, true);
@@ -11288,6 +11289,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // approve: true, pinned to the run's head and strict — the workflow never approves without it, nor over a Major of any
       // confidence ("approve (minor issues)"); the app's opt-ins decide what goes out.
       assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, approve: true, approveHeadSha: head, strictApprove: true, reviewerModel: "sonnet" });
+      // A re-review is lenient in the workflow, whose strict verdict is then never "approve": not strict, held by its own result instead.
+      const re = agentCore.reviewWorkflowArgs({ ...item, scenario: "rereview", key: `PR_1|rereview|${head}` }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
+      assert.deepStrictEqual([re.approve, re.approveHeadSha, "strictApprove" in re], [true, head, false]);
       // A key with no full commit id approves nothing.
       for (const key of ["PR_1|review|-", "PR_1|review|0123abc", "PR_1|review"]) {
         const a = agentCore.reviewWorkflowArgs({ ...item, key }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
@@ -14600,6 +14604,29 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const held = pub.planRequests(steps, { ...ctx, holdApprove: true })[1];
       assert.strictEqual(held.body.event, "COMMENT");
       assert.ok(held.body.body.includes(pub.HELD_APPROVE_NOTE) && held.body.body.endsWith("— sig"));
+      // An automatic approve's holds, one note each, in order: another reviewer's change request, the opt-in off,
+      // a Blocker or Major in the run's own findings, then a commit other than the one reviewed.
+      const auto = { ...ctx, currentReviewConsent: () => ({ autoApproveReviews: true, autoRequestChangesReviews: false }), approveHeadSha: SHA.toLowerCase() };
+      const review = (c) => pub.planRequests(steps, { ...auto, ...c })[1];
+      const noteOf = (r) => [pub.HELD_APPROVE_NOTE, pub.CONSENT_HELD_NOTE.APPROVE, pub.FINDINGS_HELD_NOTE, pub.UNBOUND_HELD_NOTE].filter((n) => r.body.body.includes(n));
+      assert.deepStrictEqual(noteOf(review({ holdApprove: true, findingsHoldApprove: true })), [pub.HELD_APPROVE_NOTE]);
+      assert.deepStrictEqual(noteOf(review({ findingsHoldApprove: true, currentReviewConsent: () => ({ autoApproveReviews: false, autoRequestChangesReviews: false }) })), [pub.CONSENT_HELD_NOTE.APPROVE]);
+      const overMajor = review({ findingsHoldApprove: true, approveHeadSha: "f".repeat(40) });
+      assert.deepStrictEqual([overMajor.body.event, noteOf(overMajor), overMajor.findingsHeld, overMajor.unboundHeld], ["COMMENT", [pub.FINDINGS_HELD_NOTE], true, undefined]);
+      const otherCommit = review({ findingsHoldApprove: false, approveHeadSha: "f".repeat(40) });
+      assert.deepStrictEqual([otherCommit.body.event, noteOf(otherCommit), otherCommit.unboundHeld], ["COMMENT", [pub.UNBOUND_HELD_NOTE], true]);
+      assert.strictEqual(review({ findingsHoldApprove: false, approveHeadSha: null }).body.event, "COMMENT", "no reviewed commit known: no approve");
+      const bound = review({ findingsHoldApprove: false });
+      assert.deepStrictEqual([bound.body.event, bound.body.commit_id, noteOf(bound)], ["APPROVE", SHA, []]);
+      const named = pub.planRequests([{ ...steps[1], commitId: undefined }], { ...auto, findingsHoldApprove: false })[0];
+      assert.deepStrictEqual([named.body.event, named.body.commit_id], ["APPROVE", SHA.toLowerCase()], "no commit named: bound to the reviewed one");
+      // Only an approve: a change request and a comment keep their event under the findings hold.
+      for (const event of ["REQUEST_CHANGES", "COMMENT"]) {
+        const r = pub.planRequests([{ ...steps[1], event }], { ...auto, currentReviewConsent: () => ({ autoApproveReviews: true, autoRequestChangesReviews: true }), findingsHoldApprove: true, approveHeadSha: null })[0];
+        assert.deepStrictEqual([r.body.event, r.findingsHeld, r.unboundHeld], [event, undefined, undefined], event);
+      }
+      // A Publish you click carries neither hold.
+      assert.strictEqual(pub.planRequests([{ ...steps[1], commitId: undefined }], ctx)[0].body.event, "APPROVE");
       assert.strictEqual(pub.signedBody("", "— sig"), "— sig");
       assert.strictEqual(pub.describePlan(pub.summarizePlan(steps)), "approve, 2 inline comments, 1 reply, 1 resolve");
       assert.deepStrictEqual(pub.readPlanLines(`${steps.map((x) => JSON.stringify(x)).join("\n")}\n{torn`), steps, "the plan file reads back as written; a torn line is dropped");
@@ -16276,14 +16303,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     await atest("agent publish: an automatic verdict without its opt-in goes out as a comment; the two opt-ins are independent; your own Publish posts the verdict", async () => {
-      const run = async ({ event, claude, mode = "on", resultExtra, after }) => {
+      const run = async ({ event, claude, mode = "on", resultExtra, after, headOid }) => {
         const posted = [];
         const f = agentFixture({
           claude,
+          ...(headOid ? { pr: reviewPr({ headOid }) } : {}),
           agent: { scenarios: { review: { mode } } },
           script: reviewWithPlan(event, resultExtra),
           captureScript: captureJs,
-          fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
+          fetchPr: async () => ({ pr: reviewPr(headOid ? { headOid } : {}), state: "OPEN", viewer: "me" }),
           gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
         });
         try {
@@ -16348,10 +16376,23 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // A result with no prd-result block is no proof of a clean review either.
       const unstructured = await run({ event: "APPROVE", claude: {} });
       assert.deepStrictEqual(unstructured.posted.map((p) => p.event), ["COMMENT"]);
-      // Default settings, On, only minor findings: the APPROVE goes out — what was lost after 27.11.
-      const clean = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("minor") } });
-      assert.deepStrictEqual(clean.posted.map((p) => p.event), ["APPROVE"]);
+      // Default settings, On, only minor findings: the APPROVE goes out — what was lost after 27.11 — bound to the
+      // commit the run reviewed, though the session named none: GitHub would otherwise approve whatever the head is then.
+      const FULL = "0123456789abcdef0123456789abcdef01234567";
+      const clean = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: resultWith("minor") } });
+      assert.deepStrictEqual(clean.posted.map((p) => [p.event, p.commit_id]), [["APPROVE", FULL]]);
       assert.ok(!clean.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      // A head that is no full commit id can't be bound: the approve is held.
+      const unbound = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("minor") } });
+      assert.deepStrictEqual(unbound.posted.map((p) => p.event), ["COMMENT"]);
+      assert.ok(unbound.posted[0].body.includes(pub.UNBOUND_HELD_NOTE));
+      assert.match(unbound.item.headline, /approve held: not bound to the reviewed commit\)$/);
+      // A findings list missing, or an entry with no severity this app knows: no proof of a clean review.
+      const noList = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [] }) + "\n```" } });
+      assert.deepStrictEqual(noList.posted.map((p) => p.event), ["COMMENT"]);
+      assert.ok(noList.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      const oddSeverity = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: resultWith("critical") } });
+      assert.deepStrictEqual(oddSeverity.posted.map((p) => p.event), ["COMMENT"]);
       // Your own Publish is its own authorization: a Major doesn't hold what you send.
       const mine = await run({ event: "APPROVE", claude: {}, mode: "shadow", resultExtra: { result: resultWith("major") } });
       assert.deepStrictEqual(mine.posted.map((p) => p.event), ["APPROVE"]);

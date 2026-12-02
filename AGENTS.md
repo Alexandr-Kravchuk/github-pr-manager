@@ -166,10 +166,15 @@ Three layers:
   the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure); an
-  automatic APPROVE whose run's `prd-result` lists a Blocker or a Major, or
-  has no such block, goes out as a COMMENT too (`findingsHoldApprove` from
+  automatic APPROVE whose run's `prd-result` lists a Blocker or a Major, has
+  no such block, or gives no findings list it could read in full
+  (`findingsChecked`), goes out as a COMMENT too (`findingsHoldApprove` from
   `resultHoldsApprove`, the same test as the Board's Approve), since the
-  workflow's "approve (minor issues)" passes a low-confidence Major; and an
+  workflow's "approve (minor issues)" passes a low-confidence Major; an
+  automatic APPROVE is bound to the commit its run reviewed (`approveHeadSha`
+  in the publish context: one that names no commit gets that one as
+  `commit_id`, since GitHub otherwise approves whatever the head is when the
+  request lands; another commit, or none known, is a COMMENT); and an
   On re-approval without the Approve opt-in waits as an offer; a Publish or
   a re-approval you click is its own authorization (`currentReviewConsent` is
   passed only when `!byYou`). The scenario mode decides whether the agent
@@ -1265,8 +1270,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   no longer publishes — `approve: true` pinned to the run's head
   (`approveHeadSha`; the workflow never approves without it, and since the
   app spelled the args out no agent review approved until it was passed —
-  the opt-ins above still decide what goes out) and strict
-  (`strictApprove: true`: no approve over a Major of any confidence),
+  the opt-ins above still decide what goes out) and, for a first review,
+  strict (`strictApprove: true`: no approve over a Major of any confidence;
+  not a re-review, which the workflow runs lenient, and a lenient round's
+  strict verdict is never "approve" — the app's own hold covers it),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

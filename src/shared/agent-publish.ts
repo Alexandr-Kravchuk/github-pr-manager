@@ -227,6 +227,8 @@ export interface PublishRequest {
   consentHeld?: "APPROVE" | "REQUEST_CHANGES";
   /** A review whose APPROVE went out as a comment because its result lists a Blocker or a Major. */
   findingsHeld?: true;
+  /** A review whose APPROVE went out as a comment because it was not bound to the reviewed commit. */
+  unboundHeld?: true;
 }
 
 /** Whether the saved opt-in (Settings › Integrations › Claude) lets an automatic review post this verdict. */
@@ -259,6 +261,14 @@ export interface PublishContext {
    * Absent for a Publish you clicked.
    */
   findingsHoldApprove?: boolean;
+  /**
+   * The commit an automatic review's APPROVE must be bound to: the head its run
+   * reviewed. Present (null when unknown) only for automatic writes. Without a
+   * `commit_id` GitHub applies an approval to whatever the head is when the
+   * request lands, so one that names no commit gets this one, and one that
+   * names another commit — or none known — goes out as a comment.
+   */
+  approveHeadSha?: string | null;
   /** Re-review: resolve threads (Settings › Agent › re-review: resolve). Absent = yes. */
   allowResolve?: boolean;
   /** Re-review: approve once your threads are closed (Settings › Agent › re-review: approve). Absent = yes; off turns an approve into a comment. */
@@ -422,6 +432,8 @@ export function disputeSteps(
   return out;
 }
 
+export const UNBOUND_HELD_NOTE = "_The review would approve, but not for the commit it reviewed — posted as a comment._";
+
 export const FINDINGS_HELD_NOTE = "_The review would approve, but it lists a Blocker or a Major — posted as a comment until a person checks it._";
 
 export const HELD_APPROVE_NOTE = "_The agent would approve, but another reviewer's change request is still open — approve is held until it is addressed._";
@@ -457,24 +469,40 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
           !held && !noApprove && s.event !== "COMMENT" && ctx.currentReviewConsent && !verdictConsented(s.event, consent) ? s.event : undefined;
         // An automatic approve over a Blocker or a Major (the workflow's "approve (minor issues)").
         const findingsHeld = !held && !noApprove && !consentHeld && ctx.findingsHoldApprove === true && s.event === "APPROVE";
-        const note = held ? HELD_APPROVE_NOTE : findingsHeld ? FINDINGS_HELD_NOTE : consentHeld ? CONSENT_HELD_NOTE[consentHeld] : null;
+        // An automatic approve goes out only bound to the commit its run reviewed.
+        const bindTo = ctx.approveHeadSha !== undefined && s.event === "APPROVE" ? ctx.approveHeadSha : undefined;
+        const unboundHeld =
+          !held && !noApprove && !consentHeld && !findingsHeld && bindTo !== undefined &&
+          (bindTo === null || (s.commitId !== undefined && s.commitId.toLowerCase() !== bindTo));
+        const note = held
+          ? HELD_APPROVE_NOTE
+          : findingsHeld
+            ? FINDINGS_HELD_NOTE
+            : unboundHeld
+              ? UNBOUND_HELD_NOTE
+              : consentHeld
+                ? CONSENT_HELD_NOTE[consentHeld]
+                : null;
         const inline = s.comments.filter((c) => commentInDiff(c, ctx.diffLines));
         const moved = s.comments.filter((c) => !commentInDiff(c, ctx.diffLines));
         const text = [s.body.trimEnd(), moved.length > 0 ? offDiffSection(moved) : "", note ?? ""].filter(Boolean).join("\n\n");
         const body: Record<string, unknown> = {
-          event: held || noApprove || findingsHeld || consentHeld ? "COMMENT" : s.event,
+          event: held || noApprove || findingsHeld || unboundHeld || consentHeld ? "COMMENT" : s.event,
           body: signedBody(text, ctx.signature),
         };
         if (s.commitId) body.commit_id = s.commitId;
+        else if (bindTo && !unboundHeld && body.event === "APPROVE") body.commit_id = bindTo;
         if (inline.length) body.comments = inline.map((c) => commentBody(c, null));
         const label = held
           ? "review (approve held)"
           : findingsHeld
             ? "review (approve held: Blocker or Major in its findings)"
+          : unboundHeld
+            ? "review (approve held: not bound to the reviewed commit)"
           : consentHeld
             ? `review (${consentHeld.toLowerCase().replace("_", " ")} held: automatic publication off)`
             : `review (${s.event.toLowerCase().replace("_", " ")})`;
-        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld: true as const } : {}) };
+        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld: true as const } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
       }
       case "comment":
         return { label: `comment on ${s.comment.path}`, endpoint: `${base}/comments`, body: { ...commentBody(s.comment, ctx.signature), commit_id: s.commitId } };
