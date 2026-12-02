@@ -9759,6 +9759,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             assert.strictEqual(prompt.includes("an unchecked low-confidence Major, a Major that blocks the APPROVE without grounds for REQUEST_CHANGES, or a verdict whose switch is off all go out as one COMMENT review, never only in chat"), rules);
             assert.strictEqual(prompt.includes("ask each unchecked low-confidence Major as a question"), rules);
             assert.ok(!prompt.includes("Keep other verdicts in chat"), "the chat-only fallback is gone");
+            // A stale-head approve follows the same fallback, not a chat-only exception.
+            assert.strictEqual(prompt.includes("that verdict also goes out as the COMMENT review, bound to the reviewed commit, saying the newer commits are unread"), rules);
+            assert.ok(!prompt.includes("report that in chat instead"), "no chat-only exception for a newer head");
             // Both switches off: nothing is posted, the COMMENT fallback included.
             if (!rules) {
               assert.match(prompt, /Report in chat\. The user has disabled automatic GitHub review publication/);

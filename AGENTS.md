@@ -164,7 +164,8 @@ Three layers:
   the same publication rules to its own verdict. With either switch on, a
   verdict that is not an authorized, eligible APPROVE or REQUEST_CHANGES — an
   unchecked low-confidence Major, a Major that blocks APPROVE without grounds
-  for REQUEST_CHANGES, a verdict whose switch is off — goes out as one
+  for REQUEST_CHANGES, a verdict whose switch is off, an approve on a head
+  that moved since (saying the newer commits are unread) — goes out as one
   `COMMENT` review bound to the reviewed head (inline comments for Blocker and
   Major, an unchecked low-confidence Major as a question), never only in chat
   — the agent's `consentHeld` does the same. With both switches off nothing is

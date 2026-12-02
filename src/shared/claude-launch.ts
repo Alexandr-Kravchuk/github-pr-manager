@@ -163,7 +163,8 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewI
       : "") +
     "Skip your own PRs, drafts and duplicate reviews on the same head. Verify the current head is the commit you reviewed, " +
     "bind the GitHub review to that SHA with commit_id, and never APPROVE once the PR has a newer commit than the one you " +
-    "reviewed: report that in chat instead. Link the submitted review in chat.";
+    "reviewed: that verdict also goes out as the COMMENT review, bound to the reviewed commit, saying the newer commits are unread. " +
+    "Link the submitted review in chat.";
 }
 
 /**
