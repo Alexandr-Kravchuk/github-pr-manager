@@ -1058,22 +1058,28 @@ export function App() {
   }, [staleConfig, data]);
 
   if (view === "settings") {
+    // The outer div is the page itself (`#root > div`), which a look may frame
+    // — Creatio sets its margin to show the wallpaper around it — so the
+    // screen's own `mx-auto max-w-3xl` must sit one level in, or that margin
+    // wins and the screen hugs the left edge with the wallpaper beside it.
     return (
-      <SettingsScreen
-        onClose={() => {
-          setView("dashboard");
-          // Refresh the host-filter list; the save already triggered a poll
-          // whose snapshot arrives via the live event.
-          window.api
-            .getConfig()
-            .then((r) => {
-              if (r.ok) setConfig(r.config);
-            })
-            .catch(() => {});
-          void loadJiraStatus();
-          loadInitial();
-        }}
-      />
+      <div>
+        <SettingsScreen
+          onClose={() => {
+            setView("dashboard");
+            // Refresh the host-filter list; the save already triggered a poll
+            // whose snapshot arrives via the live event.
+            window.api
+              .getConfig()
+              .then((r) => {
+                if (r.ok) setConfig(r.config);
+              })
+              .catch(() => {});
+            void loadJiraStatus();
+            loadInitial();
+          }}
+        />
+      </div>
     );
   }
 

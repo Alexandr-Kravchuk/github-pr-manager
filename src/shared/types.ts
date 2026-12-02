@@ -4,6 +4,7 @@
  */
 import type { CloseStaleOptions, CloseStaleResult, JiraTaskInfo } from "./stale";
 import type { GroupLaunchAction } from "./claude-launch";
+import type { PrRef } from "./pr-dependency";
 
 /** Normalized check (CI) state on top of GitHub's various terms. */
 export type CheckState =
@@ -695,6 +696,17 @@ export interface PullRequest {
    * below it are merged, whatever its own reviews and checks say.
    */
   blockedByStack: boolean;
+  /**
+   * PRs the description says to merge first ("Merge after #4620", "Depends on
+   * owner/repo#12" — `parseDependencies` in `pr-dependency.ts`), open or not.
+   * GitHub knows nothing of them and calls such a PR CLEAN.
+   */
+  dependsOn: PrRef[];
+  /**
+   * The ones of `dependsOn` still open (`resolveDependencies` in `github.ts`;
+   * a failed read counts them open). While any is, `canBeMerged` is false.
+   */
+  waitsForPrs: PrRef[];
   /**
    * Branch protection still demands a review the PR does not have yet — most
    * often a code owner's approval, or more approvals than it got. GitHub says

@@ -22,6 +22,7 @@ import { Avatar } from "./card-controls";
 import { ClaudeButton } from "./ClaudeButton";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
+import { WaitsForBadge } from "./WaitsForBadge";
 import { ClaudeEnabledContext } from "./claude-context";
 import { AgentContext } from "./agent-context";
 import { AgentCell } from "./AgentStatus";
@@ -570,6 +571,7 @@ function Row({
 
       <td className={cn("py-1.5 text-xs", COLUMN_CLASS.review)}>
         <ReviewCell pr={pr} />
+        <WaitsForBadge pr={pr} variant="cell" className="ml-1" />
       </td>
 
       <td className={cn("py-1.5 text-xs tabular-nums", COLUMN_CLASS.ci)}>

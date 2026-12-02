@@ -1,6 +1,7 @@
 import { readApproval } from "./approval-feedback";
 import { DEFAULT_SEARCH_LIMIT, validateSearchLimit } from "./config";
 import { ISSUE_KEY_PATTERN } from "./issue-key";
+import { parseDependencies, type PrRef } from "./pr-dependency";
 import type {
   CheckItem,
   CheckState,
@@ -73,6 +74,7 @@ fragment PrFields on PullRequest {
   number
   title
   url
+  body
   isDraft
   createdAt
   updatedAt
@@ -292,7 +294,11 @@ ${prFieldsFragment(withStacks)}`;
   if (!isRawPr(node)) return null;
   const state = ((data.status as Array<{ state?: string } | null> | undefined)?.[0]?.state ?? "OPEN") as FreshPullRequest["state"];
   const viewer = (data.viewer as { login: string } | null | undefined)?.login ?? null;
-  return { pr: mapPr(node, host.label, [...roles], viewer), state, viewer };
+  const pr = mapPr(node, host.label, [...roles], viewer);
+  // The same merge-order check as the dashboard's, or the agent's re-read before
+  // a merge would call ready a PR whose card waits for another one.
+  await resolveDependencies([pr], new Set(), (refs) => readOpenPrs(host, refs));
+  return { pr, state, viewer };
 }
 
 // --- Raw GraphQL response types (narrowed to the fields we need) ---
@@ -317,6 +323,8 @@ interface RawPr {
   number: number;
   title: string;
   url: string;
+  // Read only for its merge-order lines (`parseDependencies`); never kept on the PR. Optional for fixtures.
+  body?: string | null;
   isDraft: boolean;
   createdAt: string;
   updatedAt: string;
@@ -842,6 +850,9 @@ export function mapPr(
     baseIsDefaultBranch,
     stack,
     blockedByStack,
+    dependsOn: parseDependencies(pr.body, pr.url),
+    // Set by `resolveDependencies` once it knows which of `dependsOn` are still open.
+    waitsForPrs: [],
     requiredReviewPending,
     author: pr.author,
     createdAt: pr.createdAt,
@@ -911,6 +922,82 @@ const MERGE_METHOD: Record<string, MergeMethod> = { MERGE: "merge", SQUASH: "squ
  * A host that sends no flags reads as "all allowed" — a refused merge is then
  * GitHub's answer, not a guess here.
  */
+const refKey = (repo: string, number: number) => `${repo.toLowerCase()}#${number}`;
+
+/** At most this many referenced PRs are read per poll; the rest count as open. */
+const MAX_DEPENDENCY_READS = 40;
+
+/**
+ * Which of `refs` are open pull requests, in one request. A reference that is
+ * gone, out of reach or an issue (a bare `#N` may be one) is not open: GitHub
+ * answers it with a null and a NOT_FOUND error. Throws on anything else, and
+ * the caller then keeps every one of them open — fail closed.
+ */
+async function readOpenPrs(host: HostConfig, refs: PrRef[]): Promise<{ open: Set<string>; cost: number }> {
+  const variables: Record<string, string> = {};
+  const params: string[] = [];
+  const fields: string[] = [];
+  refs.forEach((ref, i) => {
+    const [owner, name] = ref.repo.split("/");
+    variables[`o${i}`] = owner;
+    variables[`n${i}`] = name;
+    params.push(`$o${i}: String!`, `$n${i}: String!`);
+    // The number is parsed digits (`parseDependencies`), so it goes in as a literal Int.
+    fields.push(`d${i}: repository(owner: $o${i}, name: $n${i}) { issueOrPullRequest(number: ${Math.trunc(ref.number)}) { __typename ... on PullRequest { state } } }`);
+  });
+  const query = `query (${params.join(", ")}) {\n  rateLimit { limit remaining cost resetAt }\n  ${fields.join("\n  ")}\n}`;
+  const data = await postSearch(host, query, variables, { allowNotFound: true });
+  const open = new Set<string>();
+  refs.forEach((ref, i) => {
+    const node = (data[`d${i}`] as unknown as { issueOrPullRequest?: { __typename?: string; state?: string } | null } | null)
+      ?.issueOrPullRequest;
+    if (node?.__typename === "PullRequest" && node.state === "OPEN") open.add(refKey(ref.repo, ref.number));
+  });
+  return { open, cost: data.rateLimit?.cost ?? 0 };
+}
+
+/**
+ * Sets `waitsForPrs` — the PRs of `dependsOn` still open — and takes
+ * `canBeMerged` away while there is one. It can only ever take it away.
+ * `openKnown` are PRs known open without a read (the dashboard's own search
+ * lists only open ones); the rest are read in one request through `read`, and
+ * a read that fails keeps them all open. Returns the request's cost.
+ */
+export async function resolveDependencies(
+  prs: PullRequest[],
+  openKnown: ReadonlySet<string>,
+  read: (refs: PrRef[]) => Promise<{ open: Set<string>; cost: number }>,
+): Promise<number> {
+  const toRead = new Map<string, PrRef>();
+  for (const pr of prs) {
+    for (const ref of pr.dependsOn) {
+      const key = refKey(ref.repo, ref.number);
+      if (!openKnown.has(key) && toRead.size < MAX_DEPENDENCY_READS) toRead.set(key, ref);
+    }
+  }
+  let open: ReadonlySet<string> | null = null;
+  let cost = 0;
+  if (toRead.size > 0) {
+    try {
+      const result = await read([...toRead.values()]);
+      open = result.open;
+      cost = result.cost;
+    } catch (e) {
+      console.warn(`[github] reading ${toRead.size} PR(s) named as merge-first failed: ${(e as Error).message}`);
+    }
+  }
+  for (const pr of prs) {
+    pr.waitsForPrs = pr.dependsOn.filter((ref) => {
+      const key = refKey(ref.repo, ref.number);
+      if (openKnown.has(key)) return true;
+      // Not read (a failed read, or past the cap): still open as far as we know.
+      return open == null || !toRead.has(key) ? true : open.has(key);
+    });
+    if (pr.waitsForPrs.length > 0) pr.canBeMerged = false;
+  }
+  return cost;
+}
+
 export function mapMergeMethods(repo: RawPr["repository"]): PullRequest["mergeMethods"] {
   const known = repo.squashMergeAllowed !== undefined || repo.mergeCommitAllowed !== undefined || repo.rebaseMergeAllowed !== undefined;
   const allowed: MergeMethod[] = known
@@ -1333,8 +1420,17 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
     if (nodes) addNodes(nodes, spec.role, spec.alias === "reviewing");
   }
 
+  // Merge-order lines in the descriptions ("Merge after #4620"): every PR the
+  // searches listed is open, so only references outside the list are read.
+  const pullRequests = [...byId.values()];
+  cost += await resolveDependencies(
+    pullRequests,
+    new Set(pullRequests.map((p) => refKey(p.repo, p.number))),
+    (refs) => readOpenPrs(host, refs),
+  );
+
   return {
-    pullRequests: [...byId.values()],
+    pullRequests,
     rateLimit: { hostLabel: host.label, remaining: remaining ?? 0, cost, resetAt, limit },
   };
 }

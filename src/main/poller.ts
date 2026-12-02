@@ -247,6 +247,10 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     // nothing else on the PR — a reaction or a review edit doesn't bump updatedAt.
     (p.reviewFeedback ?? []).map((f) => `${f.reviewId}@${f.updatedAt}:${f.ackBeforeEdit ? 1 : 0}`).join(","),
     p.isBehindBase,
+    // A PR named "merge first" in the description merging moves nothing on this
+    // one, yet its card must turn ready again.
+    (p.waitsForPrs ?? []).map((r) => `${r.repo}#${r.number}`).join(","),
+    p.canBeMerged,
     // Flips on the clock alone — a PR nobody touches crosses the threshold with
     // no other field moving, and its badge and close action must still appear.
     p.isStale,

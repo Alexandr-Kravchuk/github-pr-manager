@@ -2,6 +2,7 @@ import type { NotifyEventKind } from "./notify";
 import type { PlanStep } from "./agent-stream";
 import { resultCard } from "./agent-result";
 import { isReviewDue } from "./pr-filter";
+import { waitsForLabel } from "./pr-dependency";
 import type { AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest } from "./types";
 
 /**
@@ -684,7 +685,7 @@ export function feedbackFrom(pr: Pick<PullRequest, "reviewFeedback">): string[] 
 
 /** One thing that holds a PR of yours back from Merge, in each place's words. */
 export interface MergeHold {
-  key: "ci" | "reviewers" | "feedback" | "required" | "behind" | "threads" | "unmergeable";
+  key: "dependency" | "ci" | "reviewers" | "feedback" | "required" | "behind" | "threads" | "unmergeable";
   holds: (pr: PullRequest) => boolean;
   /** The agent's reason for leaving the PR idle (`mergeBlocker`). Null: a setting decides it there (open threads). */
   blocker: ((pr: PullRequest) => string) | null;
@@ -701,6 +702,13 @@ const threadsOpen = (pr: PullRequest) => `${pr.unresolvedThreads} review thread$
  * card (`approvedHold`), so two cards never give two reasons for one PR.
  */
 export const MERGE_HOLDS: readonly MergeHold[] = [
+  // A merge order its description sets ("Merge after #4620") — GitHub calls such a PR CLEAN.
+  {
+    key: "dependency",
+    holds: (pr) => (pr.waitsForPrs?.length ?? 0) > 0,
+    blocker: (pr) => `Waits for ${waitsForLabel(pr)} to merge first`,
+    card: (pr) => ({ who: waitsForLabel(pr), text: `its description says to merge ${waitsForLabel(pr)} first`, short: `waits for ${waitsForLabel(pr)}` }),
+  },
   { key: "ci", holds: (pr) => pr.ciState === "pending", blocker: () => "CI is still running", card: () => ({ who: "CI", text: "CI is still running", short: "CI running" }) },
   {
     key: "reviewers",

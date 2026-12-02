@@ -127,7 +127,7 @@ export function UpsourceCard({
         type="button"
         onClick={() => onOpen(pr)}
         title={pr.title}
-        className="mb-2 block w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
+        className="mb-2 block w-fit max-w-full truncate text-left text-[15px] font-semibold leading-snug text-fg hover:text-sky-600 hover:underline dark:hover:text-sky-300"
       >
         {title}
       </button>
