@@ -17,7 +17,7 @@ import {
   type AgentReview,
   type AgentScenario,
 } from "../../shared/agent-policy";
-import { describePlan, disputeSteps, gitBashPath, readPlanLines, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
+import { describePlan, disputeSteps, gitBashPath, readPlanLines, RESULT_HELD_WHY, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
 import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
 import { goneItems, nothingForYou, supersededBy } from "../../shared/agent-reconcile";
 import { FOLLOWED, followedOutcome, isNewTurn, resultOfTurn, unreadHeadline, type UnreadWork } from "../../shared/agent-followup";
@@ -27,7 +27,7 @@ import {
   answersReviewers,
   approvableRun,
   approvalStands,
-  resultHoldsApprove,
+  resultApproveHold,
   boardStage,
   budgetSpent,
   cardKey,
@@ -355,7 +355,7 @@ function fullSha(sha: string | null | undefined): string | null {
  * Not a re-review: the workflow's re-review is lenient, and a lenient round's
  * strict verdict is never "approve" (`needs-check`), so every clean re-review
  * would go out as a comment. Every automatic approve is held on the app's side
- * by its own result too (`findingsHoldApprove`), which covers the re-review
+ * by its own result too (`resultHold`), which covers the re-review
  * and older plugins that don't read `strictApprove`.
  */
 function approveArgs(key: string, strict: boolean): { approve: true; approveHeadSha: string; strictApprove?: true } | Record<string, never> {
@@ -3169,7 +3169,7 @@ export function createAgent(deps: AgentDeps): Agent {
           ? {}
           : {
               currentReviewConsent: () => loadAll()?.claude ?? null,
-              findingsHoldApprove: resultHoldsApprove(item),
+              resultHold: resultApproveHold(item),
               approveHeadSha: fullSha(keyHead(item.key)),
             }),
         ...(rr ? { allowResolve: rr.resolve, allowApprove: rr.approve } : {}),
@@ -3208,7 +3208,7 @@ export function createAgent(deps: AgentDeps): Agent {
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
       : out.findingsHeld
-        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: its review lists a Blocker or a Major)`
+        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: ${RESULT_HELD_WHY[out.findingsHeld]})`
       : out.unboundHeld
         ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: not bound to the reviewed commit)`
       : consentHeld
@@ -3223,7 +3223,7 @@ export function createAgent(deps: AgentDeps): Agent {
       sessionId: item.sessionId,
       detail: describePlan(item.plan),
       // Who sent it, and whether it went out as prepared: what the Shadow → On hint counts.
-      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.findingsHeld ? { findingsHeld: true } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
+      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.findingsHeld ? { findingsHeld: out.findingsHeld } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
     });
     await dropWorktree(item);
     void store.save();

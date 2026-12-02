@@ -603,16 +603,27 @@ export function approvableReview(item: AgentItem | null | undefined, pr: PullReq
 }
 
 /**
- * Whether a review's own result keeps an approval from resting on it: no
- * structured `prd-result`, a findings list missing or not read in full
- * (`findingsChecked` false), or a Blocker or a Major of any confidence among
- * its findings. The workflow's "approve (minor issues)" passes a low-confidence
- * Major, so an automatic APPROVE is checked here too, not only in the plugin.
+ * Why a review's own result keeps an approval from resting on it, or null:
+ * - `findings`: a Blocker or a Major of any confidence among its findings —
+ *   the workflow's "approve (minor issues)" passes a low-confidence Major, so
+ *   an automatic APPROVE is checked here too, not only in the plugin;
+ * - `unverified`: nothing says it is clean — no structured `prd-result`, or a
+ *   findings list missing or not read in full (`findingsChecked` false). A
+ *   result stored before `findingsChecked` existed reads as before.
+ * The two are told apart because each is said on the PR under your name: a
+ * review that only left its list out found no Blocker.
  */
-export function resultHoldsApprove(item: Parameters<typeof resultCard>[0]): boolean {
+export type ApproveHold = "findings" | "unverified";
+
+export function resultApproveHold(item: Parameters<typeof resultCard>[0]): ApproveHold | null {
   const res = resultCard(item);
-  if (!res?.structured || res.findingsChecked === false) return true;
-  return res.findings.some((f) => f.severity === "blocker" || f.severity === "major");
+  if (!res?.structured || res.findingsChecked === false) return "unverified";
+  return res.findings.some((f) => f.severity === "blocker" || f.severity === "major") ? "findings" : null;
+}
+
+/** Whether a review's own result keeps an approval from resting on it (`resultApproveHold`). */
+export function resultHoldsApprove(item: Parameters<typeof resultCard>[0]): boolean {
+  return resultApproveHold(item) !== null;
 }
 
 /**
