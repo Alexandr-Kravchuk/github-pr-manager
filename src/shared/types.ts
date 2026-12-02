@@ -3,6 +3,7 @@
  * Raw GraphQL responses are mapped into these types in `github.ts`.
  */
 import type { CloseStaleOptions, CloseStaleResult, JiraTaskInfo } from "./stale";
+import type { GroupLaunchAction } from "./claude-launch";
 
 /** Normalized check (CI) state on top of GitHub's various terms. */
 export type CheckState =
@@ -1557,13 +1558,12 @@ export interface PrManagerApi {
     inTerminal?: boolean,
   ): Promise<ClaudeLaunchResult>;
   /**
-   * Start a group heading's Claude session: "Explain all" (one session that
-   * explains the group's PRs together) or "Review all" (a Claude Desktop
-   * session that starts one nested review session per PR awaiting your
-   * review). Only the kind, the Jira key and the PR ids cross over; main reads
+   * Start a group heading's Claude explain/review or Codex review. The Codex
+   * parent delegates to one subagent per PR awaiting your review.
+   * Only the kind, the Jira key and the PR ids cross over; main reads
    * the PRs from its own snapshot. Refused while the integration is off.
    */
-  launchClaudeGroup(kind: "explain" | "review", groupKey: string, prIds: string[]): Promise<ClaudeGroupLaunchResult>;
+  launchClaudeGroup(kind: GroupLaunchAction, groupKey: string, prIds: string[]): Promise<ClaudeGroupLaunchResult>;
   /** The Claude Code sessions running now; empty while the integration is off. */
   getClaudeSessions(): Promise<ClaudeSessionInfo[]>;
   /**

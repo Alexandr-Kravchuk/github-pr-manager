@@ -93,7 +93,10 @@ export function claudeMenuTarget(
  */
 export type GroupLaunchKind = "explain" | "review";
 
-export const GROUP_LAUNCH_KINDS: readonly GroupLaunchKind[] = ["explain", "review"];
+/** Codex group launches are outside the Claude session scanner. */
+export type GroupLaunchAction = GroupLaunchKind | "codexReview";
+
+export const GROUP_LAUNCH_KINDS: readonly GroupLaunchAction[] = ["explain", "review", "codexReview"];
 
 /** A prompt template's key: one per PR launch kind, plus one per group launch kind. */
 export type ClaudePromptKey = ClaudeLaunchKind | "explainGroup" | "reviewGroup";
@@ -161,6 +164,11 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewI
     "Skip your own PRs, drafts and duplicate reviews on the same head. Verify the current head is the commit you reviewed, " +
     "bind the GitHub review to that SHA with commit_id, and never APPROVE once the PR has a newer commit than the one you " +
     "reviewed: report that in chat instead. Link the submitted review in chat.";
+}
+
+/** The same review and publication instructions for a single Codex review or a group subagent. */
+export function codexReviewInstructions(consent: ReviewPublicationConsent): string {
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
 }
 
 /**
@@ -366,15 +374,16 @@ export const JIRA_KEY_RE = new RegExp(`^${JIRA_KEY_PATTERN}$`);
 /**
  * The PRs a group launch takes, or null when the heading offers it none. Only
  * a Jira-key group (by issue or by parent task — the "Other" bucket and a
- * repository have no task); the first `MAX_GROUP_PRS` in the order shown.
+ * repository have no task). Claude takes the first `MAX_GROUP_PRS` in the
+ * order shown. Codex takes the entire eligible group.
  *  - `explain`: the open ones, drafts left out since nobody reviews them yet;
  *    at least two — one PR has its own Explain;
- *  - `review`: the ones your review is due on (`isReviewDue`, the card's
+ *  - `review` and `codexReview`: the ones your review is due on (`isReviewDue`, the card's
  *    "Review" and the `To review` segment), so it never reviews your own PR,
  *    a draft or one nobody asked you about; at least one.
  */
 export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" | "myReReviewDue" | "source">>(
-  kind: GroupLaunchKind,
+  kind: GroupLaunchAction,
   key: string,
   all: readonly T[],
 ): T[] | null {
@@ -382,7 +391,8 @@ export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" |
   // A Jira group can hold Upsource reviews; Claude reads GitHub PRs only.
   const prs = all.filter((p) => p.source !== "upsource");
   const picked = kind === "explain" ? prs.filter((p) => !p.isDraft) : prs.filter(isReviewDue);
-  return picked.length >= (kind === "explain" ? 2 : 1) ? picked.slice(0, MAX_GROUP_PRS) : null;
+  if (picked.length < (kind === "explain" ? 2 : 1)) return null;
+  return kind === "codexReview" ? picked : picked.slice(0, MAX_GROUP_PRS);
 }
 
 /** The integration is opt-in: nothing on the cards until it is switched on. */
@@ -434,9 +444,10 @@ export function renderClaudePrompt(
 ): string {
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
-  return consent && (kind === "review" || kind === "codexReview")
-    ? prompt + " " + reviewPublicationInstruction(consent, kind === "codexReview" ? CODEX_READ_ONLY_REVIEW : REVIEW_DRY_RUN)
-    : prompt;
+  if (!consent) return prompt;
+  if (kind === "codexReview") return prompt + " " + codexReviewInstructions(consent);
+  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
+  return prompt;
 }
 
 /** POSIX shell single-quoting: safe for any text, including quotes. */

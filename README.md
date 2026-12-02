@@ -189,6 +189,14 @@ automatic re-approval waits for your click. An explicit manual Publish still
 works. Reviews of your own PRs and drafts never get the permission. The old group-only approval preference
 does not carry over to these switches.
 
+With the integration enabled, open a Jira group's menu and choose
+**Review all in Codex** to open one Codex Desktop chat with a prepared prompt.
+Send it to start one read-only subagent per PR awaiting your review and get
+their findings together in the parent chat. Each subagent can submit its own
+eligible **Approve** or **Request changes** review after the read-only review
+step when the matching automatic publication switch is on. With both switches
+off, the reviews stay in Codex.
+
 **Close to tray** (on by default, under Settings) turns the window's close
 button into "hide": the app stays in the tray, and while notifications are
 enabled it keeps polling so alerts keep coming. With notifications off, polling

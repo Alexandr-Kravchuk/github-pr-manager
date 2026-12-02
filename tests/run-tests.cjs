@@ -9880,6 +9880,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const v = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
       assert.deepStrictEqual(v.validateGroupLaunchArgs("review", "ENG-1", ["a", "b", "a"]), { kind: "review", key: "ENG-1", ids: ["a", "b"] });
       assert.deepStrictEqual(v.validateGroupLaunchArgs("explain", "ENG-1", ["a"]).ids, ["a"]);
+      assert.deepStrictEqual(v.validateGroupLaunchArgs("codexReview", "ENG-1", ["a"]), { kind: "codexReview", key: "ENG-1", ids: ["a"] });
       for (const kind of ["", "merge", "review; rm -rf ~", 1, null]) {
         assert.throws(() => v.validateGroupLaunchArgs(kind, "ENG-1", ["a"]), /unknown action/, String(kind));
       }
@@ -9948,6 +9949,91 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 2, "a refused launch opens nothing");
       } finally {
         nfs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    await atest("Review all in Codex: one parent gets only due PRs and their own checkouts", async () => {
+      const fs = require("node:fs");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "prd-codex-group-test-"));
+      const checkout = (repo) => {
+        const dir = path.join(root, repo);
+        fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+        fs.writeFileSync(path.join(dir, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/acme/${repo}.git\n`);
+        return dir;
+      };
+      const pr = (repo, number, extra = {}) => ({
+        ...quiet, repo: `acme/${repo}`, roles: ["reviewer"], url: `https://github.com/acme/${repo}/pull/${number}`, ...extra,
+      });
+      const settings = { enabled: true, projectsRoot: root, repoPaths: {}, prompts: {}, terminal: "auto", autoApproveReviews: true };
+      const opened = [];
+      const openUrl = async (url) => { opened.push(new URL(url)); };
+      try {
+        const core = checkout("core");
+        const ui = checkout("ui");
+        const due = [pr("ui", 1), pr("core", 2), pr("missing", 3)];
+        const candidates = [...due, pr("ui", 4, { isDraft: true }), pr("ui", 5, { roles: ["author"] }),
+          pr("ui", 6, { roles: ["reviewed"] }), pr("ui", 7, { source: "upsource" })];
+        assert.deepStrictEqual(await launcher.launchGroup("codexReview", "ENG-7", candidates, settings, { openUrl, promptDirectory: root }),
+          { ok: true, count: 3, dir: ui });
+        assert.strictEqual(opened.length, 1);
+        assert.strictEqual(opened[0].protocol, "codex:");
+        assert.strictEqual(opened[0].searchParams.get("path"), ui);
+        const prompt = opened[0].searchParams.get("prompt");
+        assert.match(prompt, /one subagent per PR/i);
+        assert.match(prompt, /wait for every subagent/i);
+        assert.match(prompt, /copy reviewInstructions verbatim/i);
+        assert.match(prompt, /the parent session only delegates, waits, and summarizes/i);
+        const readAssignment = (draft) => {
+          const reference = draft.match(/Read the review assignment from (".*")\./);
+          if (reference) return JSON.parse(fs.readFileSync(JSON.parse(reference[1]), "utf8"));
+          const block = draft.split("\n```json\n")[1]?.split("\n```")[0];
+          return JSON.parse(block);
+        };
+        const assignment = readAssignment(prompt);
+        assert.deepStrictEqual(assignment.prs, due.map(({ url }, i) => ({ url, checkout: [ui, core, null][i] })));
+        assert.match(assignment.reviewInstructions, /Settings: APPROVE for an eligible approve verdict\./);
+        assert.match(assignment.reviewInstructions, /creatio-code-review skill for Codex/);
+        assert.match(assignment.reviewInstructions, /do not invoke the Claude Code Workflow/i);
+        assert.match(assignment.reviewInstructions, /no Blocker and no Major of any confidence/);
+        assert.match(assignment.reviewInstructions, /commit_id/);
+        assert.match(assignment.reviewInstructions, /duplicate reviews on the same head/);
+        const refused = await launcher.launchGroup("codexReview", "ENG-7", candidates.slice(3), settings, { openUrl, promptDirectory: root });
+        assert.strictEqual(refused.ok, false);
+        assert.strictEqual(opened.length, 1);
+
+        const large = Array.from({ length: 35 }, (_, i) => pr("ui", 100 + i));
+        const ids = large.map(({ url }) => url);
+        const validator = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
+        assert.deepStrictEqual(validator.validateGroupLaunchArgs("codexReview", "ENG-7", ids).ids, ids);
+        const result = await launcher.launchGroup("codexReview", "ENG-7", large, settings, { openUrl, promptDirectory: root });
+        assert.strictEqual(result.ok && result.count, 35);
+        assert.strictEqual(opened.length, 2);
+        assert.ok(opened[1].href.length <= 2081);
+        const longDraft = opened[1].searchParams.get("prompt");
+        assert.match(longDraft, /Read the review assignment from/);
+        assert.deepStrictEqual(readAssignment(longDraft), {
+          reviewInstructions: assignment.reviewInstructions,
+          prs: large.map(({ url }) => ({ url, checkout: ui })),
+        });
+
+        for (const [autoApproveReviews, autoRequestChangesReviews, allowed] of [
+          [false, false, null],
+          [false, true, "REQUEST_CHANGES for a request-changes verdict"],
+          [true, true, "APPROVE for an eligible approve verdict; REQUEST_CHANGES for a request-changes verdict"],
+        ]) {
+          const consent = { autoApproveReviews, autoRequestChangesReviews };
+          const launched = await launcher.launchGroup("codexReview", "ENG-7", due.slice(0, 1),
+            { ...settings, ...consent }, { openUrl, promptDirectory: root });
+          assert.strictEqual(launched.ok, true);
+          const draft = opened.at(-1).searchParams.get("prompt");
+          const { reviewInstructions } = readAssignment(draft);
+          if (allowed) assert.ok(reviewInstructions.startsWith(`The user authorized automatic publication in PR Dashboard Settings: ${allowed}. `));
+          else assert.match(reviewInstructions, /user has disabled automatic GitHub review publication/);
+          const single = cl.renderClaudePrompt({}, "codexReview", due[0], consent);
+          assert.ok(single.endsWith(" " + reviewInstructions), "group and single Codex review use the same policy verbatim");
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 

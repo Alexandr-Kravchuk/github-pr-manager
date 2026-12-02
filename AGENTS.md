@@ -140,15 +140,23 @@ Three layers:
   that starts one nested session per PR awaiting your review through Claude
   Desktop's `start_session` tool and sums their reports up; nesting only
   exists in Desktop, so with a terminal the item is disabled and says why).
-  Both send only the kind, the key and the PR ids; main picks the PRs again
+  "Review all in Codex" opens one Codex Desktop draft using the same
+  `isReviewDue` filter across the entire group. After the user sends the
+  draft, the parent gives each Codex subagent its PR, checkout when found,
+  and the same publication instructions as a single Codex review
+  (`codexReviewInstructions`). Each subagent reviews read-only, then submits
+  its own eligible verdict if the matching opt-in is on. The parent collects
+  the outcomes and review links in its chat. If the encoded link exceeds the
+  Windows limit, the draft reads the assignment from a temporary JSON file.
+  All three send only the kind, the key and the PR ids; main picks the PRs again
   (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
   and runs in the checkout of the repository most of them belong to; Review
   all also names, for each PR from another repository, that PR's own
   checkout (`in <folder>:`, started through `start_session`'s `cwd`), since a
   review in a foreign folder loads that folder's CLAUDE.md as its rules and
   searches the wrong code. The parent passes the saved publication permission
-  verbatim to each review session via `{permission}`. Single Claude and Codex
-  review launches use the same two explicit opt-ins under Settings →
+  verbatim to each Claude review session via `{permission}`. Single and group
+  review launches in Claude and Codex use the same two explicit opt-ins under Settings →
   Integrations → Claude. Both default to chat and each applies to its own
   formal verdict on the reviewed head; a grant also carries what makes a
   verdict eligible (an APPROVE only with no Blocker and no Major of any

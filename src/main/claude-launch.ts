@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import path from "node:path";
 import {
   claudeDesktopUrl,
   codexAppUrl,
+  codexReviewInstructions,
   normalizeRemote,
   claudeKindsFor,
   launchProgram,
@@ -17,7 +19,7 @@ import {
   groupLaunchPrs,
   renderGroupPrompt,
   reviewConsentFor,
-  type GroupLaunchKind,
+  type GroupLaunchAction,
 } from "../shared/claude-launch";
 import type {
   ClaudeGroupLaunchResult,
@@ -25,6 +27,7 @@ import type {
   ClaudeSettings,
   ClaudeTerminal,
   PullRequest,
+  ReviewPublicationConsent,
 } from "../shared/types";
 import { openTerminalWith } from "./terminal";
 
@@ -277,6 +280,48 @@ export function overviewCheckout(
   return null;
 }
 
+// Electron caps external URLs at 2,081 characters on Windows. Large groups
+// pass the review assignment through a private temporary file so one link opens
+// the entire batch. The file outlives the launcher because the prompt is a draft.
+const MAX_EXTERNAL_URL_LENGTH = 2081;
+
+async function openCodexGroup(
+  dir: string,
+  key: string,
+  prs: readonly PullRequest[],
+  checkouts: readonly (string | null)[],
+  consent: ReviewPublicationConsent,
+  { openUrl, promptDirectory = os.tmpdir() }: { openUrl: (url: string) => Promise<void>; promptDirectory?: string },
+): Promise<string | null> {
+  const instructions = [
+    `Coordinate the review of all ${prs.length} PRs for ${key} as the parent session. Launch one subagent per PR with fresh context, in batches within the concurrency limit.`,
+    "Give each subagent only its assigned PR URL and checkout and copy reviewInstructions verbatim into its prompt. Use that checkout as its working directory, or have it work from that path and read its AGENTS.md. For a null checkout, review through GitHub.",
+    "Only the assigned subagent may submit its authorized GitHub verdict after reviewing the PR in read-only mode. Subagents must not write to Jira or change repository files.",
+    "The parent session only delegates, waits, and summarizes. Wait for every subagent and summarize each PR's findings, verdict, and link to its submitted review or why it stayed in chat.",
+  ].join("\n");
+  const assignment = JSON.stringify({
+    reviewInstructions: codexReviewInstructions(consent),
+    prs: prs.map(({ url }, index) => ({ url, checkout: checkouts[index] })),
+  });
+  // A fenced block keeps the Codex composer from linkifying URLs inside the JSON.
+  let url = codexAppUrl(dir, [instructions, "", "Review assignment:", "```json", assignment, "```"].join("\n"));
+  let tempFile: string | undefined;
+  try {
+    if (url.length > MAX_EXTERNAL_URL_LENGTH) {
+      const file = path.join(promptDirectory, `prd-codex-review-${randomUUID()}.json`);
+      url = codexAppUrl(dir, `${instructions}\n\nRead the review assignment from ${JSON.stringify(file)}.`);
+      if (url.length > MAX_EXTERNAL_URL_LENGTH) return "The checkout path is too long to open this group in Codex.";
+      await fs.promises.writeFile(file, assignment, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      tempFile = file;
+    }
+    await openUrl(url);
+    return null;
+  } catch (e) {
+    if (tempFile) await fs.promises.unlink(tempFile).catch(() => {});
+    return `Could not open the Codex app (is it installed?): ${(e as Error).message}`;
+  }
+}
+
 /**
  * A group heading's launch, in the folder `overviewCheckout` picks: "Explain
  * all" or "Review all". The PRs are picked again here by `groupLaunchPrs` from
@@ -285,11 +330,11 @@ export function overviewCheckout(
  * Claude Desktop, the only place a session can start nested sessions.
  */
 export async function launchGroup(
-  kind: GroupLaunchKind,
+  kind: GroupLaunchAction,
   key: string,
   candidates: readonly PullRequest[],
   settings: ClaudeSettings,
-  opts: { openUrl: (url: string) => Promise<void> },
+  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string },
 ): Promise<ClaudeGroupLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
   if (kind === "review" && settings.terminal !== "desktop") {
@@ -308,8 +353,8 @@ export async function launchGroup(
           : "None of these PRs waits for your review any more.",
     };
   }
-  // One projects-root scan per repository, not one per PR: up to 30 PRs, and
-  // each scan reads every subfolder's .git/config on the main process.
+  // One projects-root scan per repository, since each scan reads every
+  // subfolder's .git/config on the main process.
   const checkouts = new Map<string, string | null>();
   const find: typeof findCheckout = (pr, s) => {
     const repoKey = prRemoteKey(pr) ?? pr.repo;
@@ -323,6 +368,11 @@ export async function launchGroup(
       ok: false,
       error: `No checkout of ${repos} was found in ${checkoutRootsText(settings.projectsRoot)}. Set its folder in Settings → Claude.`,
     };
+  }
+  if (kind === "codexReview") {
+    const folders = prs.map((pr) => find(pr, settings));
+    const error = await openCodexGroup(dir, key, prs, folders, reviewConsentFor(prs, settings), opts);
+    return error ? { ok: false, error } : { ok: true, count: prs.length, dir };
   }
   // A review runs in its own PR's checkout when that is not the parent's
   // folder; with no checkout found it stays in the parent's.
