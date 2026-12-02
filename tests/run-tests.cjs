@@ -10920,6 +10920,47 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(guard.checkToolUse("rereview", "Bash", { command: `node "${HELPER}" < "C:/T/prd-agent/r/out/q.json"` }, null, pfRun, undefined, store).reason, /no PR to hold the request to/);
       assert.strictEqual(guard.checkToolUse("rereview", "Bash", { command: `node "${HELPER}" < "C:/T/prd-agent/r/out/q.json"` }, gpr, pfRun).allow, false, "nothing to read the request with");
 
+      // creatio-development 1.7.225: the request in the system temp folder (the run's own), named by its digest, and
+      // --request-sha256 passed on — the helper checks its stdin against it (every review aborted on 2026-12-02 without this).
+      const SHA = "0123456789abcdef".repeat(4);
+      put(`${TMP}/creatio-preflight-0123456789abcdef.json`, good);
+      for (const kind of ["review", "rereview"]) {
+        for (const cmd of [
+          `node "${HELPER}" --request-sha256 ${SHA} < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+          `node "${HELPER}" --request-sha256 ${SHA} < "C:\\T\\prd-agent\\r\\tmp\\creatio-preflight-0123456789abcdef.json"`,
+          `node "${HELPER}" --request-sha256 ${SHA} < "C:/T/prd-agent/r/out/q.json"`,
+        ]) {
+          const d = bash(kind, cmd);
+          assert.strictEqual(d.allow, true, `${kind}: ${cmd}: ${d.reason}`);
+          assert.strictEqual(d.command, `node '${HELPER}' --request-sha256 ${SHA} < 'C:/T/prd-agent/r/requests/${kept.length}.json'`);
+          assert.strictEqual(kept[kept.length - 1], good);
+        }
+        // Without the digest, the temp folder's request reads too (an older workflow).
+        readsCopy(bash(kind, `node "${HELPER}" < "${TMP}/creatio-preflight-0123456789abcdef.json"`));
+      }
+      put(`${TMP}/other.json`, good);
+      put(`${TMP}/creatio-rereview-payload-x/creatio-preflight-0123456789abcdef.json`, good);
+      put(`C:/Users/me/AppData/Local/Temp/creatio-preflight-0123456789abcdef.json`, good);
+      for (const cmd of [
+        `node "${HELPER}" --request-sha256 ${SHA.toUpperCase()} < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA.slice(1)} < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 "${SHA};id" < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --other ${SHA} < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA} extra < "${TMP}/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA}`,
+        `node "${HELPER}" --request-sha256 ${SHA} < "${TMP}/other.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA} < "${TMP}/creatio-rereview-payload-x/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA} < "C:/Users/me/AppData/Local/Temp/creatio-preflight-0123456789abcdef.json"`,
+        `node "${HELPER}" --request-sha256 ${SHA} < "${TMP}/../tmp/creatio-preflight-0123456789abcdef.json"`,
+      ]) assert.strictEqual(bash("rereview", cmd).allow, false, cmd);
+      // The request is checked like any other there.
+      put(`${TMP}/creatio-preflight-fedcba9876543210.json`, JSON.stringify({ pr: "https://github.com/Other/Secret/pull/12" }));
+      assert.match(bash("review", `node "${HELPER}" --request-sha256 ${SHA} < "${TMP}/creatio-preflight-fedcba9876543210.json"`).reason, /must name this run's PR/);
+      // And it may be read back (the Write tool reads a file before overwriting it).
+      assert.deepStrictEqual(read(`${TMP}/creatio-preflight-0123456789abcdef.json`), { allow: true });
+      assert.strictEqual(read(`${TMP}/other.json`).allow, false);
+
       for (const cmd of [
         // Another script, or the helper elsewhere: the usual rule — a read-only run runs no node.
         `node "C:/wt/scripts/run.cjs" < "C:/T/prd-agent/r/out/q.json"`,
@@ -10948,7 +10989,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         `X=1 node "${HELPER}" < "C:/T/prd-agent/r/out/q.json"`,
         `node "${HELPER}" < "C:/T/prd-agent/r/out/q.json" "C:/T/prd-agent/r/out/req.json"`,
       ]) assert.strictEqual(bash("rereview", cmd).allow, false, cmd);
-      assert.match(bash("rereview", `node "${HELPER}" < "C:/Users/me/.ssh/id_rsa"`).reason, /review preflight runs as node "<helper>" < "<request file under C:\/T\/prd-agent\/r\/out>"/);
+      assert.match(bash("rereview", `node "${HELPER}" < "C:/Users/me/.ssh/id_rsa"`).reason, /review preflight runs as node "<helper>" \[--request-sha256 <64 hex>\] < "<request file: C:\/T\/prd-agent\/r\/tmp\/creatio-preflight-<16 hex>\.json, or under C:\/T\/prd-agent\/r\/out>"/);
       // Another version of the helper — a plugin updated since the run started — is named, not refused as "reads only".
       assert.match(bash("rereview", `node "C:/Users/me/.claude/plugins/cache/x/creatio-development/1.7.999/skills/creatio-code-review/scripts/rereview-context.cjs" < "C:/T/prd-agent/r/out/q.json"`).reason, /preflight helper is .*1\.7\.142.*not it \(a plugin updated since the run started\?\)/);
       // Not a review, or no preflight in the guard file: no node for a read-only run.
@@ -15258,7 +15299,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ]) bashRefused(command, why);
         // The preflight's node: told the two calls, with this run's helper and payload folder.
         for (const command of ["node --version", `node "C:/T/prd-agent/r/out/run-preflight.cjs"`, `node -e "require('${HINT_HELPER}')"`]) {
-          bashRefused(command, /node runs only the review preflight here, as node "C:\/Users\/me\/\.claude\/plugins\/cache\/x\/creatio-development\/1\.7\.142\/skills\/creatio-code-review\/scripts\/rereview-context\.cjs" < "C:\/T\/prd-agent\/r\/out\/<request>\.json"/);
+          bashRefused(command, /node runs only the review preflight here, as node "C:\/Users\/me\/\.claude\/plugins\/cache\/x\/creatio-development\/1\.7\.142\/skills\/creatio-code-review\/scripts\/rereview-context\.cjs" --request-sha256 <the request's sha256> < "C:\/Users\/me\/AppData\/Roaming\/PR Dashboard\/agent\/runs\/r\/tmp\/creatio-preflight-<its first 16 hex>\.json"/);
         }
         // Without a preflight, node runs nothing at all.
         bashRefused("node --version", /Instead of node: nothing else runs here/, "review", readRun);
@@ -15329,13 +15370,19 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         refusedWith("review", "Glob", { pattern: "*.js", path: "C:/Users/me/.claude/workflows" }, /is outside them\. Agent runs have no named workflows \(nothing from ~\/\.claude\/workflows\)/);
         refusedWith("review", "Glob", { pattern: "~/.claude/workflows/*.js" }, /don't glob under ~\. Agent runs have no named workflows/);
         refusedWith("review", "Workflow", { name: "creatio-code-review-workflow" }, /by its script path — the skill's \*\.workflow\.js, inside C:\/Users\/me\/\.claude\/plugins\/cache\/x\/creatio-development\/1\.7\.142 — not by name/);
-        // The preflight's agent writes its request where TEMP points: told to write it under the payload folder.
-        refusedWith(
-          "rereview",
-          "Write",
-          { file_path: "C:\\Users\\me\\AppData\\Roaming\\PR Dashboard\\agent\\runs\\r\\tmp\\rereview-request.json", content: "{}" },
-          /writes payload files under C:\/T\/prd-agent\/r\/out and nothing else\. The review preflight's request goes there too — node runs only the review preflight here, as node ".*rereview-context\.cjs" < "C:\/T\/prd-agent\/r\/out\/<request>\.json"/,
-        );
+        // The preflight's agent writes its request where TEMP points: any other name there is told the one that works.
+        const usage = /The review preflight's request goes in this run's own temp folder — node runs only the review preflight here, as node ".*rereview-context\.cjs" --request-sha256 <the request's sha256> < "C:\/Users\/me\/AppData\/Roaming\/PR Dashboard\/agent\/runs\/r\/tmp\/creatio-preflight-<its first 16 hex>\.json" \(this run's system temp folder is C:\/Users\/me\/AppData\/Roaming\/PR Dashboard\/agent\/runs\/r\/tmp;/;
+        refusedWith("rereview", "Write", { file_path: "C:\\Users\\me\\AppData\\Roaming\\PR Dashboard\\agent\\runs\\r\\tmp\\rereview-request.json", content: "{}" }, usage);
+        // creatio-development 1.7.225 names the file and says "the system temp directory": a guess at the shared one is told this run's.
+        refusedWith("review", "Write", { file_path: "C:\\Users\\me\\AppData\\Local\\Temp\\creatio-preflight-0123456789abcdef.json", content: "{}" }, usage);
+        // That very file in the run's own temp folder is written — no other name, nothing deeper.
+        const tmpWrite = (file_path) => guard.checkToolUse("review", "Write", { file_path, content: "{}" }, gpr, hintRun);
+        assert.deepStrictEqual(tmpWrite("C:\\Users\\me\\AppData\\Roaming\\PR Dashboard\\agent\\runs\\r\\tmp\\creatio-preflight-0123456789abcdef.json"), { allow: true });
+        for (const f of ["creatio-preflight-0123456789ABCDEF.json", "creatio-preflight-0123.json", "sub/creatio-preflight-0123456789abcdef.json", "creatio-preflight-0123456789abcdef.json.cjs", "../creatio-preflight-0123456789abcdef.json"]) {
+          assert.strictEqual(tmpWrite(`C:/Users/me/AppData/Roaming/PR Dashboard/agent/runs/r/tmp/${f}`).allow, false, f);
+        }
+        const { preflight: _pf, ...hintNoPf } = hintRun;
+        assert.strictEqual(guard.checkToolUse("review", "Write", { file_path: "C:/Users/me/AppData/Roaming/PR Dashboard/agent/runs/r/tmp/creatio-preflight-0123456789abcdef.json", content: "{}" }, gpr, hintNoPf).allow, false, "no preflight, no write there");
         assert.doesNotMatch(refusedWith("review", "Write", { file_path: "C:/wt/src/x.ts", content: "" }, /payload files under/), /preflight/, "a write elsewhere is told nothing about the preflight");
       });
 
