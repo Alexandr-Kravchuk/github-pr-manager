@@ -1176,9 +1176,17 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   (`runTempEnv`: `<runDir>/tmp` as `TEMP`/`TMP`/`TMPDIR`), and
   `checkPreflight` / `preflightReadable` allow exactly: reading that one
   JSON file, reading inside a payload folder right under the run's temp
-  folder, `node <helper> < <request file in the run's payload folder>` and
+  folder, `node <helper> [--request-sha256 <64 hex>] < <request file>` and
   `node <helper> --digest <payload folder>` — paths followed through links,
-  any other `node` call refused. The helper runs `gh` with your login on
+  any other `node` call refused. The request file is in the run's payload
+  folder, or — since creatio-development 1.7.225, whose workflow writes it
+  "to the system temp directory" as `creatio-preflight-<16 hex>.json` and
+  passes the request's digest — exactly that name right under the run's temp
+  folder, which the Write tool may then write too (nothing else there). The
+  digest is passed on to the helper, which refuses a stdin that isn't this
+  request; a Write of that name anywhere else is told the run's temp folder,
+  since the workflow's agent can't read `$TEMP`. Every review aborted on
+  2026-12-02 until this was allowed. The helper runs `gh` with your login on
   whatever PR the request names, so the request is held to the run's own PR
   and the keys the skill sends (`requestProblem`): `pr`, `dryRun`, `fresh`,
   `rereview`, `guidanceDocs`, `task` (text the helper only searches for a

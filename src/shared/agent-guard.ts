@@ -428,8 +428,22 @@ const NAMED_WORKFLOW_HINT =
 function preflightReadable(file: string, p: GuardPreflight, real: RealPath): boolean {
   const list = real(p.installedPlugins);
   if (list && samePath(file, list)) return true;
+  if (isPreflightRequestFile(file, p, real)) return true;
   const rest = underTmp(file, p, real);
   return rest !== null && isPayloadName(rest[0]);
+}
+
+/**
+ * The request file creatio-development 1.7.225's workflow names:
+ * `creatio-preflight-<first 16 hex of the request's sha256>.json`, written
+ * straight into the system temp folder — for an agent run, the run's own.
+ */
+const PREFLIGHT_REQUEST_NAME = /^creatio-preflight-[0-9a-f]{16}\.json$/;
+
+/** Whether `file` is such a request file, right under the run's temp folder. */
+function isPreflightRequestFile(file: string, p: GuardPreflight, real: RealPath): boolean {
+  const rest = underTmp(file, p, real);
+  return rest !== null && rest.length === 1 && PREFLIGHT_REQUEST_NAME.test(rest[0]);
 }
 
 /** Whether `dir` is one of the helper's payload folders itself, right under the run's temp folder. */
@@ -576,21 +590,23 @@ function checkPreflight(command: string, pr: GuardPr | null, run: GuardRun | nul
     if (gitBashPath(w[1]).split("/").pop()?.toLowerCase() !== name) return null;
     return deny(`This run's review preflight helper is ${p.helpers.join(" or ")}; ${w[1]} is not it (a plugin updated since the run started?).`);
   }
-  const shape = `The review preflight runs as node "<helper>" < "<request file under ${run?.outDir ?? "the run's payload folder"}>", or node "<helper>" --digest "<payload folder>" — nothing else.`;
+  const shape = `The review preflight runs as node "<helper>" [--request-sha256 <64 hex>] < "<request file: ${fwdSlash(p.tmpDir)}/creatio-preflight-<16 hex>.json, or under ${run?.outDir ? fwdSlash(run.outDir) : "the run's payload folder"}>", or node "<helper>" --digest "<payload folder>" — nothing else.`;
   if (stdin) {
     const file = shellWords(stdin.file);
-    if ("error" in file || file.words.length !== 1 || w.length !== 2) return deny(shape);
+    // creatio-development 1.7.225 adds --request-sha256: the helper checks its stdin is this run's request.
+    const digest = w.length === 4 && w[2] === "--request-sha256" && /^[0-9a-f]{64}$/.test(w[3]) ? w[3] : null;
+    if ("error" in file || file.words.length !== 1 || (w.length !== 2 && !digest)) return deny(shape);
     const outDir = run?.outDir ? real(run.outDir) : null;
     const req = real(file.words[0]);
-    if (!outDir || !req || !isInsideDir(req, outDir)) return deny(shape);
+    if (!req || !((outDir && isInsideDir(req, outDir)) || isPreflightRequestFile(req, p, real))) return deny(shape);
     const text = requests.read(req);
     const problem = requestProblem(text, pr);
     if (problem) return deny(`The review preflight request is refused: ${problem}.`);
     const copy = text === null ? null : requests.keep(text);
     if (!copy) return deny("The review preflight request couldn't be set aside for node to read.");
     // The helper reads the checked copy, never the file the session can still change.
-    const fwd = (s: string) => s.replace(/\\/g, "/");
-    return { allow: true, command: `node ${shellQuote(fwd(helper))} < ${shellQuote(fwd(copy))}` };
+    const args = digest ? ` --request-sha256 ${digest}` : "";
+    return { allow: true, command: `node ${shellQuote(fwdSlash(helper))}${args} < ${shellQuote(fwdSlash(copy))}` };
   }
   if (w.length === 4 && w[2] === "--digest") {
     const dir = real(w[3]);
@@ -603,11 +619,15 @@ function deny(reason: string): GuardDecision {
   return { allow: false, reason };
 }
 
+function fwdSlash(s: string): string {
+  return s.replace(/\\/g, "/");
+}
+
 /** The review preflight's two calls, with this run's own helper and folders — what a refused attempt at it is told. */
 function preflightUsage(run: GuardRun, p: GuardPreflight): string {
-  const helper = (p.helpers[0] ?? "<helper>").replace(/\\/g, "/");
-  const out = (run.outDir ?? "<the run's payload folder>").replace(/\\/g, "/");
-  return `node runs only the review preflight here, as node "${helper}" < "${out}/<request>.json" (the request written there with the Write tool) or node "${helper}" --digest "<payload folder>" — no other script, no shell around it.`;
+  const helper = fwdSlash(p.helpers[0] ?? "<helper>");
+  const tmp = fwdSlash(p.tmpDir);
+  return `node runs only the review preflight here, as node "${helper}" --request-sha256 <the request's sha256> < "${tmp}/creatio-preflight-<its first 16 hex>.json" (this run's system temp folder is ${tmp}; write the request there with the Write tool) or node "${helper}" --digest "<payload folder>" — no other script, no shell around it.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1822,11 +1842,15 @@ export function checkToolUse(
     // new files in its own folder, nothing in the PR's checkout.
     const outDir = run?.outDir;
     if (outDir && toolName === "Write" && isInsideDir(toolFilePath(input), outDir)) return { allow: true };
-    // The preflight's agent writes its request where its TEMP points — the run's own temp folder, which node may not read from.
+    // The preflight's agent writes its request where its TEMP points — the run's
+    // own temp folder. Since creatio-development 1.7.225 that is the place the
+    // workflow names, so exactly that file may be written there.
     const file = toolFilePath(input);
     const pf = run?.preflight;
+    if (pf && toolName === "Write" && file && isAbsolutePath(file) && isPreflightRequestFile(real(file) ?? file, pf, real)) return { allow: true };
     const tmp = pf ? real(pf.tmpDir) : null;
-    const toTmp = run && pf && tmp && file && isInsideDir(real(file) ?? file, tmp) ? ` The review preflight's request goes there too — ${preflightUsage(run, pf)}` : "";
+    const named = file ? PREFLIGHT_REQUEST_NAME.test(gitBashPath(file).split("/").pop() ?? "") : false;
+    const toTmp = run && pf && tmp && file && (named || isInsideDir(real(file) ?? file, tmp)) ? ` The review preflight's request goes in this run's own temp folder — ${preflightUsage(run, pf)}` : "";
     return deny(outDir ? `This run only reads; it writes payload files under ${outDir} and nothing else.${toTmp}` : "This run only reads; it can't change files.");
   }
   // A drive run edits its own worktree — and writes reply files for its
