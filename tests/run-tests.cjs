@@ -9919,18 +9919,27 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({ prompts: { reviewGroup: v3130 } }).prompts.reviewGroup, cl.DEFAULT_CLAUDE_PROMPTS.reviewGroup);
     });
 
-    test("review prompt: PR #96 can receive authorized REQUEST_CHANGES without a recorded Copilot review", () => {
+    test("review prompts treat pending Copilot review as a readiness note for authorized verdicts", () => {
       const pr = { url: "https://creatio.ghe.com/engineering/usercustom-ai-skills/pull/96" };
-      const copilotReadiness = /Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES\. Treat it as a PR readiness note, not a reason to keep the verdict in chat\./;
-      for (const kind of ["review", "codexReview"]) {
-        const prompt = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: true });
-        assert.match(prompt, copilotReadiness, kind);
-        assert.match(prompt, /A request-changes verdict needs a Blocker or a high-confidence Major/);
-        assert.match(prompt, /Bind the GitHub review to the verified head SHA with commit_id/);
-        assert.match(prompt, /Keep other verdicts in chat/);
+      const copilotReadiness = /Treat pending, missing, or unverified Copilot Code Review as a PR readiness note\. It does not block an otherwise eligible, authorized APPROVE or REQUEST_CHANGES\./;
+      const renderers = {
+        Claude: (consent) => cl.renderClaudePrompt({}, "review", pr, consent),
+        Codex: (consent) => cl.renderClaudePrompt({}, "codexReview", pr, consent),
+        "Review all in Codex": cl.codexGroupReviewInstructions,
+      };
+      for (const [name, render] of Object.entries(renderers)) {
+        const approveOnly = render({ autoApproveReviews: true, autoRequestChangesReviews: false });
+        assert.match(approveOnly, copilotReadiness, name);
+        assert.match(approveOnly, /Settings: APPROVE for an eligible approve verdict\./, name);
+        assert.match(approveOnly, /An approve verdict is eligible only with no Blocker and no Major of any confidence/, name);
+        assert.match(approveOnly, /Bind the GitHub review to the verified head SHA with commit_id/, name);
 
-        const approveOnly = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: false });
-        assert.doesNotMatch(approveOnly, copilotReadiness, kind);
+        const requestChangesOnly = render({ autoApproveReviews: false, autoRequestChangesReviews: true });
+        assert.match(requestChangesOnly, copilotReadiness, name);
+        assert.match(requestChangesOnly, /A request-changes verdict needs a Blocker or a high-confidence Major/, name);
+
+        const commentOnly = render({ autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: true });
+        assert.doesNotMatch(commentOnly, /Copilot Code Review/, name);
       }
     });
 

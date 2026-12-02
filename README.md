@@ -181,7 +181,9 @@ host, with the exact `gh auth login` command if not.
 **Settings → Integrations → Claude** has three independent switches under
 **Automatic review publication**. They authorize **Approve** and **Request
 changes** under your GitHub account for reviews launched by PR Dashboard with
-Claude or Codex. **Approve** starts on. **Request changes** and **Review
+Claude or Codex. A pending, missing, or unverified Copilot Code Review is a
+readiness note and does not block an otherwise eligible, authorized verdict.
+**Approve** starts on. **Request changes** and **Review
 comments with inline findings** start off. The inline findings switch permits
 a **Comment** review for other verdicts. Saved settings keep their values.
 Turn a switch off to revoke its permission for new launches. The built-in Agent
