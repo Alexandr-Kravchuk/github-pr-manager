@@ -9313,8 +9313,17 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({ autoRequestChangesReviews: true }).autoRequestChangesReviews, true);
       assert.strictEqual(
         cl.claudeDesktopUrl("/Users/me/my repo", "/drive-pr-green https://x/pull/1?a=b&c"),
-        "claude://code/new?q=%2Fdrive-pr-green%20https%3A%2F%2Fx%2Fpull%2F1%3Fa%3Db%26c&folder=%2FUsers%2Fme%2Fmy%20repo",
+        "claude://code/new?q=Use%20the%20%2Fdrive-pr-green%20skill%3A%20https%3A%2F%2Fx%2Fpull%2F1%3Fa%3Db%26c&folder=%2FUsers%2Fme%2Fmy%20repo",
       );
+      // Desktop turns a leading "/" of a linked prompt into "/ ", so the command is named in words.
+      assert.strictEqual(
+        cl.desktopPrompt("/creatio-code-review https://x/pull/1 Run dry."),
+        "Use the /creatio-code-review skill: https://x/pull/1 Run dry.",
+      );
+      assert.strictEqual(cl.desktopPrompt("/usercustom-dev:pr-first-look https://x/pull/1"), "Use the /usercustom-dev:pr-first-look skill: https://x/pull/1");
+      assert.strictEqual(cl.desktopPrompt("/drive-pr-close"), "Use the /drive-pr-close skill.");
+      assert.strictEqual(cl.desktopPrompt("https://x/pull/1"), "https://x/pull/1");
+      assert.strictEqual(cl.desktopPrompt("Review /a then"), "Review /a then");
       assert.strictEqual(
         cl.codexAppUrl(["C:", "Projects", "my repo"].join(String.fromCharCode(92)), "Review https://x/pull/1?a=b&c"),
         "codex://threads/new?path=C%3A%5CProjects%5Cmy%20repo&prompt=Review%20https%3A%2F%2Fx%2Fpull%2F1%3Fa%3Db%26c",
@@ -9535,7 +9544,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.match(opened[1], /\/drive-pr-green /);
         const explained = await launcher.launchClaude(blocked, settings, { trackComments: true, openUrl, kind: "explain" });
         assert.strictEqual(explained.ok && explained.kind, "explain");
-        assert.match(opened[2], /\/usercustom-dev:pr-first-look https:\/\/github\.com\/acme\/widgets\/pull\/7 .*do not send a letter/);
+        assert.match(opened[2], /^claude:\/\/code\/new\?q=Use the \/usercustom-dev:pr-first-look skill: https:\/\/github\.com\/acme\/widgets\/pull\/7 .*do not send a letter/);
         const notMine = { ...blocked, roles: ["reviewer"] };
         const refused = await launcher.launchClaude(notMine, settings, { trackComments: true, openUrl, kind: "close" });
         assert.strictEqual(refused.ok, false);

@@ -538,7 +538,20 @@ export function terminalScript(app: "iterm" | "terminal", command: string): stri
  * https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link
  */
 export function claudeDesktopUrl(dir: string, prompt: string): string {
-  return `claude://code/new?q=${encodeURIComponent(prompt)}&folder=${encodeURIComponent(dir)}`;
+  return `claude://code/new?q=${encodeURIComponent(desktopPrompt(prompt))}&folder=${encodeURIComponent(dir)}`;
+}
+
+/**
+ * Desktop never lets a link run a slash command: a `q` that starts with "/"
+ * lands in the composer as "/ name …", a broken command the model reads as
+ * text. So a leading command is named in words instead — the session still
+ * runs that skill by its name, and the composer shows no stray space.
+ * A terminal launch keeps the real command.
+ */
+export function desktopPrompt(prompt: string): string {
+  const m = /^\/([\w:.-]+)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
+  if (!m) return prompt;
+  return m[2] ? `Use the /${m[1]} skill: ${m[2]}` : `Use the /${m[1]} skill.`;
 }
 
 /**
