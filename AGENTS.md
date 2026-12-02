@@ -117,8 +117,10 @@ Three layers:
   pill (`WaitsForBadge`), the agent's idle reason and the Board's hold
   (`MERGE_HOLDS`' `dependency`, first) name it; a host
   whose schema has no `stack` field is read again without it and remembered for
-  the app run. The stack badge's menu is portalled to <body> because table
-  cells clip with `overflow-hidden`), `view-mode.ts` (the four
+  the app run. The stack badge and Claude split buttons use `useAnchoredMenu`
+  and portal their menus to <body> so table cells cannot clip them. The menu
+  opens above its button when it needs more space and scrolls within the
+  window when neither side fits), `view-mode.ts` (the four
   display variants behind the header's Finder-style switch — `roomy` cards,
   `cozy` table, `compact` tiles, `board` (the PR agent's work by state) — with
   the guard that validates the persisted
@@ -151,15 +153,25 @@ Three layers:
   that starts one nested session per PR awaiting your review through Claude
   Desktop's `start_session` tool and sums their reports up; nesting only
   exists in Desktop, so with a terminal the item is disabled and says why).
-  Both send only the kind, the key and the PR ids; main picks the PRs again
+  "Review all in Codex" opens one Codex Desktop draft using the same
+  `isReviewDue` filter across the entire group. After the user sends the
+  draft, the parent gives each Codex subagent its PR, checkout when found,
+  and the shared publication rules (`codexGroupReviewInstructions`).
+  Each subagent reviews read-only, then submits its own eligible verdict
+  or COMMENT review if the matching opt-in is on. If the head changed
+  or the reviewer already reviewed it, the subagent skips publication.
+  The parent collects the outcomes, skip reasons and review links in its
+  chat. If the encoded link exceeds the
+  Windows limit, the draft reads the assignment from a temporary JSON file.
+  All three send only the kind, the key and the PR ids; main picks the PRs again
   (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
   and runs in the checkout of the repository most of them belong to; Review
   all also names, for each PR from another repository, that PR's own
   checkout (`in <folder>:`, started through `start_session`'s `cwd`), since a
   review in a foreign folder loads that folder's CLAUDE.md as its rules and
   searches the wrong code. The parent passes the saved publication permission
-  verbatim to each review session via `{permission}`. Single Claude and Codex
-  review launches and Review all share three explicit opt-ins under Settings →
+  verbatim to each Claude review session via `{permission}`. Single and group
+  review launches in Claude and Codex share three explicit opt-ins under Settings →
   Integrations → Claude. Each defaults off. The APPROVE and REQUEST_CHANGES
   switches authorize their own verdicts. An APPROVE needs no Blocker or Major
   of any confidence, and a low-confidence Major backs REQUEST_CHANGES only
@@ -173,8 +185,8 @@ Three layers:
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
   (`REVIEW_DRY_RUN`), and Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
-  reporting or publishing. If it moved, the session reviews the new head and
-  checks again. Publication is bound to the verified SHA with `commit_id`
+  reporting or publishing. If it moved, a single review or Claude group
+  review checks the new head again. Publication is bound to the verified SHA with `commit_id`
   and skips duplicate reviews on that head. The PR agent reads the approval
   and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT

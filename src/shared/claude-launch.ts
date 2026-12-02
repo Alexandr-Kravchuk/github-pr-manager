@@ -93,7 +93,10 @@ export function claudeMenuTarget(
  */
 export type GroupLaunchKind = "explain" | "review";
 
-export const GROUP_LAUNCH_KINDS: readonly GroupLaunchKind[] = ["explain", "review"];
+/** Codex group launches are outside the Claude session scanner. */
+export type GroupLaunchAction = GroupLaunchKind | "codexReview";
+
+export const GROUP_LAUNCH_KINDS: readonly GroupLaunchAction[] = ["explain", "review", "codexReview"];
 
 /** A prompt template's key: one per PR launch kind, plus one per group launch kind. */
 export type ClaudePromptKey = ClaudeLaunchKind | "explainGroup" | "reviewGroup";
@@ -138,21 +141,30 @@ export function reviewConsentFor(
 const REVIEW_DRY_RUN =
   "Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment.";
 
-const RECHECK_REVIEW_HEAD =
-  "Record the head SHA you review and fetch the current head again before reporting or publishing. " +
+const VERIFY_REVIEW_HEAD =
+  "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
+
+const RECHECK_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
   "If the head changed, review the new head and recheck it. If you cannot verify a review of the current head, stop and report that in chat.";
+
+const STOP_ON_MOVED_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
+  "If the head changed or cannot be verified, skip publication and report the reason to the parent session.";
 
 const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
 /** Explicit publication permission from saved user settings, shared by both launchers. */
-function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewInstruction: string): string {
+function reviewPublicationInstruction(
+  consent: ReviewPublicationConsent,
+  reviewInstruction: string,
+  headInstruction = RECHECK_REVIEW_HEAD,
+): string {
   const allowed: string[] = [];
   if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
   if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES for a request-changes verdict");
   if (consent.autoCommentReviews) allowed.push("COMMENT with inline findings for other verdicts");
-  const review = reviewInstruction + " " + RECHECK_REVIEW_HEAD;
+  const review = reviewInstruction + " " + headInstruction;
   if (allowed.length === 0) {
     return review + " Report in chat. The user has disabled automatic GitHub review publication. " +
       "Wait for explicit permission in this session before posting.";
@@ -178,6 +190,11 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewI
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +
     "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
     "Link the submitted review in chat.";
+}
+
+/** Group subagents share the single-review publication rules and report a moved head to the parent. */
+export function codexGroupReviewInstructions(consent: ReviewPublicationConsent): string {
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD);
 }
 
 /**
@@ -383,15 +400,16 @@ export const JIRA_KEY_RE = new RegExp(`^${JIRA_KEY_PATTERN}$`);
 /**
  * The PRs a group launch takes, or null when the heading offers it none. Only
  * a Jira-key group (by issue or by parent task — the "Other" bucket and a
- * repository have no task); the first `MAX_GROUP_PRS` in the order shown.
+ * repository have no task). Claude takes the first `MAX_GROUP_PRS` in the
+ * order shown. Codex takes the entire eligible group.
  *  - `explain`: the open ones, drafts left out since nobody reviews them yet;
  *    at least two — one PR has its own Explain;
- *  - `review`: the ones your review is due on (`isReviewDue`, the card's
+ *  - `review` and `codexReview`: the ones your review is due on (`isReviewDue`, the card's
  *    "Review" and the `To review` segment), so it never reviews your own PR,
  *    a draft or one nobody asked you about; at least one.
  */
 export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" | "myReReviewDue" | "source">>(
-  kind: GroupLaunchKind,
+  kind: GroupLaunchAction,
   key: string,
   all: readonly T[],
 ): T[] | null {
@@ -399,7 +417,8 @@ export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" |
   // A Jira group can hold Upsource reviews; Claude reads GitHub PRs only.
   const prs = all.filter((p) => p.source !== "upsource");
   const picked = kind === "explain" ? prs.filter((p) => !p.isDraft) : prs.filter(isReviewDue);
-  return picked.length >= (kind === "explain" ? 2 : 1) ? picked.slice(0, MAX_GROUP_PRS) : null;
+  if (picked.length < (kind === "explain" ? 2 : 1)) return null;
+  return kind === "codexReview" ? picked : picked.slice(0, MAX_GROUP_PRS);
 }
 
 /** The integration is opt-in: nothing on the cards until it is switched on. */
@@ -451,9 +470,10 @@ export function renderClaudePrompt(
 ): string {
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
-  return consent && (kind === "review" || kind === "codexReview")
-    ? prompt + " " + reviewPublicationInstruction(consent, kind === "codexReview" ? CODEX_READ_ONLY_REVIEW : REVIEW_DRY_RUN)
-    : prompt;
+  if (!consent) return prompt;
+  if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
+  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
+  return prompt;
 }
 
 /** POSIX shell single-quoting: safe for any text, including quotes. */
