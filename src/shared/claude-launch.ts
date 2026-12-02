@@ -110,6 +110,7 @@ export const GROUP_PROMPT_KEY: Record<GroupLaunchKind, "explainGroup" | "reviewG
 const NO_REVIEW_PUBLICATION: ReviewPublicationConsent = {
   autoApproveReviews: false,
   autoRequestChangesReviews: false,
+  autoCommentReviews: false,
 };
 
 /**
@@ -124,7 +125,11 @@ export function reviewConsentFor(
 ): ReviewPublicationConsent {
   const eligible = prs.every((pr) => !pr.isDraft && !pr.roles.includes("author"));
   return eligible
-    ? { autoApproveReviews: consent.autoApproveReviews, autoRequestChangesReviews: consent.autoRequestChangesReviews }
+    ? {
+        autoApproveReviews: consent.autoApproveReviews,
+        autoRequestChangesReviews: consent.autoRequestChangesReviews,
+        autoCommentReviews: consent.autoCommentReviews,
+      }
     : NO_REVIEW_PUBLICATION;
 }
 
@@ -136,39 +141,60 @@ export function reviewConsentFor(
 const REVIEW_DRY_RUN =
   "Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment.";
 
+const VERIFY_REVIEW_HEAD =
+  "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
+
+const RECHECK_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
+  "If the head changed, review the new head and recheck it. If you cannot verify a review of the current head, stop and report that in chat.";
+
+const STOP_ON_MOVED_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
+  "If the head changed or cannot be verified, skip publication and report the reason to the parent session.";
+
 const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
-/** Explicit publication permission from a saved user setting, shared by both launchers. */
-function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewInstruction: string): string {
+/** Explicit publication permission from saved user settings, shared by both launchers. */
+function reviewPublicationInstruction(
+  consent: ReviewPublicationConsent,
+  reviewInstruction: string,
+  headInstruction = RECHECK_REVIEW_HEAD,
+): string {
   const allowed: string[] = [];
   if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
   if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES for a request-changes verdict");
+  if (consent.autoCommentReviews) allowed.push("COMMENT with inline findings for other verdicts");
+  const review = reviewInstruction + " " + headInstruction;
   if (allowed.length === 0) {
-    return reviewInstruction + " Report in chat. The user has disabled automatic GitHub review publication. " +
+    return review + " Report in chat. The user has disabled automatic GitHub review publication. " +
       "Wait for explicit permission in this session before posting.";
   }
-  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + reviewInstruction +
-    " Then decide the verdict yourself by the rules below, even if the review suggests approve (minor issues). " +
-    "Submit one formal review with the findings only if its verdict is authorized for this PR. " +
-    "Keep other verdicts in chat. Follow any explicit chat-only instruction, review policy and tool permissions. " +
-    "An approve verdict is eligible only with no Blocker and no Major of any confidence: a low-confidence Major you did not check " +
-    "still blocks the APPROVE. " +
-    "A request-changes verdict needs a Blocker or a high-confidence Major; a low-confidence Major counts only once it is checked " +
-    "against the code, on a stand or by a test — unchecked, ask it as a question in chat. " +
+  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + review +
+    " Decide the verdict yourself, even if the review suggests approve (minor issues). " +
+    "Follow explicit chat-only instructions, review policy and tool permissions. " +
+    (consent.autoApproveReviews
+      ? "An approve verdict is eligible only with no Blocker and no Major of any confidence. "
+      : "") +
     (consent.autoRequestChangesReviews
-      ? "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
+      ? "A request-changes verdict needs a Blocker or a high-confidence Major. A low-confidence Major counts only once it is checked " +
+        "against the code, on a stand or by a test. If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors " +
+        "out of the published review and ask about them as questions in chat. " +
+        "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
         "Treat it as a PR readiness note, not a reason to keep the verdict in chat. "
       : "") +
-    "Skip your own PRs, drafts and duplicate reviews on the same head. Verify the current head is the commit you reviewed, " +
-    "bind the GitHub review to that SHA with commit_id, and never APPROVE once the PR has a newer commit than the one you " +
-    "reviewed: report that in chat instead. Link the submitted review in chat.";
+    "If the verdict is an authorized, eligible APPROVE or REQUEST_CHANGES, submit one formal review with that event. " +
+    (consent.autoCommentReviews
+      ? "Otherwise publish one COMMENT review with a non-empty verdict summary. Put each Blocker and Major on its line as an inline comment, " +
+        "and ask each unchecked low-confidence Major as a question. "
+      : "Keep other verdicts in chat. ") +
+    "Skip your own PRs, drafts and duplicate reviews on the same head. " +
+    "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
+    "Link the submitted review in chat.";
 }
 
-/** The same review and publication instructions for a single Codex review or a group subagent. */
-export function codexReviewInstructions(consent: ReviewPublicationConsent): string {
-  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
+/** Group subagents share the single-review publication rules and report a moved head to the parent. */
+export function codexGroupReviewInstructions(consent: ReviewPublicationConsent): string {
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD);
 }
 
 /**
@@ -445,7 +471,7 @@ export function renderClaudePrompt(
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
   if (!consent) return prompt;
-  if (kind === "codexReview") return prompt + " " + codexReviewInstructions(consent);
+  if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
   if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
   return prompt;
 }

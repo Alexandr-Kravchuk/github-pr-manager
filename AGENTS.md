@@ -156,10 +156,12 @@ Three layers:
   "Review all in Codex" opens one Codex Desktop draft using the same
   `isReviewDue` filter across the entire group. After the user sends the
   draft, the parent gives each Codex subagent its PR, checkout when found,
-  and the same publication instructions as a single Codex review
-  (`codexReviewInstructions`). Each subagent reviews read-only, then submits
-  its own eligible verdict if the matching opt-in is on. The parent collects
-  the outcomes and review links in its chat. If the encoded link exceeds the
+  and the shared publication rules (`codexGroupReviewInstructions`).
+  Each subagent reviews read-only, then submits its own eligible verdict
+  or COMMENT review if the matching opt-in is on. If the head changed
+  or the reviewer already reviewed it, the subagent skips publication.
+  The parent collects the outcomes, skip reasons and review links in its
+  chat. If the encoded link exceeds the
   Windows limit, the draft reads the assignment from a temporary JSON file.
   All three send only the kind, the key and the PR ids; main picks the PRs again
   (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
@@ -169,20 +171,24 @@ Three layers:
   review in a foreign folder loads that folder's CLAUDE.md as its rules and
   searches the wrong code. The parent passes the saved publication permission
   verbatim to each Claude review session via `{permission}`. Single and group
-  review launches in Claude and Codex use the same two explicit opt-ins under Settings →
-  Integrations → Claude. Both default to chat and each applies to its own
-  formal verdict on the reviewed head; a grant also carries what makes a
-  verdict eligible (an APPROVE only with no Blocker and no Major of any
-  confidence and only while the reviewed commit is the head; a low-confidence
-  Major backs REQUEST_CHANGES only once checked), and your own PR or a draft
-  never carries one (`reviewConsentFor`, the one rule for a single launch and
-  for Review all, where a draft or your PR among the group takes it away). The
-  switches show in Settings with Claude sessions off too, since the PR agent
-  reads them. Every such launch keeps the review read-only regardless of the
-  opt-ins. Claude runs the review workflow with `dryRun: true` (`REVIEW_DRY_RUN`).
-  Codex uses its installed `creatio-code-review` skill without calling the
-  Claude Code Workflow (`CODEX_READ_ONLY_REVIEW`). The session then applies
-  the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
+  review launches in Claude and Codex share three explicit opt-ins under Settings →
+  Integrations → Claude. Each defaults off. The APPROVE and REQUEST_CHANGES
+  switches authorize their own verdicts. An APPROVE needs no Blocker or Major
+  of any confidence, and a low-confidence Major backs REQUEST_CHANGES only
+  once checked. When another finding justifies REQUEST_CHANGES, unchecked
+  low-confidence Majors are questions in chat. Other verdicts go to chat
+  unless the separate switch for review comments with inline findings is on.
+  That switch authorizes one `COMMENT` review with inline Blocker and Major
+  findings and unchecked low-confidence Majors phrased as questions.
+  Your own PRs and drafts carry
+  no publication permission (`reviewConsentFor`, also used for Review all).
+  Every launch keeps the review itself read-only. Claude uses `dryRun: true`
+  (`REVIEW_DRY_RUN`), and Codex uses its installed `creatio-code-review` skill
+  (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
+  reporting or publishing. If it moved, a single review or Claude group
+  review checks the new head again. Publication is bound to the verified SHA with `commit_id`
+  and skips duplicate reviews on that head. The PR agent reads the approval
+  and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure), and an
   On re-approval without the Approve opt-in waits as an offer; a Publish or

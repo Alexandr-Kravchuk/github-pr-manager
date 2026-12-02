@@ -7,7 +7,7 @@ import path from "node:path";
 import {
   claudeDesktopUrl,
   codexAppUrl,
-  codexReviewInstructions,
+  codexGroupReviewInstructions,
   normalizeRemote,
   claudeKindsFor,
   launchProgram,
@@ -300,7 +300,7 @@ async function openCodexGroup(
     "The parent session only delegates, waits, and summarizes. Wait for every subagent and summarize each PR's findings, verdict, and link to its submitted review or why it stayed in chat.",
   ].join("\n");
   const assignment = JSON.stringify({
-    reviewInstructions: codexReviewInstructions(consent),
+    reviewInstructions: codexGroupReviewInstructions(consent),
     prs: prs.map(({ url }, index) => ({ url, checkout: checkouts[index] })),
   });
   // A fenced block keeps the Codex composer from linkifying URLs inside the JSON.
