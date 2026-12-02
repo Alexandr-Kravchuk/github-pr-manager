@@ -148,12 +148,15 @@ function reviewPublicationInstruction(consent: ReviewPublicationConsent, reviewI
   }
   return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + reviewInstruction +
     " Then decide the verdict yourself by the rules below, even if the review suggests approve (minor issues). " +
-    "Submit one formal review with the findings only if its verdict is authorized for this PR. " +
-    "Keep other verdicts in chat. Follow any explicit chat-only instruction, review policy and tool permissions. " +
+    "Submit one formal review with the findings: its event is the verdict when that verdict is authorized above and eligible, " +
+    "otherwise COMMENT — an unchecked low-confidence Major, a Major that blocks the APPROVE without grounds for REQUEST_CHANGES, " +
+    "or a verdict whose switch is off all go out as one COMMENT review, never only in chat. " +
+    "Put each Blocker and Major on its line as an inline comment, and ask each unchecked low-confidence Major as a question. " +
+    "Follow any explicit chat-only instruction, review policy and tool permissions. " +
     "An approve verdict is eligible only with no Blocker and no Major of any confidence: a low-confidence Major you did not check " +
     "still blocks the APPROVE. " +
     "A request-changes verdict needs a Blocker or a high-confidence Major; a low-confidence Major counts only once it is checked " +
-    "against the code, on a stand or by a test — unchecked, ask it as a question in chat. " +
+    "against the code, on a stand or by a test — unchecked, it is a question in the COMMENT review. " +
     (consent.autoRequestChangesReviews
       ? "Missing or unverified Copilot Code Review alone does not block an otherwise authorized REQUEST_CHANGES. " +
         "Treat it as a PR readiness note, not a reason to keep the verdict in chat. "

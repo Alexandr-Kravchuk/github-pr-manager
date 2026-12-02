@@ -161,7 +161,14 @@ Three layers:
   opt-ins. Claude runs the review workflow with `dryRun: true` (`REVIEW_DRY_RUN`).
   Codex uses its installed `creatio-code-review` skill without calling the
   Claude Code Workflow (`CODEX_READ_ONLY_REVIEW`). The session then applies
-  the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
+  the same publication rules to its own verdict. With either switch on, a
+  verdict that is not an authorized, eligible APPROVE or REQUEST_CHANGES — an
+  unchecked low-confidence Major, a Major that blocks APPROVE without grounds
+  for REQUEST_CHANGES, a verdict whose switch is off — goes out as one
+  `COMMENT` review bound to the reviewed head (inline comments for Blocker and
+  Major, an unchecked low-confidence Major as a question), never only in chat
+  — the agent's `consentHeld` does the same. With both switches off nothing is
+  posted. The PR agent reads the same two opt-ins: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure), and an
   On re-approval without the Approve opt-in waits as an offer; a Publish or

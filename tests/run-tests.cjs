@@ -9753,6 +9753,17 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             assert.strictEqual(prompt.includes("a low-confidence Major you did not check still blocks the APPROVE"), rules);
             assert.strictEqual(prompt.includes("a low-confidence Major counts only once it is checked"), rules);
             assert.strictEqual(prompt.includes("never APPROVE once the PR has a newer commit than the one you reviewed"), rules);
+            // creatio-ui#4616: a verdict neither switch authorizes (an unchecked medium/low-confidence
+            // Major) goes out as one COMMENT review bound to the head, never stays in chat only.
+            assert.strictEqual(prompt.includes("otherwise COMMENT"), rules);
+            assert.strictEqual(prompt.includes("an unchecked low-confidence Major, a Major that blocks the APPROVE without grounds for REQUEST_CHANGES, or a verdict whose switch is off all go out as one COMMENT review, never only in chat"), rules);
+            assert.strictEqual(prompt.includes("ask each unchecked low-confidence Major as a question"), rules);
+            assert.ok(!prompt.includes("Keep other verdicts in chat"), "the chat-only fallback is gone");
+            // Both switches off: nothing is posted, the COMMENT fallback included.
+            if (!rules) {
+              assert.match(prompt, /Report in chat\. The user has disabled automatic GitHub review publication/);
+              assert.doesNotMatch(prompt, /COMMENT/);
+            }
           }
         }
       }
@@ -9774,7 +9785,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.match(prompt, copilotReadiness, kind);
         assert.match(prompt, /A request-changes verdict needs a Blocker or a high-confidence Major/);
         assert.match(prompt, /Verify the current head is the commit you reviewed, bind the GitHub review to that SHA with commit_id/);
-        assert.match(prompt, /Submit one formal review with the findings only if its verdict is authorized/);
+        assert.match(prompt, /Submit one formal review with the findings: its event is the verdict when that verdict is authorized above and eligible, otherwise COMMENT/);
 
         const approveOnly = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: false });
         assert.doesNotMatch(approveOnly, copilotReadiness, kind);
@@ -9816,6 +9827,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(approving, /APPROVE for an eligible approve verdict/);
       assert.doesNotMatch(approving, /REQUEST_CHANGES for a request-changes verdict/);
       assert.match(approving, /commit_id/);
+      // Review all carries the same COMMENT fallback through {permission}.
+      assert.match(approving, /go out as one COMMENT review, never only in chat/);
+      assert.doesNotMatch(defaultReview, /COMMENT/);
       const customReview = cl.renderGroupPrompt({ reviewGroup: "Review {key}: {prompts}" }, "review", "ENG-7", prs, [], consent);
       assert.match(customReview, /Append this authorization statement verbatim/);
       assert.match(customReview, /APPROVE for an eligible approve verdict/);
