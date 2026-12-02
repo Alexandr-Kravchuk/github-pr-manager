@@ -117,8 +117,10 @@ Three layers:
   pill (`WaitsForBadge`), the agent's idle reason and the Board's hold
   (`MERGE_HOLDS`' `dependency`, first) name it; a host
   whose schema has no `stack` field is read again without it and remembered for
-  the app run. The stack badge's menu is portalled to <body> because table
-  cells clip with `overflow-hidden`), `view-mode.ts` (the four
+  the app run. The stack badge and Claude split buttons use `useAnchoredMenu`
+  and portal their menus to <body> so table cells cannot clip them. The menu
+  opens above its button when it needs more space and scrolls within the
+  window when neither side fits), `view-mode.ts` (the four
   display variants behind the header's Finder-style switch — `roomy` cards,
   `cozy` table, `compact` tiles, `board` (the PR agent's work by state) — with
   the guard that validates the persisted

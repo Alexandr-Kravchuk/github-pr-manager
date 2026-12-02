@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+const MENU_GAP = 4;
+const VIEWPORT_MARGIN = 8;
 
 /**
  * Open/close state of a small menu hung under a button and portalled to
- * <body> at a fixed position — the table's cells clip with `overflow-hidden`,
- * so a menu rendered in place would be cut to the cell. It closes on a click
- * outside the button and the menu, on Escape, and on scroll or resize, since a
- * fixed menu would otherwise drift away from its button.
+ * <body> at a fixed position so table cells cannot clip it. The menu opens
+ * above the button if it needs more space and scrolls when space is limited.
+ * Outside clicks, Escape, page scroll and resize dismiss it.
  */
 export function useAnchoredMenu<B extends HTMLElement = HTMLButtonElement>(widthPx: number) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [opensAbove, setOpensAbove] = useState(false);
   const buttonRef = useRef<B>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setAnchor(null), []);
@@ -16,6 +19,25 @@ export function useAnchoredMenu<B extends HTMLElement = HTMLButtonElement>(width
     () => setAnchor((prev) => (prev ? null : (buttonRef.current?.getBoundingClientRect() ?? null))),
     [],
   );
+
+  const belowTop = anchor ? anchor.bottom + MENU_GAP : 0;
+  const aboveBottom = anchor ? window.innerHeight - anchor.top + MENU_GAP : 0;
+  const spaceBelow = Math.max(0, window.innerHeight - belowTop - VIEWPORT_MARGIN);
+  const spaceAbove = Math.max(0, window.innerHeight - aboveBottom - VIEWPORT_MARGIN);
+  const width = Math.min(widthPx, Math.max(0, window.innerWidth - 2 * VIEWPORT_MARGIN));
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!anchor || !menu) return;
+    const measure = () => {
+      const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+      setOpensAbove(height > spaceBelow && spaceAbove > spaceBelow);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(menu);
+    return () => observer.disconnect();
+  }, [anchor, width, spaceAbove, spaceBelow]);
 
   useEffect(() => {
     if (!anchor) return;
@@ -27,25 +49,32 @@ export function useAnchoredMenu<B extends HTMLElement = HTMLButtonElement>(width
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      close();
+    };
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", onPointer);
       document.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
   }, [anchor, close]);
 
-  // Kept inside the window: shifted left when it would run off the right edge.
   const style = anchor
     ? {
         position: "fixed" as const,
-        top: anchor.bottom + 4,
-        left: Math.max(8, Math.min(anchor.left, window.innerWidth - widthPx - 8)),
-        width: widthPx,
+        top: opensAbove ? undefined : belowTop,
+        bottom: opensAbove ? aboveBottom : undefined,
+        left: Math.max(VIEWPORT_MARGIN, Math.min(anchor.left, window.innerWidth - width - VIEWPORT_MARGIN)),
+        width,
+        maxHeight: opensAbove ? spaceAbove : spaceBelow,
+        overflowY: "auto" as const,
+        overscrollBehavior: "contain" as const,
       }
     : undefined;
 
