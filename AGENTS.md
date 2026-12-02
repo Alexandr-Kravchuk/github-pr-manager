@@ -149,7 +149,9 @@ Three layers:
   searches the wrong code. The parent passes the saved publication permission
   verbatim to each review session via `{permission}`. Single Claude and Codex
   review launches use the same two explicit opt-ins under Settings →
-  Integrations → Claude. Both default to chat and each applies to its own
+  Integrations → Claude. Approve defaults to on (the workflow approved a clean
+  review by default before the switch; a saved value stands, only a missing
+  one takes the default), Request changes to chat, and each applies to its own
   formal verdict on the reviewed head; a grant also carries what makes a
   verdict eligible (an APPROVE only with no Blocker and no Major of any
   confidence and only while the reviewed commit is the head; a low-confidence

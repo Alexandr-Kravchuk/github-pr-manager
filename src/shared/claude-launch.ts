@@ -393,7 +393,10 @@ export const DEFAULT_CLAUDE_SETTINGS: ClaudeSettings = {
   prompts: { ...DEFAULT_CLAUDE_PROMPTS },
   agentPrompts: { ...DEFAULT_AGENT_PROMPTS },
   terminal: "auto",
-  ...NO_REVIEW_PUBLICATION,
+  // Approve is on until switched off: the review workflow approved a clean
+  // review by default before the switch existed, and a launch is yours to send.
+  autoApproveReviews: true,
+  autoRequestChangesReviews: false,
 };
 
 export const CLAUDE_LAUNCH_LABEL: Record<ClaudeLaunchKind, string> = {

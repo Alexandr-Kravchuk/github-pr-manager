@@ -181,8 +181,10 @@ host, with the exact `gh auth login` command if not.
 **Settings → Integrations → Claude** has two independent switches under
 **Automatic review publication**. They authorize **Approve** and **Request
 changes** under your GitHub account for reviews launched by PR Dashboard with
-Claude or Codex. Both start off. Enable an event once and it applies to future
-launches. Turn it off again to revoke it for new launches. The built-in Agent
+Claude or Codex. **Approve** starts on — the review workflow approved a clean
+review by default before the switch existed — and **Request changes** starts
+off. A switch you saved keeps its value; turn one off to revoke it for new
+launches. The built-in Agent
 checks the same switches before it publishes a formal verdict automatically:
 without its switch, a verdict goes out as a comment with a note, and an
 automatic re-approval waits for your click. An explicit manual Publish still

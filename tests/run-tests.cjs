@@ -2063,11 +2063,11 @@ test("validateSettings: jira with invalid baseUrl throws", () =>
   test("keepUnknownSettings: the retired Review all approve flag is not carried into a save, nor read as the new consent", () => {
     const previous = { hosts: [], claude: { reviewGroupApprove: true, laterField: 1 } };
     const stored = cfg.toStoredSettings(cfg.validateSettings(previous));
-    assert.strictEqual(stored.claude.autoApproveReviews, false, "the group-only flag does not become the wider opt-in");
+    assert.strictEqual(stored.claude.autoApproveReviews, true, "the group-only flag is not read: a missing switch takes the default");
     const out = cfg.keepUnknownSettings(previous, stored);
     assert.ok(!("reviewGroupApprove" in out.claude), "dropped through the default retired list");
     assert.strictEqual(out.claude.laterField, 1, "an unknown field is still kept");
-    assert.deepStrictEqual([out.claude.autoApproveReviews, out.claude.autoRequestChangesReviews], [false, false]);
+    assert.deepStrictEqual([out.claude.autoApproveReviews, out.claude.autoRequestChangesReviews], [true, false]);
   });
 
   test("keepUnknownSettings: nothing usable on disk leaves the save as it is", () => {
@@ -9304,12 +9304,14 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(cfg.validateClaude({ terminal: "iterm" }).terminal, "iterm");
       assert.strictEqual(cfg.validateClaude({ terminal: "xterm" }).terminal, "auto");
       assert.strictEqual(cfg.validateClaude({ terminal: "desktop" }).terminal, "desktop");
-      // Formal review consent is opt-in, separately for each verdict.
-      assert.strictEqual(cfg.validateClaude({}).autoApproveReviews, false);
+      // Approve is on until switched off; Request changes is opt-in. A saved choice stands.
+      assert.strictEqual(cfg.validateClaude({}).autoApproveReviews, true);
       assert.strictEqual(cfg.validateClaude({}).autoRequestChangesReviews, false);
-      assert.strictEqual(cfg.validateClaude({ reviewGroupApprove: true }).autoApproveReviews, false, "group-only permission cannot be broadened");
-      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "true" }).autoApproveReviews, false);
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: false }).autoApproveReviews, false, "a saved off stays off");
+      assert.strictEqual(cfg.validateClaude({ reviewGroupApprove: false }).autoApproveReviews, true, "the retired group flag is not read");
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "false" }).autoApproveReviews, true, "a malformed value takes the default");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true }).autoApproveReviews, true);
+      assert.strictEqual(cl.DEFAULT_CLAUDE_SETTINGS.autoApproveReviews, true, "a fresh install approves eligible reviews");
       assert.strictEqual(cfg.validateClaude({ autoRequestChangesReviews: true }).autoRequestChangesReviews, true);
       assert.strictEqual(
         cl.claudeDesktopUrl("/Users/me/my repo", "/drive-pr-green https://x/pull/1?a=b&c"),
@@ -16297,8 +16299,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           f.agent.stop();
         }
       };
-      // Both off: the approve is a comment with a note, published, not a failure.
-      const approveOff = await run({ event: "APPROVE", claude: {} });
+      // Both off (Approve switched off: it is on by default): the approve is a comment with a note, published, not a failure.
+      const approveOff = await run({ event: "APPROVE", claude: { autoApproveReviews: false } });
       assert.deepStrictEqual(approveOff.posted.map((p) => p.event), ["COMMENT"]);
       assert.ok(approveOff.posted[0].body.includes(pub.CONSENT_HELD_NOTE.APPROVE));
       assert.match(approveOff.item.headline, /^Published: comment, .*\(approve held: automatic publication is off in Settings\)$/);
@@ -16308,7 +16310,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const block = "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "Nothing blocking.", asks: [], findings: [{ severity: "minor", text: "m", where: "" }] }) + "\n```";
       const approvedHeld = await run({
         event: "APPROVE",
-        claude: {},
+        claude: { autoApproveReviews: false },
         resultExtra: { result: block },
         after: async (f, posted) => {
           const item = only(f)[0];
@@ -16332,7 +16334,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(changesOn.item.headline, /^Published: request changes/);
       assert.strictEqual(changesOn.item.verdictHeld, undefined, "a verdict that went out is not held");
       // Shadow, both off: your click posts the APPROVE as prepared.
-      const manual = await run({ event: "APPROVE", claude: {}, mode: "shadow" });
+      const manual = await run({ event: "APPROVE", claude: { autoApproveReviews: false }, mode: "shadow" });
       assert.deepStrictEqual(manual.posted.map((p) => p.event), ["APPROVE"]);
       assert.ok(!manual.posted[0].body.includes(pub.CONSENT_HELD_NOTE.APPROVE));
     });
@@ -18799,7 +18801,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const consentOff = { timeline: myDismissal, posted: [] };
       const k = agentFixture({
         pr: reviewPr({ role: "reviewed" }),
-        claude: {},
+        claude: { autoApproveReviews: false },
         agent: { scenarios: { reapprove: { mode: "on", askReviewers: true } } },
         script: keepWorking,
         gh: reapproveGh(consentOff), git: cleanMergeGit(consentOff.git),
@@ -18857,7 +18859,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const reaskOn = { author: "me", timeline: mine.timeline, posted: [] };
       const r = agentFixture({
         pr: unapproved(),
-        claude: {},
+        claude: { autoApproveReviews: false },
         agent: { scenarios: { reapprove: { mode: "on", askReviewers: true }, selfReview: off, driveCi: { mode: "off", maxAttempts: 2 }, driveComments: off, merge: { mode: "off" } } },
         script: keepWorking,
         gh: reapproveGh(reaskOn), git: cleanMergeGit(reaskOn.git),
@@ -18883,7 +18885,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         gh: reapproveGh(revoked), git: cleanMergeGit(revoked.git),
         fetchPr: async () => {
           // Only once the offer is made: the re-read before the write is what meets the switch off.
-          if (only(fx).some((i) => i.scenario === "reapprove")) fx.setClaude({});
+          if (only(fx).some((i) => i.scenario === "reapprove")) fx.setClaude({ autoApproveReviews: false });
           return { pr: reviewPr({ role: "reviewed" }), state: "OPEN", viewer: "me" };
         },
       });
