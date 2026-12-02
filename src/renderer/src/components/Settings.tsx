@@ -1148,7 +1148,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
               <legend className={labelCls}>Automatic review publication</legend>
               <p className="text-xs text-fg-faint">
                 Applies to new Claude and Codex review sessions started here and to automatic verdicts from the PR Agent. Posts under your GitHub account.
-                Shown with Claude sessions off too, since the PR Agent reads them.
+                The PR Agent uses the approval and change-request switches.
               </p>
               {([
                 ["autoApproveReviews", "Automatically approve"],
@@ -1165,6 +1165,21 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   {label}
                 </label>
               ))}
+              <label className="flex items-start gap-3 text-sm text-fg-secondary">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={claude.autoCommentReviews}
+                  onChange={(e) => setClaude((prev) => ({ ...prev, autoCommentReviews: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-sky-500"
+                />
+                <span>
+                  Automatically post review comments with inline findings
+                  <span className="block text-xs text-fg-faint">
+                    Applies to Claude, Codex, and Review all when the verdict cannot be published as an approval or change request.
+                  </span>
+                </span>
+              </label>
             </fieldset>
             {(
               [
