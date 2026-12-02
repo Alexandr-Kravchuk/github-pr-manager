@@ -9,6 +9,7 @@ const api: PrManagerApi = {
   markSeen: (items) => ipcRenderer.invoke("seen:mark", items),
   setIgnored: (id, ignored) => ipcRenderer.invoke("ignored:set", id, ignored),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
+  getReviewReadiness: (id) => ipcRenderer.invoke("pr:reviewReadiness", id),
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
   setTheme: (theme) => ipcRenderer.invoke("theme:set", theme),

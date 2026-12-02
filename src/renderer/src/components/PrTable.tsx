@@ -20,6 +20,7 @@ import { cn, relativeTime } from "../format";
 import { AuthorButton } from "./AuthorButton";
 import { Avatar } from "./card-controls";
 import { ClaudeButton } from "./ClaudeButton";
+import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
@@ -576,6 +577,7 @@ function Row({
 
       <td className={cn("py-1.5 text-xs tabular-nums", COLUMN_CLASS.ci)}>
         <CiCell pr={pr} />
+        <ReviewReadinessButton pr={pr} compact />
       </td>
 
       <td className={cn("py-1.5 text-xs tabular-nums", COLUMN_CLASS.comments)}>

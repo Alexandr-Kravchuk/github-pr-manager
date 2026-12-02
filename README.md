@@ -202,6 +202,12 @@ eligible review after the read-only review step when the matching publication
 switch is on. If the head changed or the reviewer already reviewed that SHA,
 the subagent skips publication and the parent reports why.
 
+Open **Review readiness** on a GitHub PR card, or the info button next to
+CI in the table or tile, to read Copilot and CI evidence for the displayed
+head SHA. Pending, canceled, absent, and inaccessible results are shown
+separately. A Copilot request with no commit SHA is called out as unverified.
+Readiness is informational. Review publication uses its own verdict rules.
+
 **Close to tray** (on by default, under Settings) turns the window's close
 button into "hide": the app stays in the tray, and while notifications are
 enabled it keeps polling so alerts keep coming. With notifications off, polling

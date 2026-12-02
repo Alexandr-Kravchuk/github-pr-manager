@@ -791,6 +791,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
 
 ## Conventions
 
+- **Review readiness** is an on-demand GitHub read (`pr:reviewReadiness`,
+  `shared/review-readiness.ts`). It verifies the dashboard head, reads checks
+  and commit statuses by SHA, and matches Copilot reviews by `commit_id`.
+  Keep this evidence outside merge and review-publication policy.
 - Two tsconfigs: `tsconfig.main.json` (CommonJS, `rootDir: src`) and
   `tsconfig.renderer.json` (ESNext). The packaged entry is
   `dist/main/main/main.js` — keep `rootDir: src` so that path stays stable.

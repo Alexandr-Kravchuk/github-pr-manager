@@ -1304,6 +1304,14 @@ const api: PrManagerApi = {
   markSeen: async () => {},
   setIgnored: async () => {},
   openExternal: async () => {},
+  getReviewReadiness: async (id) => {
+    const pr = snapshot.pullRequests.find((item) => item.id === id);
+    return {
+      sha: pr?.headOid ?? null,
+      copilot: { state: "absent" },
+      ci: { state: "pending", checks: [{ name: "Build", state: "pending" }, { name: "Tests", state: "canceled" }] },
+    };
+  },
   getSettings: async () => settings,
   saveSettings: async () => ({ ok: true }),
   setTheme: async () => {},

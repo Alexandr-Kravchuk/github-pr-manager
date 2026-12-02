@@ -4,7 +4,7 @@ import path from "node:path";
 import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, clipboard, ipcMain, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session, shell } from "electron";
 
 import { agentNoticeTitle, agentTakesToast, agentTrayLine } from "../shared/agent-view";
-import { ConfigError, defaultSettings, getGhStatus, pickAppId, resolveGhToken, toHostConfigs, toPublicConfig } from "../shared/config";
+import { ConfigError, defaultSettings, getGhStatus, ghHostnameFromUrl, pickAppId, resolveGhToken, toHostConfigs, toPublicConfig } from "../shared/config";
 import { closePullRequest, fetchPullRequest } from "../shared/github";
 import { planPolling } from "../shared/idle-gate";
 import type { PollPlan } from "../shared/idle-gate";
@@ -16,6 +16,7 @@ import {
   runNotifyCycle,
 } from "../shared/notify";
 import { markSeen } from "../shared/state";
+import { fetchReviewReadiness, inaccessibleReadiness } from "../shared/review-readiness";
 import type {
   AgentAction,
   AgentActionResult,
@@ -32,6 +33,7 @@ import type {
   JiraHealth,
   JiraStatus,
   PullRequest,
+  ReviewReadiness,
   SaveSettingsResult,
   Settings,
   WeatherLocateResult,
@@ -1169,6 +1171,20 @@ function registerIpc(): void {
     deleteTask,
   };
   const snapshotPr = (id: string) => githubSnapshot()?.pullRequests.find((p) => p.id === id);
+
+  ipcMain.handle("pr:reviewReadiness", async (_event, raw: unknown): Promise<ReviewReadiness> => {
+    const pr = snapshotPr(validatePrId(raw));
+    if (!pr) return inaccessibleReadiness(null, "This PR is no longer on the dashboard.");
+    if (isMockMode()) return inaccessibleReadiness(pr.headOid, "GitHub is unavailable in fixture mode.");
+    try {
+      const hostname = new URL(pr.url).hostname;
+      const host = loadSettings().hosts.find((entry) => entry.label === pr.hostLabel && ghHostnameFromUrl(entry.graphqlUrl) === hostname);
+      if (!host) return inaccessibleReadiness(pr.headOid, "There is no configured GitHub host for this PR.");
+      return await fetchReviewReadiness({ graphqlUrl: host.graphqlUrl, token: resolveGhToken(host.graphqlUrl) }, pr);
+    } catch {
+      return inaccessibleReadiness(pr.headOid, "Could not read readiness from the configured GitHub host.");
+    }
+  });
 
   ipcMain.handle(
     "stale:jiraTask",

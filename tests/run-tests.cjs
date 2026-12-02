@@ -2381,6 +2381,64 @@ const rawPr = (overrides = {}) => ({
 });
 
 // --- the PR agent's inputs: head commit, size, merge methods -----------------
+async function testReviewReadiness() {
+  const { fetchReviewReadiness } = require(path.join(__dirname, "../dist/main/shared/review-readiness.js"));
+  const sha = "a".repeat(40);
+  const oldSha = "b".repeat(40);
+  const pr = { headOid: sha, repo: "acme/widgets", number: 42, url: "https://github.com/acme/widgets/pull/42" };
+  const host = { graphqlUrl: "https://api.github.com/graphql", token: "test-token" };
+  const run = (name, status, conclusion, head_sha = sha, app = null) => ({ name, status, conclusion, head_sha, app });
+  const review = (commit_id, state, id = 17) => ({ commit_id, state, id, is_copilot_code_review: true });
+  const read = ({ head = sha, reviews = [], checks = [], statuses = [], requested_reviewers = [], deny, nextReviews } = {}) => {
+    const seen = [];
+    return fetchReviewReadiness(host, pr, async (rawUrl, options) => {
+      const url = new URL(rawUrl);
+      const resource = url.pathname.split("/").at(-1);
+      seen.push(url);
+      assert.strictEqual(options.method, "GET");
+      assert.strictEqual(url.origin, "https://api.github.com");
+      if (resource === deny) return new Response(null, { status: 403 });
+      const fixtures = { 42: { head: { sha: head }, requested_reviewers }, reviews, "check-runs": { check_runs: checks }, statuses };
+      const secondPage = resource === "reviews" && url.searchParams.get("page") === "2";
+      return Response.json(secondPage ? nextReviews : fixtures[resource], {
+        headers: resource === "reviews" && nextReviews && !secondPage ? { link: `<${url}>; rel="next"` } : {},
+      });
+    }).then((result) => ({ ...result, seen }));
+  };
+
+  const oldReview = await read({ reviews: [review(oldSha, "COMMENTED")] });
+  assert.strictEqual(oldReview.sha, sha);
+  assert.strictEqual(oldReview.copilot.state, "absent");
+  const wrongCheck = await read({ checks: [run("other head", "completed", "success", oldSha)] });
+  assert.strictEqual(wrongCheck.ci.state, "inaccessible", "a response carrying an unrelated check cannot attest to this head");
+  assert.ok(oldReview.seen.filter((url) => /check-runs|statuses/.test(url.pathname)).every((url) => url.pathname.includes(`/commits/${sha}/`)));
+
+  const finished = await read({ reviews: [review(oldSha, "COMMENTED")], nextReviews: [review(sha, "COMMENTED", 18)],
+    checks: [run("tests", "completed", "cancelled"), run("lint", "in_progress", null), run("build", "completed", "success")],
+    statuses: [{ context: "TeamCity", state: "success" }, { context: "TeamCity", state: "pending" }] });
+  assert.strictEqual(finished.copilot.state, "completed");
+  assert.strictEqual(finished.copilot.reviewUrl, `${pr.url}#pullrequestreview-18`);
+  assert.strictEqual(finished.ci.state, "pending");
+  assert.deepStrictEqual(finished.ci.checks.map(({ name, state }) => [name, state]),
+    [["tests", "canceled"], ["lint", "pending"], ["build", "passed"], ["TeamCity", "passed"]]);
+  const canceled = await read({ checks: [run("Copilot code review", "completed", "cancelled", sha, { slug: "copilot-pull-request-reviewer" }), run("CI", "completed", "cancelled")] });
+  assert.strictEqual(canceled.copilot.state, "canceled");
+  assert.strictEqual(canceled.ci.state, "canceled");
+  assert.strictEqual((await read({ reviews: [review(sha, "PENDING")] })).copilot.state, "pending");
+  assert.strictEqual((await read()).ci.state, "absent");
+  const restricted = await read({ deny: "check-runs", statuses: [{ context: "TeamCity", state: "success" }] });
+  assert.strictEqual(restricted.ci.state, "inaccessible");
+  assert.strictEqual(restricted.ci.checks[0].name, "TeamCity");
+  assert.strictEqual((await read({ deny: "reviews" })).copilot.state, "inaccessible");
+  const unbound = await read({ requested_reviewers: [{ login: "copilot-pull-request-reviewer[bot]" }] });
+  assert.strictEqual(unbound.copilot.state, "inaccessible");
+  assert.match(unbound.copilot.detail, /request.*without.*SHA/i);
+  const moved = await read({ head: oldSha });
+  assert.strictEqual(moved.ci.state, "inaccessible");
+  assert.match(moved.ci.detail, /head changed/i);
+  assert.strictEqual(moved.seen.length, 1, "a moved head stops the remaining reads");
+}
+
 test("mapPr: head oid, size and merge methods reach the PR", () => {
   const pr = github.mapPr(
     rawPr({
@@ -5180,6 +5238,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
 });
 
 (async () => {
+  await atest("review readiness reads the exact head and distinguishes pending, canceled, absent and inaccessible", testReviewReadiness);
   await atest("handleSecondInstance: no window -> defers focus until a window is created", async () => {
     let focused = 0;
     let signalWindowReady;
