@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PullRequest, ReadinessState, ReviewReadiness } from "../../../shared/types";
 import { useAnchoredMenu } from "./anchored-menu";
@@ -24,6 +24,21 @@ export function ReviewReadinessButton({ pr, compact = false }: { pr: Target; com
 
 function ReadinessControl({ pr, compact }: { pr: Target; compact: boolean }) {
   const menu = useAnchoredMenu(360);
+  const { open, buttonRef, menuRef } = menu;
+  useLayoutEffect(() => {
+    const dialog = menuRef.current;
+    const trigger = buttonRef.current;
+    if (!open || !dialog || !trigger) return;
+    dialog.focus({ preventScroll: true });
+    return () => {
+      const focused = document.activeElement;
+      // An outside click may already have put focus on another control.
+      if (trigger.isConnected && (focused === document.body || dialog.contains(focused))) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [open, buttonRef, menuRef]);
+
   return (
     <>
       <button
@@ -46,7 +61,6 @@ function ReadinessControl({ pr, compact }: { pr: Target; compact: boolean }) {
           aria-label={`Review readiness for PR #${pr.number}`}
           tabIndex={-1}
           onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => { if (event.key === "Escape") menu.buttonRef.current?.focus(); }}
           className="z-50 rounded-lg border border-line bg-surface p-3 text-xs shadow-xl"
         >
           <ReadinessEvidence pr={pr} />

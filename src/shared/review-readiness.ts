@@ -28,7 +28,8 @@ export function inaccessibleReadiness(sha: string | null, detail: string): Revie
 }
 
 const isCopilot = (login?: string) => /^copilot-pull-request-reviewer(?:\[bot\])?$/i.test(login ?? "");
-const isCopilotRun = (run: RawRun) => isCopilot(run.app?.slug);
+const isCopilotRun = (run: RawRun) => isCopilot(run.app?.slug)
+  || (run.app?.slug === "github-actions" && run.name === "copilot-pull-request-reviewer");
 
 function runState(run: RawRun): ReadinessState {
   if (run.status !== "completed") return run.status ? "pending" : "inaccessible";

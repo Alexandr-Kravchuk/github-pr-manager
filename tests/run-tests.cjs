@@ -1796,6 +1796,15 @@ test("hotkey wiring: the renderer still handles F5 itself", () => {
   );
 });
 
+test("review readiness dialog moves focus inside on open and restores it on close", () => {
+  const source = require("node:fs").readFileSync(
+    path.join(__dirname, "../src/renderer/src/components/ReviewReadiness.tsx"),
+    "utf8",
+  );
+  assert.match(source, /useLayoutEffect\(\(\) => \{[\s\S]*?dialog\.focus\(/);
+  assert.match(source, /return \(\) => \{[\s\S]*?trigger\.focus\(/);
+});
+
 // --- defaultSettings ---------------------------------------------------------
 test("defaultSettings: empty + 60s + toggles", () => {
   const d = cfg.defaultSettings();
@@ -2424,6 +2433,12 @@ async function testReviewReadiness() {
   const canceled = await read({ checks: [run("Copilot code review", "completed", "cancelled", sha, { slug: "copilot-pull-request-reviewer" }), run("CI", "completed", "cancelled")] });
   assert.strictEqual(canceled.copilot.state, "canceled");
   assert.strictEqual(canceled.ci.state, "canceled");
+  const copilotActions = run("copilot-pull-request-reviewer", "completed", "failure", sha, { slug: "github-actions" });
+  const misnamedCi = run("copilot-pull-request-reviewer", "completed", "success", sha, { slug: "another-app" });
+  const actions = await read({ checks: [copilotActions, misnamedCi, run("Build", "completed", "success")] });
+  assert.strictEqual(actions.copilot.state, "failed", "GitHub Actions runs the Copilot review check");
+  assert.strictEqual(actions.ci.state, "passed", "a Copilot failure must not mark CI failed");
+  assert.deepStrictEqual(actions.ci.checks.map(({ name }) => name), [misnamedCi.name, "Build"]);
   assert.strictEqual((await read({ reviews: [review(sha, "PENDING")] })).copilot.state, "pending");
   assert.strictEqual((await read()).ci.state, "absent");
   const restricted = await read({ deny: "check-runs", statuses: [{ context: "TeamCity", state: "success" }] });
@@ -10173,7 +10188,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const results = [
           { url: jobs[0].url, sha, findings: ["Major: first finding", "Minor: second finding"], verdict: "REQUEST_CHANGES", reviewUrl: `${jobs[0].url}#pullrequestreview-123` },
           { url: jobs[1].url, sha, findings: [], verdict: "APPROVE", chatOnlyReason: "Publication disabled" },
-          { url: jobs[2].url, sha, findings: ["One issue"], verdict: "REQUEST_CHANGES", chatOnlyReason: "Head changed" },
+          { url: jobs[2].url, sha, findings: ["One minor issue"], verdict: "APPROVE_WITH_MINOR_ISSUES", chatOnlyReason: "Head changed" },
         ];
         const resultsFile = path.join(path.dirname(coordinator), "results.json");
         fs.writeFileSync(resultsFile, JSON.stringify(results.slice().reverse()));
@@ -10187,6 +10202,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           [[{ ...results[0], sha: "unknown" }, ...results.slice(1)], /sha/i],
           [[{ ...results[0], findings: undefined }, ...results.slice(1)], /findings/i],
           [[{ ...results[0], verdict: "" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], verdict: "unknown" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], verdict: "COMMENT" }, ...results.slice(1)], /verdict/i],
           [[{ ...results[0], reviewUrl: undefined }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
           [[{ ...results[0], chatOnlyReason: "Also in chat" }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
           [[{ ...results[0], reviewUrl: `${jobs[1].url}#pullrequestreview-123` }, ...results.slice(1)], /reviewUrl/i],
@@ -10197,6 +10214,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           assert.match(rejected.stderr, error);
           assert.strictEqual(rejected.stdout, "", "invalid results cannot be mistaken for a complete batch");
         }
+        assert.match(jobs[0].message, /APPROVE, APPROVE_WITH_MINOR_ISSUES, REQUEST_CHANGES/);
 
         for (const [autoApproveReviews, autoRequestChangesReviews, autoCommentReviews, allowed] of [
           [false, false, false, null],

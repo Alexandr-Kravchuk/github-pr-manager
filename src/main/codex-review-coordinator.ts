@@ -6,6 +6,9 @@ import path from "node:path";
 type ReviewTarget = { url: string; checkout: string | null };
 type ReviewAssignment = { reviewInstructions: string; prs: ReviewTarget[] };
 
+const reviewVerdicts = new Set(["APPROVE", "APPROVE_WITH_MINOR_ISSUES", "REQUEST_CHANGES"]);
+const verdictOptions = [...reviewVerdicts].join(", ");
+
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -43,7 +46,8 @@ function dispatch(assignment: ReviewAssignment, index: number) {
     `Assigned checkout: ${target.checkout === null ? "null" : target.checkout}`,
     target.checkout === null ? "Review through GitHub." : "Work from the assigned checkout and read its AGENTS.md.",
     "Review in read-only mode. Do not write to Jira or change repository files. Only you may submit the authorized review for this PR.",
-    'Return one JSON object with url, sha (full reviewed head SHA), findings (array of all finding strings, empty if none), verdict, and exactly one of reviewUrl (formal GitHub review link) or chatOnlyReason. If you cannot establish a SHA, explain this in chat.',
+    "Return one JSON object with url, sha (full reviewed head SHA), findings (array of all finding strings, empty if none), verdict, and exactly one of reviewUrl (formal GitHub review link) or chatOnlyReason. If you cannot establish a SHA, explain this in chat.",
+    `Use one of these review verdicts: ${verdictOptions}. Use APPROVE_WITH_MINOR_ISSUES for the skill's "approve (minor issues)" verdict. The verdict describes the review decision independently of the GitHub publication event.`,
   ].join("\n") + "\n\n" + assignment.reviewInstructions;
   return { ...target, message };
 }
@@ -69,7 +73,9 @@ function reconcile({ prs }: ReviewAssignment, results: unknown) {
     if (received.has(url)) throw new Error(`Duplicate PR result: ${url}`);
     if (typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha)) throw new Error(`Expected a full head SHA for ${url}`);
     if (!Array.isArray(findings) || !findings.every(nonempty)) throw new Error(`Expected a findings array for ${url}`);
-    if (!nonempty(verdict)) throw new Error(`Expected a verdict for ${url}`);
+    if (typeof verdict !== "string" || !reviewVerdicts.has(verdict)) {
+      throw new Error(`Expected a verdict for ${url} from: ${verdictOptions}`);
+    }
     if (reviewUrl !== undefined) {
       if (chatOnlyReason !== undefined || !nonempty(reviewUrl) || !isReviewLink(reviewUrl, url)) {
         throw new Error(`Expected exactly one of reviewUrl or chatOnlyReason. The reviewUrl must link to a formal review of ${url}`);
