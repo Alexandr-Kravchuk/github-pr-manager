@@ -10061,14 +10061,10 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const prompt = opened[0].searchParams.get("prompt");
         assert.match(prompt, /one subagent per PR/i);
         assert.match(prompt, /wait for every subagent/i);
-        assert.match(prompt, /copy reviewInstructions verbatim/i);
+        assert.match(prompt, /fork_turns="none"/);
         assert.match(prompt, /the parent session only delegates, waits, and summarizes/i);
-        const readAssignment = (draft) => {
-          const reference = draft.match(/Read the review assignment from (".*")\./);
-          if (reference) return JSON.parse(fs.readFileSync(JSON.parse(reference[1]), "utf8"));
-          const block = draft.split("\n```json\n")[1]?.split("\n```")[0];
-          return JSON.parse(block);
-        };
+        const readAssignment = (draft) => JSON.parse(fs.readFileSync(
+          JSON.parse(draft.match(/Assignment JSON: ("[^\r\n]+")/)[1]), "utf8"));
         const assignment = readAssignment(prompt);
         assert.deepStrictEqual(assignment.prs, due.map(({ url }, i) => ({ url, checkout: [ui, core, null][i] })));
         assert.match(assignment.reviewInstructions, /Settings: APPROVE for an eligible approve verdict\./);
@@ -10092,11 +10088,56 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 2);
         assert.ok(opened[1].href.length <= 2081);
         const longDraft = opened[1].searchParams.get("prompt");
-        assert.match(longDraft, /Read the review assignment from/);
+        assert.match(longDraft, /Assignment JSON:/);
         assert.deepStrictEqual(readAssignment(longDraft), {
           reviewInstructions: assignment.reviewInstructions,
           prs: large.map(({ url }) => ({ url, checkout: ui })),
         });
+
+        const coordinator = JSON.parse(prompt.match(/Coordinator script: ("[^\r\n]+")/)[1]);
+        const run = (...args) => require("node:child_process").spawnSync(process.execPath, [coordinator, ...args], { encoding: "utf8" });
+        const jobs = assignment.prs.map((_, i) => {
+          const dispatch = run("dispatch", String(i + 1));
+          assert.strictEqual(dispatch.status, 0, dispatch.stderr);
+          return JSON.parse(dispatch.stdout);
+        });
+        assert.deepStrictEqual(jobs.map(({ url, checkout }) => ({ url, checkout })), assignment.prs);
+        jobs.forEach(({ url, message }, i) => {
+          assert.ok(message.endsWith("\n\n" + assignment.reviewInstructions), "the assignment instructions are copied verbatim");
+          assert.ok(message.includes(url));
+          assert.ok(jobs.every((job, j) => i === j || !message.includes(job.url)), "only this PR is named");
+        });
+        assert.match(jobs[0].message, /AGENTS\.md/);
+        assert.match(jobs[2].message, /review through GitHub/i);
+
+        const sha = "a".repeat(40);
+        const results = [
+          { url: jobs[0].url, sha, findings: ["Major: first finding", "Minor: second finding"], verdict: "REQUEST_CHANGES", reviewUrl: `${jobs[0].url}#pullrequestreview-123` },
+          { url: jobs[1].url, sha, findings: [], verdict: "APPROVE", chatOnlyReason: "Publication disabled" },
+          { url: jobs[2].url, sha, findings: ["One issue"], verdict: "REQUEST_CHANGES", chatOnlyReason: "Head changed" },
+        ];
+        const resultsFile = path.join(path.dirname(coordinator), "results.json");
+        fs.writeFileSync(resultsFile, JSON.stringify(results.slice().reverse()));
+        const reconciled = run("reconcile");
+        assert.strictEqual(reconciled.status, 0, reconciled.stderr);
+        assert.deepStrictEqual(JSON.parse(reconciled.stdout), results, "keep all findings and SHAs in assignment order");
+        for (const [invalid, error] of [
+          [results.slice(1), /missing/i],
+          [[...results, results[0]], /duplicate/i],
+          [[...results, { ...results[0], url: "https://github.com/acme/other/pull/9" }], /unexpected/i],
+          [[{ ...results[0], sha: "unknown" }, ...results.slice(1)], /sha/i],
+          [[{ ...results[0], findings: undefined }, ...results.slice(1)], /findings/i],
+          [[{ ...results[0], verdict: "" }, ...results.slice(1)], /verdict/i],
+          [[{ ...results[0], reviewUrl: undefined }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
+          [[{ ...results[0], chatOnlyReason: "Also in chat" }, ...results.slice(1)], /reviewUrl or chatOnlyReason/i],
+          [[{ ...results[0], reviewUrl: `${jobs[1].url}#pullrequestreview-123` }, ...results.slice(1)], /reviewUrl/i],
+        ]) {
+          fs.writeFileSync(resultsFile, JSON.stringify(invalid));
+          const rejected = run("reconcile");
+          assert.notStrictEqual(rejected.status, 0);
+          assert.match(rejected.stderr, error);
+          assert.strictEqual(rejected.stdout, "", "invalid results cannot be mistaken for a complete batch");
+        }
 
         for (const [autoApproveReviews, autoRequestChangesReviews, autoCommentReviews, allowed] of [
           [false, false, false, null],

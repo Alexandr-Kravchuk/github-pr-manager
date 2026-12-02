@@ -193,8 +193,11 @@ does not carry over to these switches.
 
 With the integration enabled, open a Jira group's menu and choose
 **Review all in Codex** to open one Codex Desktop chat with a prepared prompt.
-Send it to start one read-only subagent per PR awaiting your review and get
-their findings together in the parent chat. Each subagent can submit its own
+Send it to start one read-only subagent per PR awaiting your review. The
+parent runs a local Node.js coordinator to render each reviewer prompt from
+the assignment file and check that every assigned PR returned one result.
+The parent chat reports each reviewed head SHA, findings, verdict, and
+GitHub review link or reason the verdict stayed in chat. Each subagent can submit its own
 eligible review after the read-only review step when the matching publication
 switch is on. If the head changed or the reviewer already reviewed that SHA,
 the subagent skips publication and the parent reports why.

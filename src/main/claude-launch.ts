@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -280,9 +279,8 @@ export function overviewCheckout(
   return null;
 }
 
-// Electron caps external URLs at 2,081 characters on Windows. Large groups
-// pass the review assignment through a private temporary file so one link opens
-// the entire batch. The file outlives the launcher because the prompt is a draft.
+// Electron caps external URLs at 2,081 characters on Windows. Keep the
+// assignment and coordinator beside each other outside the draft.
 const MAX_EXTERNAL_URL_LENGTH = 2081;
 
 async function openCodexGroup(
@@ -293,31 +291,39 @@ async function openCodexGroup(
   consent: ReviewPublicationConsent,
   { openUrl, promptDirectory = os.tmpdir() }: { openUrl: (url: string) => Promise<void>; promptDirectory?: string },
 ): Promise<string | null> {
-  const instructions = [
-    `Coordinate the review of all ${prs.length} PRs for ${key} as the parent session. Launch one subagent per PR with fresh context, in batches within the concurrency limit.`,
-    "Give each subagent only its assigned PR URL and checkout and copy reviewInstructions verbatim into its prompt. Use that checkout as its working directory, or have it work from that path and read its AGENTS.md. For a null checkout, review through GitHub.",
-    "Only the assigned subagent may submit its authorized GitHub verdict after reviewing the PR in read-only mode. Subagents must not write to Jira or change repository files.",
-    "The parent session only delegates, waits, and summarizes. Wait for every subagent and summarize each PR's findings, verdict, and link to its submitted review or why it stayed in chat.",
-  ].join("\n");
-  const assignment = JSON.stringify({
-    reviewInstructions: codexGroupReviewInstructions(consent),
-    prs: prs.map(({ url }, index) => ({ url, checkout: checkouts[index] })),
-  });
-  // A fenced block keeps the Codex composer from linkifying URLs inside the JSON.
-  let url = codexAppUrl(dir, [instructions, "", "Review assignment:", "```json", assignment, "```"].join("\n"));
-  let tempFile: string | undefined;
+  let runDirectory: string | undefined;
   try {
+    runDirectory = await fs.promises.mkdtemp(path.join(promptDirectory, "prd-codex-review-"));
+    const assignmentFile = path.join(runDirectory, "assignment.json");
+    const coordinator = path.join(runDirectory, "coordinate.cjs");
+    const prompt = [
+      `Coordinate the review of all ${prs.length} PRs for ${key}. The parent session only delegates, waits, and summarizes.`,
+      `Assignment JSON: ${JSON.stringify(assignmentFile)}`,
+      `Coordinator script: ${JSON.stringify(coordinator)}`,
+      `Run the script with Node and arguments dispatch 1 through dispatch ${prs.length}, one index per call. Launch one subagent per PR with fork_turns="none" within the concurrency limit. Use each returned message unchanged and work from its checkout when present.`,
+      "Wait for every subagent. Save their result objects as an array in results.json beside the script. Run the script with Node and argument reconcile. Summarize every returned SHA, finding, verdict, and review link or chat-only reason. If validation fails, recover missing or invalid details from the assigned reviewers. Report the batch as incomplete if any result still fails validation.",
+    ].join("\n");
+    const url = codexAppUrl(dir, prompt);
     if (url.length > MAX_EXTERNAL_URL_LENGTH) {
-      const file = path.join(promptDirectory, `prd-codex-review-${randomUUID()}.json`);
-      url = codexAppUrl(dir, `${instructions}\n\nRead the review assignment from ${JSON.stringify(file)}.`);
-      if (url.length > MAX_EXTERNAL_URL_LENGTH) return "The checkout path is too long to open this group in Codex.";
-      await fs.promises.writeFile(file, assignment, { encoding: "utf8", flag: "wx", mode: 0o600 });
-      tempFile = file;
+      await fs.promises.rmdir(runDirectory);
+      return "The checkout path is too long to open this group in Codex.";
     }
+    const assignment = JSON.stringify({
+      reviewInstructions: codexGroupReviewInstructions(consent),
+      prs: prs.map(({ url }, index) => ({ url, checkout: checkouts[index] })),
+    });
+    const script = await fs.promises.readFile(path.join(__dirname, "codex-review-coordinator.js"));
+    await fs.promises.writeFile(coordinator, script, { flag: "wx", mode: 0o600 });
+    await fs.promises.writeFile(assignmentFile, assignment, { encoding: "utf8", flag: "wx", mode: 0o600 });
     await openUrl(url);
     return null;
   } catch (e) {
-    if (tempFile) await fs.promises.unlink(tempFile).catch(() => {});
+    if (runDirectory) {
+      for (const file of ["coordinate.cjs", "assignment.json"]) {
+        await fs.promises.unlink(path.join(runDirectory, file)).catch(() => {});
+      }
+      await fs.promises.rmdir(runDirectory).catch(() => {});
+    }
     return `Could not open the Codex app (is it installed?): ${(e as Error).message}`;
   }
 }
