@@ -13,6 +13,7 @@
 // through these functions, and the tests run them without a session.
 
 import type { ReviewPublicationConsent } from "./types";
+import type { ApproveHold } from "./agent-view";
 
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
@@ -225,8 +226,8 @@ export interface PublishRequest {
   body: Record<string, unknown>;
   /** A review whose verdict went out as a comment because its automatic opt-in is off. */
   consentHeld?: "APPROVE" | "REQUEST_CHANGES";
-  /** A review whose APPROVE went out as a comment because its result lists a Blocker or a Major. */
-  findingsHeld?: true;
+  /** A review whose APPROVE went out as a comment because of its own result (`resultHold`), and why. */
+  resultHeld?: ApproveHold;
   /** A review whose APPROVE went out as a comment because it was not bound to the reviewed commit. */
   unboundHeld?: true;
 }
@@ -256,11 +257,12 @@ export interface PublishContext {
    */
   currentReviewConsent?: () => ReviewPublicationConsent | null;
   /**
-   * An automatic review whose own result lists a Blocker or a Major, or has no
-   * result block (`resultHoldsApprove`): its APPROVE goes out as a comment.
-   * Absent for a Publish you clicked.
+   * An automatic review whose own result holds its APPROVE back
+   * (`resultApproveHold`): it lists a Blocker or a Major (`findings`), or
+   * nothing says it is clean (`unverified`). The APPROVE goes out as a comment
+   * with the note of that reason. Absent for a Publish you clicked.
    */
-  findingsHoldApprove?: boolean;
+  resultHold?: ApproveHold | null;
   /**
    * The commit an automatic review's APPROVE must be bound to: the head its run
    * reviewed. Present (null when unknown) only for automatic writes. Without a
@@ -434,7 +436,16 @@ export function disputeSteps(
 
 export const UNBOUND_HELD_NOTE = "_The review would approve, but not for the commit it reviewed — posted as a comment._";
 
-export const FINDINGS_HELD_NOTE = "_The review would approve, but it lists a Blocker or a Major — posted as a comment until a person checks it._";
+export const RESULT_HELD_NOTE: Record<ApproveHold, string> = {
+  findings: "_The review would approve, but it lists a Blocker or a Major — posted as a comment until a person checks it._",
+  unverified: "_The review would approve, but its result could not be confirmed free of a Blocker or a Major — posted as a comment until a person checks it._",
+};
+
+/** The same reasons in a card's headline and a request's label. */
+export const RESULT_HELD_WHY: Record<ApproveHold, string> = {
+  findings: "its review lists a Blocker or a Major",
+  unverified: "its result could not be confirmed free of a Blocker or a Major",
+};
 
 export const HELD_APPROVE_NOTE = "_The agent would approve, but another reviewer's change request is still open — approve is held until it is addressed._";
 
@@ -468,16 +479,16 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         const consentHeld =
           !held && !noApprove && s.event !== "COMMENT" && ctx.currentReviewConsent && !verdictConsented(s.event, consent) ? s.event : undefined;
         // An automatic approve over a Blocker or a Major (the workflow's "approve (minor issues)").
-        const findingsHeld = !held && !noApprove && !consentHeld && ctx.findingsHoldApprove === true && s.event === "APPROVE";
+        const resultHeld = !held && !noApprove && !consentHeld && s.event === "APPROVE" && ctx.resultHold ? ctx.resultHold : undefined;
         // An automatic approve goes out only bound to the commit its run reviewed.
         const bindTo = ctx.approveHeadSha !== undefined && s.event === "APPROVE" ? ctx.approveHeadSha : undefined;
         const unboundHeld =
-          !held && !noApprove && !consentHeld && !findingsHeld && bindTo !== undefined &&
+          !held && !noApprove && !consentHeld && !resultHeld && bindTo !== undefined &&
           (bindTo === null || (s.commitId !== undefined && s.commitId.toLowerCase() !== bindTo));
         const note = held
           ? HELD_APPROVE_NOTE
-          : findingsHeld
-            ? FINDINGS_HELD_NOTE
+          : resultHeld
+            ? RESULT_HELD_NOTE[resultHeld]
             : unboundHeld
               ? UNBOUND_HELD_NOTE
               : consentHeld
@@ -487,7 +498,7 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         const moved = s.comments.filter((c) => !commentInDiff(c, ctx.diffLines));
         const text = [s.body.trimEnd(), moved.length > 0 ? offDiffSection(moved) : "", note ?? ""].filter(Boolean).join("\n\n");
         const body: Record<string, unknown> = {
-          event: held || noApprove || findingsHeld || unboundHeld || consentHeld ? "COMMENT" : s.event,
+          event: held || noApprove || resultHeld || unboundHeld || consentHeld ? "COMMENT" : s.event,
           body: signedBody(text, ctx.signature),
         };
         if (s.commitId) body.commit_id = s.commitId;
@@ -495,14 +506,14 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         if (inline.length) body.comments = inline.map((c) => commentBody(c, null));
         const label = held
           ? "review (approve held)"
-          : findingsHeld
-            ? "review (approve held: Blocker or Major in its findings)"
+          : resultHeld
+            ? `review (approve held: ${RESULT_HELD_WHY[resultHeld]})`
           : unboundHeld
             ? "review (approve held: not bound to the reviewed commit)"
           : consentHeld
             ? `review (${consentHeld.toLowerCase().replace("_", " ")} held: automatic publication off)`
             : `review (${s.event.toLowerCase().replace("_", " ")})`;
-        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld: true as const } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
+        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(resultHeld ? { resultHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
       }
       case "comment":
         return { label: `comment on ${s.comment.path}`, endpoint: `${base}/comments`, body: { ...commentBody(s.comment, ctx.signature), commit_id: s.commitId } };

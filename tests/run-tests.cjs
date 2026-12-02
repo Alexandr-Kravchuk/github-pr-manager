@@ -14203,6 +14203,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["a question for the author it never asked", run({ result: { ...card, authorQuestions: ["q"] } })],
         ["a question for you — on a review, one for the author", run({ result: { ...card, asks: [{ question: "q", options: [] }] } })],
         ["no prd-result block — a summary guessed from prose", run({ result: { ...card, structured: false } })],
+        ["a findings list missing or not read in full", run({ result: { ...card, findingsChecked: false } })],
         ["a review of another head", run({ key: "P|rereview|old" })],
         ["a run cut short", run({ interrupted: true })],
         ["a run that failed", run({ state: "error" })],
@@ -14769,22 +14770,34 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // a Blocker or Major in the run's own findings, then a commit other than the one reviewed.
       const auto = { ...ctx, currentReviewConsent: () => ({ autoApproveReviews: true, autoRequestChangesReviews: false }), approveHeadSha: SHA.toLowerCase() };
       const review = (c) => pub.planRequests(steps, { ...auto, ...c })[1];
-      const noteOf = (r) => [pub.HELD_APPROVE_NOTE, pub.CONSENT_HELD_NOTE.APPROVE, pub.FINDINGS_HELD_NOTE, pub.UNBOUND_HELD_NOTE].filter((n) => r.body.body.includes(n));
-      assert.deepStrictEqual(noteOf(review({ holdApprove: true, findingsHoldApprove: true })), [pub.HELD_APPROVE_NOTE]);
-      assert.deepStrictEqual(noteOf(review({ findingsHoldApprove: true, currentReviewConsent: () => ({ autoApproveReviews: false, autoRequestChangesReviews: false }) })), [pub.CONSENT_HELD_NOTE.APPROVE]);
-      const overMajor = review({ findingsHoldApprove: true, approveHeadSha: "f".repeat(40) });
-      assert.deepStrictEqual([overMajor.body.event, noteOf(overMajor), overMajor.findingsHeld, overMajor.unboundHeld], ["COMMENT", [pub.FINDINGS_HELD_NOTE], true, undefined]);
-      const otherCommit = review({ findingsHoldApprove: false, approveHeadSha: "f".repeat(40) });
+      const noteOf = (r) =>
+        [pub.HELD_APPROVE_NOTE, pub.CONSENT_HELD_NOTE.APPROVE, pub.RESULT_HELD_NOTE.findings, pub.RESULT_HELD_NOTE.unverified, pub.UNBOUND_HELD_NOTE].filter((n) => r.body.body.includes(n));
+      assert.deepStrictEqual(noteOf(review({ holdApprove: true, resultHold: "findings" })), [pub.HELD_APPROVE_NOTE]);
+      assert.deepStrictEqual(noteOf(review({ resultHold: "findings", currentReviewConsent: () => ({ autoApproveReviews: false, autoRequestChangesReviews: false }) })), [pub.CONSENT_HELD_NOTE.APPROVE]);
+      // A re-review's own approve switch off with a findings hold too: one note, the switch's (none of the holds').
+      assert.deepStrictEqual(noteOf(review({ allowApprove: false, resultHold: "findings" })), []);
+      assert.strictEqual(review({ allowApprove: false, resultHold: "findings" }).resultHeld, undefined);
+      const overMajor = review({ resultHold: "findings", approveHeadSha: "f".repeat(40) });
+      assert.deepStrictEqual([overMajor.body.event, noteOf(overMajor), overMajor.resultHeld, overMajor.unboundHeld], ["COMMENT", [pub.RESULT_HELD_NOTE.findings], "findings", undefined]);
+      assert.match(overMajor.label, /approve held: its review lists a Blocker or a Major/);
+      // Nothing said the review is clean: the note says that, never that it found a Blocker.
+      const unverified = review({ resultHold: "unverified" });
+      assert.deepStrictEqual([unverified.body.event, noteOf(unverified), unverified.resultHeld], ["COMMENT", [pub.RESULT_HELD_NOTE.unverified], "unverified"]);
+      assert.ok(!unverified.body.body.includes("lists a Blocker") && !unverified.label.includes("lists a Blocker"));
+      // A commit id that differs only in case is the same commit: still an approve, bound as the session named it.
+      const upper = pub.planRequests([{ ...steps[1], commitId: SHA.toUpperCase() }], { ...auto, resultHold: null })[0];
+      assert.deepStrictEqual([upper.body.event, upper.body.commit_id, upper.unboundHeld], ["APPROVE", SHA.toUpperCase(), undefined]);
+      const otherCommit = review({ resultHold: null, approveHeadSha: "f".repeat(40) });
       assert.deepStrictEqual([otherCommit.body.event, noteOf(otherCommit), otherCommit.unboundHeld], ["COMMENT", [pub.UNBOUND_HELD_NOTE], true]);
-      assert.strictEqual(review({ findingsHoldApprove: false, approveHeadSha: null }).body.event, "COMMENT", "no reviewed commit known: no approve");
-      const bound = review({ findingsHoldApprove: false });
+      assert.strictEqual(review({ resultHold: null, approveHeadSha: null }).body.event, "COMMENT", "no reviewed commit known: no approve");
+      const bound = review({ resultHold: null });
       assert.deepStrictEqual([bound.body.event, bound.body.commit_id, noteOf(bound)], ["APPROVE", SHA, []]);
-      const named = pub.planRequests([{ ...steps[1], commitId: undefined }], { ...auto, findingsHoldApprove: false })[0];
+      const named = pub.planRequests([{ ...steps[1], commitId: undefined }], { ...auto, resultHold: null })[0];
       assert.deepStrictEqual([named.body.event, named.body.commit_id], ["APPROVE", SHA.toLowerCase()], "no commit named: bound to the reviewed one");
       // Only an approve: a change request and a comment keep their event under the findings hold.
       for (const event of ["REQUEST_CHANGES", "COMMENT"]) {
-        const r = pub.planRequests([{ ...steps[1], event }], { ...auto, currentReviewConsent: () => ({ autoApproveReviews: true, autoRequestChangesReviews: true }), findingsHoldApprove: true, approveHeadSha: null })[0];
-        assert.deepStrictEqual([r.body.event, r.findingsHeld, r.unboundHeld], [event, undefined, undefined], event);
+        const r = pub.planRequests([{ ...steps[1], event }], { ...auto, currentReviewConsent: () => ({ autoApproveReviews: true, autoRequestChangesReviews: true }), resultHold: "findings", approveHeadSha: null })[0];
+        assert.deepStrictEqual([r.body.event, r.resultHeld, r.unboundHeld], [event, undefined, undefined], event);
       }
       // A Publish you click carries neither hold.
       assert.strictEqual(pub.planRequests([{ ...steps[1], commitId: undefined }], ctx)[0].body.event, "APPROVE");
@@ -16464,15 +16477,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     await atest("agent publish: an automatic verdict without its opt-in goes out as a comment; the two opt-ins are independent; your own Publish posts the verdict", async () => {
-      const run = async ({ event, claude, mode = "on", resultExtra, after, headOid }) => {
+      const run = async ({ event, claude, mode = "on", resultExtra, after, headOid, pr: thePr, agent }) => {
         const posted = [];
+        const prOf = () => thePr ?? reviewPr(headOid ? { headOid } : {});
         const f = agentFixture({
           claude,
-          ...(headOid ? { pr: reviewPr({ headOid }) } : {}),
-          agent: { scenarios: { review: { mode } } },
+          ...(thePr || headOid ? { pr: prOf() } : {}),
+          agent: agent ?? { scenarios: { review: { mode } } },
           script: reviewWithPlan(event, resultExtra),
           captureScript: captureJs,
-          fetchPr: async () => ({ pr: reviewPr(headOid ? { headOid } : {}), state: "OPEN", viewer: "me" }),
+          fetchPr: async () => ({ pr: prOf(), state: "OPEN", viewer: "me" }),
           gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "", stderr: "" }),
         });
         try {
@@ -16531,18 +16545,21 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const resultWith = (severity) => "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [], findings: [{ severity, text: "f", where: "" }] }) + "\n```";
       const overMajor = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("major") } });
       assert.deepStrictEqual(overMajor.posted.map((p) => p.event), ["COMMENT"], "no APPROVE over a Major of any confidence");
-      assert.ok(overMajor.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      assert.ok(overMajor.posted[0].body.includes(pub.RESULT_HELD_NOTE.findings));
       assert.match(overMajor.item.headline, /approve held: its review lists a Blocker or a Major\)$/);
-      assert.strictEqual(overMajor.log.find((l) => l.event === "published").data.findingsHeld, true);
-      // A result with no prd-result block is no proof of a clean review either.
+      assert.strictEqual(overMajor.log.find((l) => l.event === "published").data.resultHeld, "findings");
+      // A result with no prd-result block is no proof of a clean review either — and the PR is told just that.
       const unstructured = await run({ event: "APPROVE", claude: {} });
       assert.deepStrictEqual(unstructured.posted.map((p) => p.event), ["COMMENT"]);
+      assert.ok(unstructured.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified));
+      assert.ok(!unstructured.posted[0].body.includes("lists a Blocker"), "no Blocker claimed that nobody found");
+      assert.match(unstructured.item.headline, /approve held: its result could not be confirmed free of a Blocker or a Major\)$/);
       // Default settings, On, only minor findings: the APPROVE goes out — what was lost after 27.11 — bound to the
       // commit the run reviewed, though the session named none: GitHub would otherwise approve whatever the head is then.
       const FULL = "0123456789abcdef0123456789abcdef01234567";
       const clean = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: resultWith("minor") } });
       assert.deepStrictEqual(clean.posted.map((p) => [p.event, p.commit_id]), [["APPROVE", FULL]]);
-      assert.ok(!clean.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      assert.ok(!clean.posted[0].body.includes(pub.RESULT_HELD_NOTE.findings) && !clean.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified));
       // A head that is no full commit id can't be bound: the approve is held.
       const unbound = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("minor") } });
       assert.deepStrictEqual(unbound.posted.map((p) => p.event), ["COMMENT"]);
@@ -16551,9 +16568,34 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // A findings list missing, or an entry with no severity this app knows: no proof of a clean review.
       const noList = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [] }) + "\n```" } });
       assert.deepStrictEqual(noList.posted.map((p) => p.event), ["COMMENT"]);
-      assert.ok(noList.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      assert.ok(noList.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified), "a list left out is unverified, not a Blocker");
       const oddSeverity = await run({ event: "APPROVE", claude: {}, headOid: FULL, resultExtra: { result: resultWith("critical") } });
       assert.deepStrictEqual(oddSeverity.posted.map((p) => p.event), ["COMMENT"]);
+      assert.ok(oddSeverity.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified));
+
+      // A re-review runs without strictApprove (the workflow's lenient round never reaches a strict "approve"), so the
+      // app's own hold is its only guard: the same holds, through the same publish, on a re-review in On.
+      const rereviewPr = {
+        ...reviewPr({ headOid: FULL, viewerHasReviewed: true, role: "reviewed", requestedOfMe: false }),
+        viewerReviewedAt: "2026-07-08T00:00:00Z",
+        viewerReviewedHead: true,
+        authorRepliedAt: "2026-07-09T00:00:00Z",
+      };
+      const rereview = (o) => run({ event: "APPROVE", claude: {}, pr: rereviewPr, agent: { scenarios: { rereview: { mode: "on" } } }, ...o });
+      const reMajor = await rereview({ resultExtra: { result: resultWith("major") } });
+      assert.strictEqual(reMajor.item.scenario, "rereview");
+      assert.deepStrictEqual(reMajor.posted.map((p) => p.event), ["COMMENT"], "a re-review over a Major: no APPROVE");
+      assert.ok(reMajor.posted[0].body.includes(pub.RESULT_HELD_NOTE.findings));
+      const reClean = await rereview({ resultExtra: { result: "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [], findings: [] }) + "\n```" } });
+      assert.strictEqual(reClean.item.scenario, "rereview");
+      assert.deepStrictEqual(reClean.posted.map((p) => [p.event, p.commit_id]), [["APPROVE", FULL]], "a clean re-review approves, bound to its head");
+      const reNoList = await rereview({ resultExtra: { result: "Threads checked.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [] }) + "\n```" } });
+      assert.deepStrictEqual(reNoList.posted.map((p) => p.event), ["COMMENT"], "a threads-only result with no findings key does not approve");
+      assert.ok(reNoList.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified));
+      // The re-review's own approve switch off, over a Major too: a comment with no hold note — the switch decides alone.
+      const reOff = await rereview({ resultExtra: { result: resultWith("major") }, agent: { scenarios: { rereview: { mode: "on", approve: false } } } });
+      assert.deepStrictEqual(reOff.posted.map((p) => p.event), ["COMMENT"]);
+      assert.ok(!reOff.posted[0].body.includes(pub.RESULT_HELD_NOTE.findings) && !reOff.posted[0].body.includes(pub.RESULT_HELD_NOTE.unverified), "one reason, not two");
       // Your own Publish is its own authorization: a Major doesn't hold what you send.
       const mine = await run({ event: "APPROVE", claude: {}, mode: "shadow", resultExtra: { result: resultWith("major") } });
       assert.deepStrictEqual(mine.posted.map((p) => p.event), ["APPROVE"]);
@@ -20215,6 +20257,44 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     const agentResult = require(path.join(__dirname, "../dist/main/shared/agent-result.js"));
+    test("agent result: findingsChecked — a findings list read in full, every entry a known severity with text", () => {
+      const block = (o) => "Done.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [], ...o }) + "\n```";
+      const checked = (o) => agentResult.parseRunResult(block(o)).card.findingsChecked;
+      const f = (severity, text = "t") => ({ severity, text, where: "" });
+      for (const [why, o, want] of [
+        ["an empty list", { findings: [] }, true],
+        ["only known severities", { findings: [f("minor"), f("note")] }, true],
+        ["a severity in another case", { findings: [f("Major")] }, true],
+        ["no findings key", {}, false],
+        ["findings not a list", { findings: "none" }, false],
+        ["an entry that is no object", { findings: ["major: x"] }, false],
+        ["an entry with no text", { findings: [f("minor", "")] }, false],
+        ["an entry whose text is only spaces", { findings: [f("minor", "   ")] }, false],
+        ["an unknown severity", { findings: [f("critical")] }, false],
+      ]) assert.strictEqual(checked(o), want, why);
+      assert.strictEqual(agentResult.parseRunResult("No block here.").card.findingsChecked, false, "no block: nothing checked");
+      // Past the card's cap of findings a Major listed last still holds: the list is sorted by severity before the cut.
+      const many = { findings: [...Array.from({ length: 21 }, () => f("minor")), f("major")] };
+      const card = agentResult.parseRunResult(block(many)).card;
+      assert.strictEqual(card.findingsChecked, true);
+      assert.strictEqual(card.findings[0].severity, "major");
+      assert.strictEqual(view.resultApproveHold({ result: card, scenario: "review" }), "findings");
+    });
+
+    test("agent view: what holds an approve — and the Board's Approve with it", () => {
+      const base = { summary: "s", asks: [], authorQuestions: [], structured: true };
+      const hold = (result) => view.resultApproveHold({ result, scenario: "review" });
+      assert.strictEqual(hold({ ...base, findings: [{ severity: "minor", text: "m", where: "" }], findingsChecked: true }), null, "only minors, read in full");
+      assert.strictEqual(hold({ ...base, findings: [], findingsChecked: false }), "unverified", "a list missing or not read in full");
+      assert.strictEqual(hold({ ...base, findings: [] }), null, "a result stored before findingsChecked reads as before");
+      assert.strictEqual(hold({ ...base, findings: [{ severity: "major", text: "x", where: "" }], findingsChecked: true }), "findings");
+      assert.strictEqual(hold({ ...base, findings: [{ severity: "blocker", text: "x", where: "" }] }), "findings");
+      assert.strictEqual(hold({ ...base, structured: false, findings: [] }), "unverified", "no prd-result block");
+      assert.strictEqual(view.resultApproveHold({ scenario: "review" }), "unverified", "no result at all");
+      assert.strictEqual(view.resultHoldsApprove({ result: { ...base, findings: [] }, scenario: "review" }), false);
+      assert.strictEqual(view.resultHoldsApprove({ result: { ...base, findings: [], findingsChecked: false }, scenario: "review" }), true);
+    });
+
     test("agent result: the card reads the session's prd-result block, held to its shapes; the rest is the report", () => {
       const block = (o) => "## Summary\n\nLong prose.\n\n```prd-result\n" + JSON.stringify(o) + "\n```\n";
       const r = agentResult.parseRunResult(

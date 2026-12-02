@@ -195,8 +195,10 @@ Three layers:
   with a note (`consentHeld`, like a held approve — not a failure); an
   automatic APPROVE whose run's `prd-result` lists a Blocker or a Major, has
   no such block, or gives no findings list it could read in full
-  (`findingsChecked`), goes out as a COMMENT too (`findingsHoldApprove` from
-  `resultHoldsApprove`, the same test as the Board's Approve), since the
+  (`findingsChecked`), goes out as a COMMENT too (`resultHold` from
+  `resultApproveHold`, the same test as the Board's Approve; its note, label
+  and headline name the reason — `findings`, or `unverified` when nothing
+  says the review is clean, never "lists a Blocker" for a list left out), since the
   workflow's "approve (minor issues)" passes a low-confidence Major; an
   automatic APPROVE is bound to the commit its run reviewed (`approveHeadSha`
   in the publish context: one that names no commit gets that one as
