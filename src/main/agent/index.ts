@@ -27,6 +27,7 @@ import {
   answersReviewers,
   approvableRun,
   approvalStands,
+  resultHoldsApprove,
   boardStage,
   budgetSpent,
   cardKey,
@@ -342,10 +343,16 @@ export interface ReviewWorkflowCall {
   args: Record<string, string | boolean>;
 }
 
-/** The workflow's approve args for a run's key: none unless its head is a full commit id. */
-function approveArgs(key: string): { approve: true; approveHeadSha: string } | Record<string, never> {
+/**
+ * The workflow's approve args for a run's key: none unless its head is a full
+ * commit id. Strict: the workflow approves only with no Blocker and no Major of
+ * any confidence, never on "approve (minor issues)" - the rule a review launch
+ * holds its session to. Older plugins ignore the key, so `findingsHoldApprove`
+ * holds such an approve on the app's side too.
+ */
+function approveArgs(key: string): { approve: true; approveHeadSha: string; strictApprove: true } | Record<string, never> {
   const head = keyHead(key);
-  return head && /^[0-9a-f]{40}$/i.test(head) ? { approve: true, approveHeadSha: head } : {};
+  return head && /^[0-9a-f]{40}$/i.test(head) ? { approve: true, approveHeadSha: head, strictApprove: true } : {};
 }
 
 /**
@@ -3149,7 +3156,7 @@ export function createAgent(deps: AgentDeps): Agent {
         number: item.prNumber,
         signature: all.agent.policy.signature,
         holdApprove,
-        ...(byYou ? {} : { currentReviewConsent: () => loadAll()?.claude ?? null }),
+        ...(byYou ? {} : { currentReviewConsent: () => loadAll()?.claude ?? null, findingsHoldApprove: resultHoldsApprove(item) }),
         ...(rr ? { allowResolve: rr.resolve, allowApprove: rr.approve } : {}),
         ...(item.plan.held?.length ? { held: item.plan.held } : {}),
       },
@@ -3185,6 +3192,8 @@ export function createAgent(deps: AgentDeps): Agent {
     if (consentHeld && !held) item.verdictHeld = consentHeld;
     item.headline = held
       ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held)`
+      : out.findingsHeld
+        ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (approve held: its review lists a Blocker or a Major)`
       : consentHeld
         ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (${consentHeld === "APPROVE" ? "approve" : "request changes"} held: automatic publication is off in Settings)`
         : `Published: ${describePlan(item.plan)}`;
@@ -3197,7 +3206,7 @@ export function createAgent(deps: AgentDeps): Agent {
       sessionId: item.sessionId,
       detail: describePlan(item.plan),
       // Who sent it, and whether it went out as prepared: what the Shadow → On hint counts.
-      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
+      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.findingsHeld ? { findingsHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
     });
     await dropWorktree(item);
     void store.save();

@@ -225,6 +225,8 @@ export interface PublishRequest {
   body: Record<string, unknown>;
   /** A review whose verdict went out as a comment because its automatic opt-in is off. */
   consentHeld?: "APPROVE" | "REQUEST_CHANGES";
+  /** A review whose APPROVE went out as a comment because its result lists a Blocker or a Major. */
+  findingsHeld?: true;
 }
 
 /** Whether the saved opt-in (Settings › Integrations › Claude) lets an automatic review post this verdict. */
@@ -251,6 +253,12 @@ export interface PublishContext {
    * is its own authorization.
    */
   currentReviewConsent?: () => ReviewPublicationConsent | null;
+  /**
+   * An automatic review whose own result lists a Blocker or a Major, or has no
+   * result block (`resultHoldsApprove`): its APPROVE goes out as a comment.
+   * Absent for a Publish you clicked.
+   */
+  findingsHoldApprove?: boolean;
   /** Re-review: resolve threads (Settings › Agent › re-review: resolve). Absent = yes. */
   allowResolve?: boolean;
   /** Re-review: approve once your threads are closed (Settings › Agent › re-review: approve). Absent = yes; off turns an approve into a comment. */
@@ -414,6 +422,8 @@ export function disputeSteps(
   return out;
 }
 
+export const FINDINGS_HELD_NOTE = "_The review would approve, but it lists a Blocker or a Major — posted as a comment until a person checks it._";
+
 export const HELD_APPROVE_NOTE = "_The agent would approve, but another reviewer's change request is still open — approve is held until it is addressed._";
 
 function commentBody(c: PlanComment, signature: string | null): Record<string, unknown> {
@@ -445,22 +455,26 @@ export function planRequests(steps: readonly PublishStep[], ctx: PublishContext)
         // An automatic verdict without its opt-in goes out as a comment, like a held approve.
         const consentHeld =
           !held && !noApprove && s.event !== "COMMENT" && ctx.currentReviewConsent && !verdictConsented(s.event, consent) ? s.event : undefined;
-        const note = held ? HELD_APPROVE_NOTE : consentHeld ? CONSENT_HELD_NOTE[consentHeld] : null;
+        // An automatic approve over a Blocker or a Major (the workflow's "approve (minor issues)").
+        const findingsHeld = !held && !noApprove && !consentHeld && ctx.findingsHoldApprove === true && s.event === "APPROVE";
+        const note = held ? HELD_APPROVE_NOTE : findingsHeld ? FINDINGS_HELD_NOTE : consentHeld ? CONSENT_HELD_NOTE[consentHeld] : null;
         const inline = s.comments.filter((c) => commentInDiff(c, ctx.diffLines));
         const moved = s.comments.filter((c) => !commentInDiff(c, ctx.diffLines));
         const text = [s.body.trimEnd(), moved.length > 0 ? offDiffSection(moved) : "", note ?? ""].filter(Boolean).join("\n\n");
         const body: Record<string, unknown> = {
-          event: held || noApprove || consentHeld ? "COMMENT" : s.event,
+          event: held || noApprove || findingsHeld || consentHeld ? "COMMENT" : s.event,
           body: signedBody(text, ctx.signature),
         };
         if (s.commitId) body.commit_id = s.commitId;
         if (inline.length) body.comments = inline.map((c) => commentBody(c, null));
         const label = held
           ? "review (approve held)"
+          : findingsHeld
+            ? "review (approve held: Blocker or Major in its findings)"
           : consentHeld
             ? `review (${consentHeld.toLowerCase().replace("_", " ")} held: automatic publication off)`
             : `review (${s.event.toLowerCase().replace("_", " ")})`;
-        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}) };
+        return { label, endpoint: `${base}/reviews`, body, ...(consentHeld ? { consentHeld } : {}), ...(findingsHeld ? { findingsHeld: true as const } : {}) };
       }
       case "comment":
         return { label: `comment on ${s.comment.path}`, endpoint: `${base}/comments`, body: { ...commentBody(s.comment, ctx.signature), commit_id: s.commitId } };

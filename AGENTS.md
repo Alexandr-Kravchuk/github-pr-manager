@@ -165,7 +165,11 @@ Three layers:
   Claude Code Workflow (`CODEX_READ_ONLY_REVIEW`). The session then applies
   the same publication rules to its own verdict. The PR agent reads the same two opt-ins: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
-  with a note (`consentHeld`, like a held approve — not a failure), and an
+  with a note (`consentHeld`, like a held approve — not a failure); an
+  automatic APPROVE whose run's `prd-result` lists a Blocker or a Major, or
+  has no such block, goes out as a COMMENT too (`findingsHoldApprove` from
+  `resultHoldsApprove`, the same test as the Board's Approve), since the
+  workflow's "approve (minor issues)" passes a low-confidence Major; and an
   On re-approval without the Approve opt-in waits as an offer; a Publish or
   a re-approval you click is its own authorization (`currentReviewConsent` is
   passed only when `!byYou`). The scenario mode decides whether the agent
@@ -1261,7 +1265,8 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   no longer publishes — `approve: true` pinned to the run's head
   (`approveHeadSha`; the workflow never approves without it, and since the
   app spelled the args out no agent review approved until it was passed —
-  the opt-ins above still decide what goes out),
+  the opt-ins above still decide what goes out) and strict
+  (`strictApprove: true`: no approve over a Major of any confidence),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

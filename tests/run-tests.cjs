@@ -11285,8 +11285,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const item = { url: "https://github.com/acme/widgets/pull/12", scenario: "review", key: `PR_1|review|${head}` };
       const args = agentCore.reviewWorkflowArgs(item, folder, { sonnetReviewers: true, sonnetWorkflow: false });
       // publish: true — since creatio-development 1.7.214 a PR review without it is a chat review: dryRun, nothing reaches the wrapper.
-      // approve: true, pinned to the run's head — the workflow never approves without it; the app's opt-ins decide what goes out.
-      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, approve: true, approveHeadSha: head, reviewerModel: "sonnet" });
+      // approve: true, pinned to the run's head and strict — the workflow never approves without it, nor over a Major of any
+      // confidence ("approve (minor issues)"); the app's opt-ins decide what goes out.
+      assert.deepStrictEqual(args, { pr: item.url, dryRun: false, keepRun: false, publish: true, publishCommand: "/c/T/bin/pr-review-publish.sh", statusComment: false, approve: true, approveHeadSha: head, strictApprove: true, reviewerModel: "sonnet" });
       // A key with no full commit id approves nothing.
       for (const key of ["PR_1|review|-", "PR_1|review|0123abc", "PR_1|review"]) {
         const a = agentCore.reviewWorkflowArgs({ ...item, key }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
@@ -16337,6 +16338,23 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const manual = await run({ event: "APPROVE", claude: { autoApproveReviews: false }, mode: "shadow" });
       assert.deepStrictEqual(manual.posted.map((p) => p.event), ["APPROVE"]);
       assert.ok(!manual.posted[0].body.includes(pub.CONSENT_HELD_NOTE.APPROVE));
+      // Default settings (Approve on), On: an approve over a Major — the workflow's "approve (minor issues)" — is held as a comment.
+      const resultWith = (severity) => "Reviewed.\n\n```prd-result\n" + JSON.stringify({ summary: "s", asks: [], findings: [{ severity, text: "f", where: "" }] }) + "\n```";
+      const overMajor = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("major") } });
+      assert.deepStrictEqual(overMajor.posted.map((p) => p.event), ["COMMENT"], "no APPROVE over a Major of any confidence");
+      assert.ok(overMajor.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      assert.match(overMajor.item.headline, /approve held: its review lists a Blocker or a Major\)$/);
+      assert.strictEqual(overMajor.log.find((l) => l.event === "published").data.findingsHeld, true);
+      // A result with no prd-result block is no proof of a clean review either.
+      const unstructured = await run({ event: "APPROVE", claude: {} });
+      assert.deepStrictEqual(unstructured.posted.map((p) => p.event), ["COMMENT"]);
+      // Default settings, On, only minor findings: the APPROVE goes out — what was lost after 27.11.
+      const clean = await run({ event: "APPROVE", claude: {}, resultExtra: { result: resultWith("minor") } });
+      assert.deepStrictEqual(clean.posted.map((p) => p.event), ["APPROVE"]);
+      assert.ok(!clean.posted[0].body.includes(pub.FINDINGS_HELD_NOTE));
+      // Your own Publish is its own authorization: a Major doesn't hold what you send.
+      const mine = await run({ event: "APPROVE", claude: {}, mode: "shadow", resultExtra: { result: resultWith("major") } });
+      assert.deepStrictEqual(mine.posted.map((p) => p.event), ["APPROVE"]);
     });
 
     await atest("agent merge: your ready PR gets an offer; the click merges that head only, then the Jira dry run runs", async () => {
