@@ -188,6 +188,7 @@ export type ClaudeTerminal = "auto" | "iterm" | "terminal" | "desktop";
 export interface ReviewPublicationConsent {
   autoApproveReviews: boolean;
   autoRequestChangesReviews: boolean;
+  autoCommentReviews: boolean;
 }
 
 export interface ClaudeSettings extends ReviewPublicationConsent {

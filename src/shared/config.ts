@@ -313,6 +313,7 @@ export function validateClaude(raw: unknown): ClaudeSettings {
     // The old Review all flag covered group reviews only.
     autoApproveReviews: obj.autoApproveReviews === true,
     autoRequestChangesReviews: obj.autoRequestChangesReviews === true,
+    autoCommentReviews: obj.autoCommentReviews === true,
   };
 }
 

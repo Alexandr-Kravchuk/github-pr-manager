@@ -9307,6 +9307,10 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // Formal review consent is opt-in, separately for each verdict.
       assert.strictEqual(cfg.validateClaude({}).autoApproveReviews, false);
       assert.strictEqual(cfg.validateClaude({}).autoRequestChangesReviews, false);
+      assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true, autoRequestChangesReviews: true }).autoCommentReviews, false);
+      assert.strictEqual(cfg.validateClaude({ autoCommentReviews: "true" }).autoCommentReviews, false);
+      const enabledComments = cfg.validateSettings({ hosts: [], claude: { autoCommentReviews: true } });
+      assert.strictEqual(cfg.validateSettings(cfg.toStoredSettings(enabledComments)).claude.autoCommentReviews, true);
       assert.strictEqual(cfg.validateClaude({ reviewGroupApprove: true }).autoApproveReviews, false, "group-only permission cannot be broadened");
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: "true" }).autoApproveReviews, false);
       assert.strictEqual(cfg.validateClaude({ autoApproveReviews: true }).autoApproveReviews, true);
@@ -9625,7 +9629,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(opened.length, 0, "Claude Desktop must not open");
         assert.strictEqual(terminals.length, 1);
         assert.strictEqual(terminals[0].opts.terminal, "auto");
-        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\. Report in chat/);
+        assert.match(terminals[0].command.posix, /claude --brief '\/creatio-code-review https:\/\/github\.com\/acme\/widgets\/pull\/7 Run the review workflow with dryRun: true, so it posts nothing to the PR itself — no review, no comment, no status comment\./);
+        assert.match(terminals[0].command.posix, /Report in chat\. The user has disabled automatic GitHub review publication/);
         assert.deepStrictEqual(terminals[0].command.windows.slice(-3, -1), ["claude", "--brief"]);
         const desktop = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, kind: "review" });
         assert.strictEqual(desktop.ok, true);
@@ -9671,8 +9676,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(viaSetting.ok, true);
         assert.strictEqual(opened.length, 1);
         assert.strictEqual(terminals.length, 2);
-        // Your own PR and a draft never carry a publication permission, both switches on or not.
-        const granted = { ...desktop, autoApproveReviews: true, autoRequestChangesReviews: true };
+        // Your own PR and a draft never carry a publication permission, even with all switches on.
+        const granted = { ...desktop, autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true };
         for (const [what, other] of [["your own PR", { ...quiet, roles: ["author"] }], ["a draft", { ...quiet, roles: ["reviewer"], isDraft: true }]]) {
           for (const kind of ["review", "codexReview"]) {
             const before = opened.length;
@@ -9682,7 +9687,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
             const sent = opened[opened.length - 1];
             const text = new URL(sent).searchParams.get(sent.startsWith("codex://") ? "prompt" : "q");
             assert.match(text, /disabled automatic GitHub review publication/, `${what}, ${kind}`);
-            assert.doesNotMatch(text, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/, `${what}, ${kind}`);
+            assert.doesNotMatch(text, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict|COMMENT/, `${what}, ${kind}`);
           }
         }
       } finally {
@@ -9729,43 +9734,34 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       for (const kind of ["review", "codexReview"]) {
         for (const approve of [false, true]) {
           for (const changes of [false, true]) {
-            const consent = { autoApproveReviews: approve, autoRequestChangesReviews: changes };
-            const prompt = cl.renderClaudePrompt({}, kind, pr, consent);
-            assert.strictEqual(prompt.includes("APPROVE for an eligible approve verdict"), approve);
-            assert.strictEqual(prompt.includes("REQUEST_CHANGES for a request-changes verdict"), changes);
-            assert.strictEqual(prompt.includes("with commit_id"), approve || changes);
-            // What makes a verdict eligible goes with any grant: no Major of any confidence for an
-            // APPROVE, a checked low-confidence Major for REQUEST_CHANGES, and no APPROVE past the reviewed head.
-            const rules = approve || changes;
-            // Each client reviews without posting, regardless of which verdicts it may submit afterward.
-            if (kind === "codexReview") {
-              assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
-              assert.match(prompt, /Do not invoke the Claude Code Workflow/);
-              assert.doesNotMatch(prompt, /dryRun:/);
-            } else {
-              assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
-              assert.doesNotMatch(prompt, /skill for Codex/);
-            }
-            assert.strictEqual(prompt.includes("Then decide the verdict yourself by the rules below"), rules);
-            // A double quote can't reach codex through a Windows command line.
-            assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
-            assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), rules);
-            assert.strictEqual(prompt.includes("a low-confidence Major you did not check still blocks the APPROVE"), rules);
-            assert.strictEqual(prompt.includes("a low-confidence Major counts only once it is checked"), rules);
-            assert.strictEqual(prompt.includes("never APPROVE once the PR has a newer commit than the one you reviewed"), rules);
-            // creatio-ui#4616: a verdict neither switch authorizes (an unchecked medium/low-confidence
-            // Major) goes out as one COMMENT review bound to the head, never stays in chat only.
-            assert.strictEqual(prompt.includes("otherwise COMMENT"), rules);
-            assert.strictEqual(prompt.includes("an unchecked low-confidence Major, a Major that blocks the APPROVE without grounds for REQUEST_CHANGES, or a verdict whose switch is off all go out as one COMMENT review, never only in chat"), rules);
-            assert.strictEqual(prompt.includes("ask each unchecked low-confidence Major as a question"), rules);
-            assert.ok(!prompt.includes("Keep other verdicts in chat"), "the chat-only fallback is gone");
-            // A stale-head approve follows the same fallback, not a chat-only exception.
-            assert.strictEqual(prompt.includes("that verdict also goes out as the COMMENT review, bound to the reviewed commit, saying the newer commits are unread"), rules);
-            assert.ok(!prompt.includes("report that in chat instead"), "no chat-only exception for a newer head");
-            // Both switches off: nothing is posted, the COMMENT fallback included.
-            if (!rules) {
-              assert.match(prompt, /Report in chat\. The user has disabled automatic GitHub review publication/);
-              assert.doesNotMatch(prompt, /COMMENT/);
+            for (const comment of [false, true]) {
+              const consent = { autoApproveReviews: approve, autoRequestChangesReviews: changes, autoCommentReviews: comment };
+              const prompt = cl.renderClaudePrompt({}, kind, pr, consent);
+              const canPublish = approve || changes || comment;
+              assert.strictEqual(prompt.includes("APPROVE for an eligible approve verdict"), approve);
+              assert.strictEqual(prompt.includes("REQUEST_CHANGES for a request-changes verdict"), changes);
+              assert.strictEqual(prompt.includes("COMMENT with inline findings for other verdicts"), comment);
+              assert.strictEqual(prompt.includes("with commit_id"), canPublish);
+              assert.strictEqual(prompt.includes("Otherwise publish one COMMENT review with a non-empty verdict summary"), comment);
+              assert.strictEqual(prompt.includes("Put each Blocker and Major on its line as an inline comment"), comment);
+              assert.strictEqual(prompt.includes("ask each unchecked low-confidence Major as a question"), comment);
+              assert.strictEqual(prompt.includes("Keep other verdicts in chat"), !comment && canPublish);
+              assert.strictEqual(prompt.includes("no Blocker and no Major of any confidence"), approve);
+              assert.strictEqual(prompt.includes("A low-confidence Major counts only once it is checked"), changes);
+              assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
+              if (kind === "codexReview") {
+                assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
+                assert.match(prompt, /Do not invoke the Claude Code Workflow/);
+                assert.match(prompt, /If the head changed, review the new head and recheck it/);
+                assert.doesNotMatch(prompt, /dryRun:/);
+              } else {
+                assert.match(prompt, /Run the review workflow with dryRun: true, so it posts nothing to the PR itself/);
+              }
+              assert.doesNotMatch(prompt, /newer commits are unread/);
+              if (!canPublish) {
+                assert.match(prompt, /Report in chat\. The user has disabled automatic GitHub review publication/);
+                assert.doesNotMatch(prompt, /COMMENT/);
+              }
             }
           }
         }
@@ -9787,8 +9783,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const prompt = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: true });
         assert.match(prompt, copilotReadiness, kind);
         assert.match(prompt, /A request-changes verdict needs a Blocker or a high-confidence Major/);
-        assert.match(prompt, /Verify the current head is the commit you reviewed, bind the GitHub review to that SHA with commit_id/);
-        assert.match(prompt, /Submit one formal review with the findings: its event is the verdict when that verdict is authorized above and eligible, otherwise COMMENT/);
+        assert.match(prompt, /Bind the GitHub review to the verified head SHA with commit_id/);
+        assert.match(prompt, /Keep other verdicts in chat/);
 
         const approveOnly = cl.renderClaudePrompt({}, kind, pr, { autoApproveReviews: true, autoRequestChangesReviews: false });
         assert.doesNotMatch(approveOnly, copilotReadiness, kind);
@@ -9796,16 +9792,16 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     test("reviewConsentFor: a draft or your own PR among them takes the permission away, for one PR and for Review all", () => {
-      const on = { autoApproveReviews: true, autoRequestChangesReviews: true, enabled: true };
+      const on = { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true, enabled: true };
       const due = { isDraft: false, roles: ["reviewer"] };
-      const none = { autoApproveReviews: false, autoRequestChangesReviews: false };
-      assert.deepStrictEqual(cl.reviewConsentFor([due, due], on), { autoApproveReviews: true, autoRequestChangesReviews: true }, "only the two switches pass");
+      const none = { autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: false };
+      assert.deepStrictEqual(cl.reviewConsentFor([due, due], on), { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true }, "only the publication switches pass");
       assert.deepStrictEqual(cl.reviewConsentFor([due, { ...due, isDraft: true }], on), none);
       assert.deepStrictEqual(cl.reviewConsentFor([due, { isDraft: false, roles: ["author", "reviewer"] }], on), none);
       const prs = [{ url: "https://github.com/a/b/pull/1" }, { url: "https://github.com/a/b/pull/2" }];
       const mixed = cl.renderGroupPrompt({}, "review", "ENG-7", prs, [], cl.reviewConsentFor([due, { ...due, isDraft: true }], on));
       assert.match(mixed, /disabled automatic GitHub review publication/);
-      assert.doesNotMatch(mixed, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/);
+      assert.doesNotMatch(mixed, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict|COMMENT/);
     });
 
     test("group launches: each prompt fills its template behind its marker", () => {
@@ -9830,8 +9826,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(approving, /APPROVE for an eligible approve verdict/);
       assert.doesNotMatch(approving, /REQUEST_CHANGES for a request-changes verdict/);
       assert.match(approving, /commit_id/);
-      // Review all carries the same COMMENT fallback through {permission}.
-      assert.match(approving, /go out as one COMMENT review, never only in chat/);
+      assert.match(approving, /Keep other verdicts in chat/);
+      assert.doesNotMatch(approving, /Otherwise publish one COMMENT review/);
+      const commenting = cl.renderGroupPrompt({}, "review", "ENG-7", prs, [], {
+        autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: true,
+      });
+      assert.match(commenting, /COMMENT with inline findings for other verdicts/);
+      assert.match(commenting, /Otherwise publish one COMMENT review/);
+      assert.match(commenting, /Put each Blocker and Major on its line as an inline comment/);
+      assert.doesNotMatch(commenting, /APPROVE for an eligible approve verdict|REQUEST_CHANGES for a request-changes verdict/);
       assert.doesNotMatch(defaultReview, /COMMENT/);
       const customReview = cl.renderGroupPrompt({ reviewGroup: "Review {key}: {prompts}" }, "review", "ENG-7", prs, [], consent);
       assert.match(customReview, /Append this authorization statement verbatim/);
