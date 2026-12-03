@@ -216,6 +216,27 @@ const FIXTURES: Record<string, PullRequest[]> = {
   // Exercises the sort/filter/group work: reviewer requests (some untouched,
   // one returned-to-me), a nobody-reviewed-yet PR, and two PRs of one ticket.
   review: [
+    // Muted PRs for the Ignored chip and its `only` half: one plain, one a
+    // draft — an ignored draft is Ignored's alone, never Drafts'.
+    pr({
+      title: "Spike: try a virtualised PR list",
+      repo: "acme/dashboard",
+      number: 471,
+      isIgnored: true,
+    }),
+    pr({
+      title: "WIP: experiment with a second poller",
+      repo: "acme/poller",
+      number: 472,
+      isDraft: true,
+      isIgnored: true,
+    }),
+    pr({
+      title: "Draft: split the settings screen into tabs",
+      repo: "acme/dashboard",
+      number: 473,
+      isDraft: true,
+    }),
     // Approved by a teammate, but branch protection still wants the code
     // owners: GitHub reports REVIEW_REQUIRED + BLOCKED, so it is not ready.
     pr({

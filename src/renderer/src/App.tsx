@@ -24,13 +24,17 @@ import {
   hiddenAttentionCount,
   hideApprovalsTitle,
   isRevealChipShown,
+  parseRevealOnly,
   sourceFacetCount,
   prSignal,
   revealDelta,
+  revealOnlyCount,
   roleFacetCounts,
   sanitizeFilterState,
   toggleAuthor,
+  toggleRevealOnly,
   type FilterState,
+  type RevealKey,
   type RoleFilter,
 } from "../../shared/pr-filter";
 import {
@@ -226,6 +230,8 @@ interface ViewPrefs {
   hideApproved: boolean;
   showDrafts: boolean;
   showIgnored: boolean;
+  /** A reveal chip's `only` half; absent in prefs saved before it, read as null. */
+  revealOnly: RevealKey | null;
 }
 
 const PREFS_KEY = "prd:view-prefs:v1";
@@ -248,6 +254,7 @@ const DEFAULT_PREFS: ViewPrefs = {
   hideApproved: false,
   showDrafts: false,
   showIgnored: false,
+  revealOnly: null,
 };
 
 /** Reads + validates persisted prefs, falling back to defaults on anything odd. */
@@ -284,6 +291,7 @@ function loadPrefs(): ViewPrefs {
       hideApproved: Boolean(p.hideApproved),
       showDrafts: Boolean(p.showDrafts),
       showIgnored: Boolean(p.showIgnored),
+      revealOnly: parseRevealOnly(p.revealOnly),
     };
   } catch {
     return DEFAULT_PREFS;
@@ -372,6 +380,7 @@ export function App() {
   }, []);
   const [showDrafts, setShowDrafts] = useState(boot.showDrafts);
   const [showIgnored, setShowIgnored] = useState(boot.showIgnored);
+  const [revealOnly, setRevealOnly] = useState<RevealKey | null>(boot.revealOnly);
   // Collapsed repo groups, keyed by `${hostLabel}/${repo}`. In-memory, like
   // the filters: a fresh launch starts with everything expanded.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -656,6 +665,7 @@ export function App() {
       hideApproved,
       showDrafts,
       showIgnored,
+      revealOnly,
     });
   }, [
     role,
@@ -675,6 +685,7 @@ export function App() {
     hideApproved,
     showDrafts,
     showIgnored,
+    revealOnly,
   ]);
 
   // Drop a persisted host filter that no longer exists in the current config,
@@ -826,6 +837,7 @@ export function App() {
       hideApproved,
       showDrafts,
       showIgnored,
+      revealOnly,
     }),
     [
       role,
@@ -841,6 +853,7 @@ export function App() {
       hideApproved,
       showDrafts,
       showIgnored,
+      revealOnly,
     ],
   );
 
@@ -879,6 +892,8 @@ export function App() {
       approved: excludeDelta(allPrs, filterState),
       drafts: revealDelta(allPrs, filterState, "drafts"),
       ignored: revealDelta(allPrs, filterState, "ignored"),
+      draftsOnly: revealOnlyCount(allPrs, filterState, "drafts"),
+      ignoredOnly: revealOnlyCount(allPrs, filterState, "ignored"),
     }),
     [allPrs, filterState],
   );
@@ -1040,6 +1055,7 @@ export function App() {
     setNoReviewsOnly(false);
     setStaleOnly(false);
     setHideApproved(false);
+    setRevealOnly(null);
   }, []);
 
   const noHosts = config !== null && config.hosts.length === 0;
@@ -1352,7 +1368,8 @@ export function App() {
                 Filters
               </span>
               {/* Three groups, separated by a hairline: the five OR-ed source chips,
-                  then the one chip that removes rows, then the two reveal chips.
+                  then the one chip that removes rows, then the two reveal chips,
+                  each split into its label and its `only` half.
                   The source chips always render. A reveal chip goes only while it
                   is OFF and its category, measured without the other reveal chip,
                   has nothing to add (`isRevealChipShown`) — so clicking one reveal
@@ -1436,23 +1453,31 @@ export function App() {
               {(showDraftsChip || showIgnoredChip) && (
                 <span aria-hidden className="mx-1 h-5 w-px self-center bg-fg-faint" />
               )}
+              {/* Each reveal chip is split: the label adds its category, the
+                  `only` half shows that category alone (`revealOnly`). */}
               {showDraftsChip && (
-                <FilterChip
+                <RevealChip
+                  label="Drafts"
+                  noun="drafts"
                   active={showDrafts}
                   count={chipCounts.drafts}
                   onClick={() => setShowDrafts((v) => !v)}
-                >
-                  Drafts
-                </FilterChip>
+                  onlyActive={revealOnly === "drafts"}
+                  onlyCount={chipCounts.draftsOnly}
+                  onOnly={() => setRevealOnly((v) => toggleRevealOnly(v, "drafts"))}
+                />
               )}
               {showIgnoredChip && (
-                <FilterChip
+                <RevealChip
+                  label="Ignored"
+                  noun="ignored PRs"
                   active={showIgnored}
                   count={chipCounts.ignored}
                   onClick={() => setShowIgnored((v) => !v)}
-                >
-                  Ignored
-                </FilterChip>
+                  onlyActive={revealOnly === "ignored"}
+                  onlyCount={chipCounts.ignoredOnly}
+                  onOnly={() => setRevealOnly((v) => toggleRevealOnly(v, "ignored"))}
+                />
               )}
               {/* The author filter has no control of its own — it is set by a
                   click on an author — so while it is on, this chip is what shows
@@ -2144,6 +2169,66 @@ function FilterChip({
       {children}
       {showCount && count !== undefined && ` (${count})`}
     </button>
+  );
+}
+
+/**
+ * A reveal chip with its `only` half, drawn as one split button (`data-split`,
+ * so every look keeps the inner corners square). The label half is the
+ * additive toggle and carries its delta badge; the `only` half shows the
+ * category alone and says in its title how many rows that leaves. While the
+ * `only` half is on, the label's badge is the rows on screen (`revealOnlyCount`)
+ * rather than its delta, which is then 0 — a lit `only` beside `Ignored (0)` over
+ * two ignored cards read as a bug.
+ */
+function RevealChip({
+  label,
+  noun,
+  active,
+  count,
+  onClick,
+  onlyActive,
+  onlyCount,
+  onOnly,
+}: {
+  label: string;
+  noun: string;
+  active: boolean;
+  count: number;
+  onClick: () => void;
+  onlyActive: boolean;
+  onlyCount: number;
+  onOnly: () => void;
+}) {
+  const half = (on: boolean, empty: boolean) =>
+    cn(
+      "border py-1.5 text-sm",
+      GLASS_BASE,
+      on ? CHIP_TONE_ACTIVE.sky : cn(GLASS_IDLE, empty ? "text-fg-faint" : CHIP_TONE_IDLE_TEXT.sky),
+    );
+  return (
+    <span data-split className="inline-flex shrink-0 whitespace-nowrap">
+      <button
+        type="button"
+        onClick={onClick}
+        title={`${active ? "Hide" : "Show"} ${noun} along with the other PRs`}
+        className={cn(half(active, !onlyActive && count === 0), "rounded-l-md px-3")}
+      >
+        {label} ({onlyActive ? onlyCount : count})
+      </button>
+      <button
+        type="button"
+        onClick={onOnly}
+        title={
+          onlyActive
+            ? `Showing only ${noun} (${onlyCount}) — click to show the other PRs again`
+            : `Show only ${noun} (${onlyCount})`
+        }
+        className={cn(half(onlyActive, !onlyActive && onlyCount === 0), "-ml-px rounded-r-md px-2")}
+      >
+        only
+      </button>
+    </span>
   );
 }
 

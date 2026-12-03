@@ -52,7 +52,12 @@ Three layers:
   (`Needs attention`, `Failing CI`, `New comments`, `Ready to merge`,
   `No reviews yet`, `Stale`) are OR-ed **sources**, and role / host / author / search /
   `Hide my approvals` / the reveal gate narrow whatever union they produced
-  (author is an exact login set by clicking an author in any view, through
+  (the reveal gate: `Drafts` and `Ignored` add their category, an ignored
+  draft being `Ignored`'s alone; each chip's `only` half, `revealOnly`, shows
+  that category alone instead — one at a time, persisted with the view prefs
+  through `parseRevealOnly`, counted by `Clear filters`, and the chip stays
+  on screen while it is on, the other one too;
+  author is an exact login set by clicking an author in any view, through
   `AuthorFilterContext` and `AuthorButton`, transient like search and shown as
   a chip that switches it off);
   they were AND-ed until a pair like attention + mergeable turned out to show

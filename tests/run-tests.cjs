@@ -4163,6 +4163,7 @@ const ST = {
   hideApproved: false,
   showDrafts: false,
   showIgnored: false,
+  revealOnly: null,
 };
 const st = (over = {}) => ({ ...ST, ...over });
 
@@ -4340,6 +4341,9 @@ const FACET_STATES = [
   st({ search: "bump" }),
   st({ attentionOnly: true, showDrafts: true }),
   st({ failingOnly: true, showIgnored: true }),
+  st({ revealOnly: "drafts" }),
+  st({ revealOnly: "ignored", showDrafts: true }),
+  st({ revealOnly: "ignored", attentionOnly: true }),
 ];
 // Keys come from SOURCE_CHIPS rather than a hardcoded list, so a sixth source
 // cannot be added without inheriting both invariants.
@@ -4448,6 +4452,101 @@ for (const [key, flag] of Object.entries(prFilter.REVEAL_FLAG)) {
     });
   }
 }
+
+// --- pr-filter: a reveal chip's `only` half (revealOnly) --------------------
+// Shows one category alone. Ignoring still outranks being a draft: `only`
+// drafts leaves ignored drafts out, `only` ignored takes them in.
+for (const [only, pr, expected] of [
+  ["drafts", PLAIN, false],
+  ["drafts", DRAFT, true],
+  ["drafts", IGNORED, false],
+  ["drafts", IGNORED_DRAFT, false],
+  ["ignored", PLAIN, false],
+  ["ignored", DRAFT, false],
+  ["ignored", IGNORED, true],
+  ["ignored", IGNORED_DRAFT, true],
+]) {
+  const kind =
+    pr === PLAIN ? "plain" : pr === DRAFT ? "draft" : pr === IGNORED ? "ignored" : "ignored-draft";
+  for (const flags of [
+    { showDrafts: false, showIgnored: false },
+    { showDrafts: true, showIgnored: true },
+  ]) {
+    test(`isRevealed: only ${only}, ${kind}, flags ${flags.showDrafts} → ${expected}`, () =>
+      assert.strictEqual(prFilter.isRevealed(pr, { ...flags, revealOnly: only }), expected));
+  }
+}
+test("isRevealed: a missing revealOnly reads as the additive view", () => {
+  assert.strictEqual(prFilter.isRevealed(PLAIN, { showDrafts: false, showIgnored: false }), true);
+  assert.strictEqual(prFilter.isRevealed(DRAFT, { showDrafts: true, showIgnored: false, revealOnly: undefined }), true);
+});
+test("filterPrs: only drafts lists the drafts you did not ignore", () =>
+  assert.deepStrictEqual(
+    prFilter.filterPrs(MIXED, st({ revealOnly: "drafts" })).map(num),
+    [MIXED[3].number],
+  ));
+test("filterPrs: only ignored lists every ignored PR, the ignored draft too", () =>
+  assert.deepStrictEqual(
+    prFilter.filterPrs(MIXED, st({ revealOnly: "ignored" })).map(num),
+    [MIXED[4].number, MIXED[5].number],
+  ));
+test("filterPrs: only mode still goes through the sources and the narrowing", () => {
+  assert.deepStrictEqual(
+    prFilter.filterPrs(MIXED, st({ revealOnly: "ignored", failingOnly: true })).map(num),
+    [MIXED[4].number],
+  );
+  assert.strictEqual(prFilter.filterPrs(MIXED, st({ revealOnly: "drafts", host: "GHE" })).length, 0);
+  assert.strictEqual(prFilter.filterPrs(MIXED, st({ revealOnly: "drafts", role: "reviewer" })).length, 0);
+  const approvedDraft = mkPr({ isDraft: true, viewerApproved: true, roles: ["reviewed"] });
+  assert.strictEqual(
+    prFilter.filterPrs([approvedDraft], st({ revealOnly: "drafts", hideApproved: true })).length,
+    0,
+  );
+});
+for (const [i, state] of FACET_STATES.entries()) {
+  for (const key of ["drafts", "ignored"]) {
+    test(`revealOnlyCount(${key}) is the rows the only half leaves [state ${i}]`, () =>
+      assert.strictEqual(
+        prFilter.revealOnlyCount(MIXED, state, key),
+        prFilter.filterPrs(MIXED, { ...state, revealOnly: key }).length,
+      ));
+  }
+}
+test("revealDelta: the label half of a chip in only mode adds nothing", () => {
+  assert.strictEqual(prFilter.revealDelta(MIXED, st({ revealOnly: "drafts" }), "drafts"), 0);
+  assert.strictEqual(prFilter.revealDelta(MIXED, st({ revealOnly: "ignored" }), "ignored"), 0);
+});
+test("isRevealChipShown: a chip in only mode renders even over an empty category", () => {
+  assert.strictEqual(prFilter.isRevealChipShown([], st({ revealOnly: "drafts" }), "drafts"), true);
+  assert.strictEqual(prFilter.isRevealChipShown([], st({ revealOnly: "ignored" }), "ignored"), true);
+});
+test("isRevealChipShown: one chip's only half does not take the other chip away", () => {
+  assert.strictEqual(prFilter.isRevealChipShown(MIXED, st({ revealOnly: "ignored" }), "drafts"), true);
+  assert.strictEqual(prFilter.isRevealChipShown(MIXED, st({ revealOnly: "drafts" }), "ignored"), true);
+});
+test("activeFilterCount: an only half counts, since it hides the other PRs", () => {
+  assert.strictEqual(prFilter.activeFilterCount(st({ revealOnly: "drafts" })), 1);
+  assert.strictEqual(prFilter.activeFilterCount(st({ revealOnly: "ignored", showDrafts: true })), 1);
+});
+test("emptyStateKind: only drafts with no drafts is no-match, not all-hidden", () =>
+  assert.strictEqual(prFilter.emptyStateKind(st({ revealOnly: "drafts" }), 3), "no-match"));
+test("headerCountLabel: only drafts shows both numbers, never 'N of M'", () =>
+  assert.strictEqual(
+    prFilter.headerCountLabel(prFilter.filterPrs(MIXED, st({ revealOnly: "drafts" })), 3),
+    "3 PRs · 1 shown",
+  ));
+test("parseRevealOnly: only a reveal key survives a reload", () => {
+  assert.strictEqual(prFilter.parseRevealOnly("drafts"), "drafts");
+  assert.strictEqual(prFilter.parseRevealOnly("ignored"), "ignored");
+  for (const bad of [undefined, null, "", "both", "Drafts", 1, true, {}]) {
+    assert.strictEqual(prFilter.parseRevealOnly(bad), null);
+  }
+});
+test("toggleRevealOnly: a click switches its own half, and replaces the other", () => {
+  assert.strictEqual(prFilter.toggleRevealOnly(null, "drafts"), "drafts");
+  assert.strictEqual(prFilter.toggleRevealOnly("drafts", "drafts"), null);
+  assert.strictEqual(prFilter.toggleRevealOnly("ignored", "drafts"), "drafts");
+});
 
 // --- pr-filter: the exclude chip (Hide my approvals) -------------------------
 // The one chip that REMOVES rows. A re-request outranks your approval: the PR is

@@ -25,13 +25,18 @@ import type { PrRole, PullRequest } from "./types";
  *   draft belongs to `Ignored` alone, so `Drafts` never brings back a PR you
  *   muted — see `isRevealed`. (Requiring BOTH chips, the rule before an OR,
  *   made a live `Drafts (2)` / `Ignored (2)` pair show zero cards; the OR then
- *   let `Drafts` surface muted drafts.)
+ *   let `Drafts` surface muted drafts.) Each reveal chip also has an `only`
+ *   half (`revealOnly`): instead of adding its category it shows that category
+ *   alone — every other PR is hidden, and the other narrowing still applies.
+ *   One category at a time (a single key, so "only both" can't be stored), and
+ *   ignoring still outranks being a draft: `only` drafts leaves out ignored
+ *   drafts, `only` ignored takes ignored drafts in;
  *
  * `role`, `host`, `author` and `search` are plain narrowing gates: they apply to
  * whatever the sources produced, so a source never smuggles a PR past them.
  *
  * Chip badges are facet counts (`sourceFacetCount` / `revealDelta` /
- * `excludeDelta`). A source badge is the size of that source within the
+ * `revealOnlyCount` / `excludeDelta`). A source badge is the size of that source within the
  * non-source narrowing (role / host / author / search / the reveal gate), so it is
  * unaffected by which sibling sources are on — the property that keeps every
  * source clickable while another one is active. The two delta badges answer
@@ -71,6 +76,12 @@ export interface FilterState {
   hideApproved: boolean;
   showDrafts: boolean;
   showIgnored: boolean;
+  /**
+   * A reveal chip's `only` half: show that category alone, or null for the
+   * additive view the two flags above describe. It outranks its own flag —
+   * `only` drafts shows drafts whatever `showDrafts` says.
+   */
+  revealOnly: RevealKey | null;
 }
 
 /** The PR fields `prSignal` reads. */
@@ -162,6 +173,20 @@ export const REVEAL_FLAG: Record<RevealKey, "showDrafts" | "showIgnored"> = {
 };
 
 /**
+ * A stored `revealOnly` read back: one of the reveal keys, else null — so a
+ * view-prefs file from before the `only` half, or a value a later build
+ * renamed, loads as the additive view rather than an empty list.
+ */
+export function parseRevealOnly(value: unknown): RevealKey | null {
+  return value === "drafts" || value === "ignored" ? value : null;
+}
+
+/** What a click on a reveal chip's `only` half does: switch it on, or off when it is on. */
+export function toggleRevealOnly(current: RevealKey | null, key: RevealKey): RevealKey | null {
+  return current === key ? null : key;
+}
+
+/**
  * The standing workload: PRs that are neither ignored nor drafts. The single
  * definition behind `baselineStats`, the header's `headerCountLabel` and
  * the mascot's mood, so those three can't drift apart.
@@ -191,11 +216,21 @@ export function isPassiveReviewed(pr: Pick<PullRequest, "roles">): boolean {
  * by default. An ignored PR — a draft too — is revealed by `Ignored` only: you
  * muted it, and `Drafts` is for your work in progress, not for bringing muted
  * PRs back. A draft you did not ignore is revealed by `Drafts`.
+ *
+ * With an `only` half on (`revealOnly`) the gate passes that category alone,
+ * split by the same rule: `only` ignored is every ignored PR, drafts too;
+ * `only` drafts is the drafts you did not ignore.
  */
 export function isRevealed(
   pr: Pick<PullRequest, "isDraft" | "isIgnored">,
-  { showDrafts, showIgnored }: Pick<FilterState, "showDrafts" | "showIgnored">,
+  {
+    showDrafts,
+    showIgnored,
+    revealOnly,
+  }: Pick<FilterState, "showDrafts" | "showIgnored"> & Partial<Pick<FilterState, "revealOnly">>,
 ): boolean {
+  if (revealOnly === "ignored") return pr.isIgnored;
+  if (revealOnly === "drafts") return pr.isDraft && !pr.isIgnored;
   if (pr.isIgnored) return showIgnored;
   return !pr.isDraft || showDrafts;
 }
@@ -381,9 +416,25 @@ export function revealDelta(
 }
 
 /**
+/**
+ * Badge for a reveal chip's `only` half: how many rows the list holds with it
+ * on — the promise of a click while it is off, the rows on screen while it is
+ * on. A plain count, not a delta: like a role button, it replaces what is shown
+ * rather than adding to it.
+ */
+export function revealOnlyCount(
+  prs: readonly FilterablePr[],
+  state: FilterState,
+  key: RevealKey,
+): number {
+  return filterPrs(prs, { ...state, revealOnly: key }).length;
+}
+
+/**
  * Whether a reveal chip renders at all. An OFF chip whose category has no row
- * to add is noise, so it goes; an ON chip always stays, or a persisted reveal
- * would become an active filter with no control left to switch it off. The
+ * to add is noise, so it goes; an ON chip always stays — its `only` half on
+ * counts as on — or a persisted reveal would become an active filter with no
+ * control left to switch it off. The
  * source chips are not asked: they always render, so the row in front of the
  * reveal group never reflows.
  *
@@ -392,16 +443,18 @@ export function revealDelta(
  * the sibling cannot change this number today; measuring without it keeps a
  * click on one chip from ever mounting or unmounting the other if they
  * overlap again. Only an ON chip being switched off over an empty category
- * leaves the row.
+ * leaves the row. For the same reason it is measured with no `only` half on:
+ * `only` ignored leaves `Drafts` nothing to add, yet the click on `only` must
+ * not take the `Drafts` chip away.
  */
 export function isRevealChipShown(
   prs: readonly FilterablePr[],
   state: FilterState,
   key: RevealKey,
 ): boolean {
-  if (state[REVEAL_FLAG[key]]) return true;
+  if (state[REVEAL_FLAG[key]] || state.revealOnly === key) return true;
   const sibling = REVEAL_FLAG[key === "drafts" ? "ignored" : "drafts"];
-  return revealDelta(prs, { ...state, [sibling]: false }, key) > 0;
+  return revealDelta(prs, { ...state, [sibling]: false, revealOnly: null }, key) > 0;
 }
 
 /**
@@ -474,7 +527,8 @@ export function headerCountLabel(
  * touching this. `Hide my approvals` counts too: it removes rows, so clearing it
  * means "show me more", the same promise clearing a source makes.
  * `Drafts`/`Ignored` are left out on purpose — they REVEAL rows, so clearing
- * them would shrink the list and break that promise.
+ * them would shrink the list and break that promise. Their `only` half is
+ * counted: it hides every other PR, so clearing it shows more.
  * The role switch is left out too: it picks whose PRs you are looking at, a
  * scope the user set on purpose, so `Clear filters` keeps it.
  */
@@ -484,6 +538,7 @@ export function activeFilterCount(state: FilterState): number {
   if (state.host !== "all") n += 1;
   if (state.author !== null) n += 1;
   if (state.hideApproved) n += 1;
+  if (state.revealOnly) n += 1;
   for (const chip of SOURCE_CHIPS) {
     if (state[chip.flag]) n += 1;
   }
