@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { JIRA_KEY_RE, normalizeRemote, type GroupLaunchKind } from "../shared/claude-launch";
-import { claudeDesktopSessionUrl, focusTtyScript, promptLinks, prUrlKey } from "../shared/claude-sessions";
+import { agentTraffic, claudeDesktopSessionUrl, focusTtyScript, promptLinks, prUrlKey } from "../shared/claude-sessions";
 import type { ClaudeSessionInfo, FocusClaudeSessionResult } from "../shared/types";
 import { expandHome, parseRemoteUrls } from "./claude-launch";
 
@@ -149,10 +149,16 @@ interface TranscriptState {
   prKeys: Set<string>;
   /** The group launches its prompts named, by `kind:key`. */
   groups: Map<string, { kind: GroupLaunchKind; key: string }>;
+  /** A routine's subagents still working, by tool-use id: the PR each was started for. */
+  agents: Map<string, string>;
+  /** Subagent calls that ended — a launch line read again after its end stays ended. */
+  endedAgents: Set<string>;
+  /** Whether it was last read as a routine's transcript. */
+  routine: boolean;
 }
 
 /** Reads what was appended to the transcript since the last scan. */
-async function readTranscript(state: TranscriptState): Promise<void> {
+async function readTranscript(state: TranscriptState, routine: boolean): Promise<void> {
   if (!state.file) return;
   let handle: fs.promises.FileHandle;
   try {
@@ -168,6 +174,8 @@ async function readTranscript(state: TranscriptState): Promise<void> {
       state.carry = Buffer.alloc(0);
       state.prKeys.clear();
       state.groups.clear();
+      state.agents.clear();
+      state.endedAgents.clear();
     }
     while (state.offset < size) {
       const buf = Buffer.alloc(Math.min(CHUNK_BYTES, size - state.offset));
@@ -187,6 +195,13 @@ async function readTranscript(state: TranscriptState): Promise<void> {
         const links = promptLinks(line);
         for (const key of links.prKeys) state.prKeys.add(key);
         if (links.group) state.groups.set(`${links.group.kind}:${links.group.key}`, links.group);
+        if (!routine) continue;
+        const traffic = agentTraffic(line);
+        for (const id of traffic.ended) {
+          state.endedAgents.add(id);
+          state.agents.delete(id);
+        }
+        for (const a of traffic.launched) if (!state.endedAgents.has(a.id)) state.agents.set(a.id, a.prKey);
       }
     }
   } finally {
@@ -487,16 +502,34 @@ export function createClaudeSessionScanner(
       if (record?.isArchived) continue;
       let state = transcripts.get(entry.sessionId);
       if (!state) {
-        state = { file: null, offset: 0, carry: Buffer.alloc(0), prKeys: new Set(), groups: new Map() };
+        state = {
+          file: null,
+          offset: 0,
+          carry: Buffer.alloc(0),
+          prKeys: new Set(),
+          groups: new Map(),
+          agents: new Map(),
+          endedAgents: new Set(),
+          routine: false,
+        };
         transcripts.set(entry.sessionId, state);
       }
       // A new session writes its transcript only after the first prompt.
       if (!state.file) state.file = findTranscript(projectsDir, entry);
-      await readTranscript(state);
+      const routine = record?.scheduled === true;
+      // Read from the start once a session turns out to be a routine, since
+      // its earlier lines were read without looking at its subagents.
+      if (routine && !state.routine) {
+        state.offset = 0;
+        state.carry = Buffer.alloc(0);
+      }
+      state.routine = routine;
+      await readTranscript(state, routine);
       const git = gitInfo(entry.cwd);
       if (state.groups.size > 0) seen.set(entry.sessionId, [...state.groups.values()]);
       const groups = seen.get(entry.sessionId);
-      // A routine's run touches many PRs; it counts only by what it was sent.
+      // A routine's run touches many PRs; it counts by what it was sent and by
+      // the PRs its subagents work on right now.
       // A group session holds none of the PRs it lists, whatever Desktop bound.
       const desktopPrs = record && !record.scheduled && !groups ? record.prKeys : [];
       const info: ClaudeSessionInfo = {
@@ -504,12 +537,17 @@ export function createClaudeSessionScanner(
         name: record?.title ?? entry.name,
         status: entry.status,
         where: sessionWhere(entry),
-        prKeys: [...new Set([...state.prKeys, ...desktopPrs])].sort(),
+        prKeys: [...new Set([...state.prKeys, ...desktopPrs, ...state.agents.values()])].sort(),
         repoKeys: [...new Set(git.remotes.map(normalizeRemote).filter((k): k is string => k !== null))].sort(),
         branch: git.branch,
       };
       if (groups) info.groups = groups;
       if (entry.waitingFor) info.waitingFor = entry.waitingFor;
+      if (routine) {
+        info.routine = true;
+        // The run waits idle for its background subagents; for their PRs it works.
+        if (state.agents.size > 0 && info.status === "idle") info.status = "busy";
+      }
       sessions.push(info);
     }
 

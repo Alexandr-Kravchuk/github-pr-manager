@@ -78,6 +78,69 @@ export function promptPrKeys(line: string): string[] {
   return promptLinks(line).prKeys;
 }
 
+const TOOL_USE_ID_RE = /<tool-use-id>(toolu_[A-Za-z0-9_]{1,100})<\/tool-use-id>/g;
+const ASYNC_LAUNCH_PREFIX = "Async agent launched";
+
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b) => (isRecord(b) && b.type === "text" && typeof b.text === "string" ? b.text : ""))
+    .join("\n");
+}
+
+/**
+ * What one line of a routine's transcript says about the subagents it drives
+ * PRs with: an `Agent` call whose prompt names a PR (`launched` — the first PR
+ * link of the prompt, the one it was started for; the rest are its context,
+ * a stack's base or a linked PR), and the calls that ended (`ended`) — a
+ * synchronous agent's result, or the task notification of a background one.
+ * A routine is bound to no PR by its prompts (`promptLinks` reads none of
+ * them), so this is how a card learns a routine is working on it right now.
+ */
+export function agentTraffic(line: string): { launched: Array<{ id: string; prKey: string }>; ended: string[] } {
+  const none = { launched: [], ended: [] };
+  const maybeLaunch = line.includes('"tool_use"') && line.includes("/pull/");
+  const maybeResult = line.includes('"tool_result"');
+  const maybeNotice = line.includes("<tool-use-id>");
+  if (!maybeLaunch && !maybeResult && !maybeNotice) return none;
+  let entry: unknown;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return none;
+  }
+  if (!isRecord(entry) || entry.isSidechain === true) return none;
+  const launched: Array<{ id: string; prKey: string }> = [];
+  const ended: string[] = [];
+  // A finished background agent: queued first, then handed over as a prompt.
+  const notice =
+    entry.type === "queue-operation"
+      ? entry.content
+      : entry.type === "user" && isRecord(entry.origin) && entry.origin.kind === "task-notification" && isRecord(entry.message)
+      ? entry.message.content
+      : null;
+  if (typeof notice === "string" && notice.includes("<task-notification>")) {
+    for (const m of notice.matchAll(TOOL_USE_ID_RE)) ended.push(m[1]);
+  }
+  const message = entry.message;
+  if (isRecord(message) && Array.isArray(message.content)) {
+    for (const block of message.content) {
+      if (!isRecord(block)) continue;
+      if (entry.type === "assistant" && block.type === "tool_use" && (block.name === "Agent" || block.name === "Task")) {
+        const input = block.input;
+        const prompt = isRecord(input) && typeof input.prompt === "string" ? input.prompt : "";
+        const [prKey] = extractPrKeys(prompt);
+        if (typeof block.id === "string" && prKey) launched.push({ id: block.id, prKey });
+      } else if (entry.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        // A background launch answers at once; the agent ends with its notification.
+        if (!resultText(block.content).startsWith(ASYNC_LAUNCH_PREFIX)) ended.push(block.tool_use_id);
+      }
+    }
+  }
+  return { launched, ended };
+}
+
 const STATUS_RANK: Record<ClaudeSessionInfo["status"], number> = { waiting: 0, busy: 1, idle: 2, paused: 3 };
 
 /**
@@ -154,6 +217,9 @@ export const SESSION_STATUS_TEXT: Record<ClaudeSessionInfo["status"], string> = 
   paused: "Paused",
 };
 
+/** What the button says while a routine's subagent works on the PR. */
+export const ROUTINE_BUSY_TEXT = "Routine";
+
 /**
  * What a group heading's button says while one of its sessions runs. Not the
  * card's words: on a heading "Needs you" read as "these reviews need you", and
@@ -192,7 +258,7 @@ const SESSION_WHERE_TEXT: Record<ClaudeSessionInfo["where"], string> = {
 /** One line on a session: its title, what it is doing and where it runs. */
 export function describeSession(s: ClaudeSessionInfo): string {
   const status = s.status === "waiting" && s.waitingFor ? `waiting for you (${s.waitingFor})` : SESSION_STATUS_PHRASE[s.status];
-  return `“${s.name}” — ${status}, ${SESSION_WHERE_TEXT[s.where]}`;
+  return `${s.routine ? "routine " : ""}“${s.name}” — ${status}, ${SESSION_WHERE_TEXT[s.where]}`;
 }
 
 /**

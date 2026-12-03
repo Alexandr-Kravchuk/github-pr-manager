@@ -10586,6 +10586,84 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(scanner.parseDesktopRecord({ sessionId: "283ce799-5a56-425c-a835-69b8636676cd" }), null);
     });
 
+    test("claude sessions: a routine's subagent holds the PR it was started for until it ends", () => {
+      const pr = "https://github.com/Advance-Technologies-Foundation/clio/pull/2036";
+      const key = "github.com/advance-technologies-foundation/clio/pull/2036";
+      const launch = (id, prompt, extra = {}) =>
+        JSON.stringify({ type: "assistant", isSidechain: false, message: { role: "assistant", content: [
+          { type: "tool_use", id, name: "Agent", input: { description: "Drive clio#2036 green", prompt, run_in_background: true } },
+        ] }, ...extra });
+      const result = (id, text) =>
+        JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content: [
+          { tool_use_id: id, type: "tool_result", content: [{ type: "text", text }] },
+        ] } });
+      const notice = `<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>toolu_A</tool-use-id>\n<status>completed</status>\n</task-notification>`;
+      assert.deepStrictEqual(
+        cs.agentTraffic(launch("toolu_A", `PR: ${pr}\nIts base is https://github.com/a/b/pull/1`)),
+        { launched: [{ id: "toolu_A", prKey: key }], ended: [] },
+        "the first PR link of the prompt is the one it drives",
+      );
+      assert.deepStrictEqual(cs.agentTraffic(launch("toolu_A", "no link here /pull/")).launched, []);
+      assert.deepStrictEqual(cs.agentTraffic(launch("toolu_A", `PR: ${pr}`, { isSidechain: true })).launched, [], "a subagent's own calls don't count");
+      assert.deepStrictEqual(cs.agentTraffic(result("toolu_A", "Async agent launched successfully. agentId: x")).ended, [], "a background launch has not ended");
+      assert.deepStrictEqual(cs.agentTraffic(result("toolu_A", "Done: pushed 2 commits")).ended, ["toolu_A"], "a synchronous agent ends with its result");
+      assert.deepStrictEqual(cs.agentTraffic(JSON.stringify({ type: "queue-operation", operation: "enqueue", content: notice })).ended, ["toolu_A"]);
+      assert.deepStrictEqual(
+        cs.agentTraffic(JSON.stringify({ type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: notice } })).ended,
+        ["toolu_A"],
+      );
+      assert.deepStrictEqual(
+        cs.agentTraffic(JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: notice } })).ended,
+        [],
+        "a notification pasted by a person ends nothing",
+      );
+      assert.strictEqual(cs.describeSession({ name: "R", status: "busy", where: "desktop", prKeys: [], repoKeys: [], branch: null, routine: true }).startsWith("routine "), true);
+    });
+
+    await atest("claude sessions: a live routine is on the PRs its subagents drive, busy while they work", async () => {
+      const root = nfs.mkdtempSync(path.join(os.tmpdir(), "prd-routine-"));
+      try {
+        const configDir = path.join(root, "claude");
+        const desktopDir = path.join(root, "desktop");
+        const org = path.join(desktopDir, "claude-code-sessions", "acct", "org");
+        nfs.mkdirSync(org, { recursive: true });
+        nfs.mkdirSync(path.join(configDir, "sessions"), { recursive: true });
+        const R = "66666666-6666-4666-8666-666666666666";
+        nfs.writeFileSync(path.join(configDir, "sessions", "301.json"), JSON.stringify({
+          pid: 301, sessionId: R, cwd: root, entrypoint: "claude-desktop", hostSessionId: "local_routine", name: "x", status: "idle",
+        }));
+        // Desktop binds the routine to a PR it only saw: that binding stays ignored.
+        nfs.writeFileSync(path.join(org, "local_routine.json"), JSON.stringify({
+          sessionId: "local_routine", cliSessionId: R, title: "Drive red prs green", isArchived: false,
+          scheduledTaskId: "drive-red-prs-green", prs: [{ url: "https://github.com/acme/widgets/pull/9" }],
+        }));
+        const projDir = path.join(configDir, "projects", scanner.projectDirName(root));
+        nfs.mkdirSync(projDir, { recursive: true });
+        const transcript = path.join(projDir, `${R}.jsonl`);
+        const pr7 = "https://github.com/acme/widgets/pull/7";
+        const launch = (id, url) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [
+          { type: "tool_use", id, name: "Agent", input: { prompt: `PR: ${url}`, run_in_background: true } },
+        ] } }) + "\n";
+        const launched = (id) => JSON.stringify({ type: "user", message: { role: "user", content: [
+          { tool_use_id: id, type: "tool_result", content: [{ type: "text", text: "Async agent launched successfully." }] },
+        ] } }) + "\n";
+        nfs.writeFileSync(transcript, launch("toolu_A", pr7) + launched("toolu_A"));
+        const sc = scanner.createClaudeSessionScanner({ configDir, desktopDir, isAlive: () => true });
+        let [r] = await sc.scan();
+        assert.deepStrictEqual(
+          { prKeys: r.prKeys, status: r.status, routine: r.routine },
+          { prKeys: ["github.com/acme/widgets/pull/7"], status: "busy", routine: true },
+          "idle itself, busy for the PR its subagent drives",
+        );
+        assert.deepStrictEqual(cs.sessionsForPr({ url: pr7, repo: "acme/widgets", headRefName: "x" }, [r]).length, 1);
+        nfs.appendFileSync(transcript, JSON.stringify({ type: "queue-operation", content: "<task-notification><tool-use-id>toolu_A</tool-use-id></task-notification>" }) + "\n");
+        [r] = await sc.scan();
+        assert.deepStrictEqual({ prKeys: r.prKeys, status: r.status }, { prKeys: [], status: "idle" }, "the subagent ended: the card is free");
+      } finally {
+        nfs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     await atest("claude sessions: Desktop's records add paused sessions and drop archived ones", async () => {
       const root = nfs.mkdtempSync(path.join(os.tmpdir(), "prd-desktop-"));
       try {

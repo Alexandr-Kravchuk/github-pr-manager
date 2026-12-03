@@ -1151,6 +1151,12 @@ export interface ClaudeSessionInfo {
   branch: string | null;
   /** Epoch ms of a paused session's last activity — the most recent of several goes first. */
   lastActivityAt?: number;
+  /**
+   * A scheduled task's run (a routine). Its `prKeys` are the PRs a subagent of
+   * it works on right now, and it is `busy` while one does, even when the run
+   * itself sits idle waiting for them.
+   */
+  routine?: boolean;
 }
 
 /** Result of `focusClaudeSession`. */

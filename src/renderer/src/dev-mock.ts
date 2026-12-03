@@ -700,10 +700,12 @@ const CLAUDE_SESSIONS: ClaudeSessionInfo[] = [
     branch: "feature/eng-93374-retry",
   },
   {
+    // A routine whose subagent drives this PR: the button says "Routine".
     id: "00000000-0000-4000-8000-000000000003",
-    name: "✅ ENG-93375 · Drive PR green",
-    status: "idle",
-    where: "terminal",
+    name: "🔴 Drive red prs green",
+    status: "busy",
+    routine: true,
+    where: "desktop",
     prKeys: [],
     repoKeys: ["github.com/acme/clio"],
     branch: "feature/eng-93375",

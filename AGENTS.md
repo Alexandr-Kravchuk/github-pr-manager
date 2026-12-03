@@ -240,7 +240,11 @@ Three layers:
   session — so its own records (`claude-code-sessions/*/*/local_*.json`:
   `isArchived`, the `prs` bound to it, `scheduledTaskId`) add those as
   `paused` and drop archived ones; routine runs are left out because one run
-  touches every PR it drove. Those records are re-listed every 60 s and only
+  touches every PR it drove. A live routine run (`scheduledTaskId`) is bound
+  instead to the PRs its subagents drive right now (`agentTraffic`: an `Agent`
+  call's first PR link, until its result or its task notification), shown
+  `busy` while one works — the run itself sits idle waiting — and its button
+  says "Routine". Those records are re-listed every 60 s and only
   the last 14 days are read — thousands pile up. While a session holds a PR, the Claude button's main part
   switches to it — Desktop through `claude://claude.ai/epitaxy/<hostSessionId>`,
   a CLI session through the iTerm2/Terminal tab on its tty (with two or more

@@ -22,6 +22,7 @@ import {
   describeSession,
   GROUP_STATUS_TEXT,
   groupKindOf,
+  ROUTINE_BUSY_TEXT,
   SESSION_STATUS_TEXT,
   sessionGlow,
   sessionsForGroup,
@@ -96,7 +97,14 @@ export function ClaudeButton({
     ? `Claude session ${describeSession(current)}. Click to switch to it.`
     : `Start Claude in the repo folder to ${CLAUDE_LAUNCH_LABEL[kind]}${shown ? `. Running: ${describeSession(shown)}.` : ""}`;
   const tone = state === "done" ? KIND_CLASS.done : current ? SESSION_CLASS[current.status] : KIND_CLASS[kind];
-  const text = state === "done" ? "Started" : current ? SESSION_STATUS_TEXT[current.status] : CLAUDE_BUTTON_TEXT[kind];
+  const text =
+    state === "done"
+      ? "Started"
+      : current
+      ? current.routine && current.status === "busy"
+        ? ROUTINE_BUSY_TEXT
+        : SESSION_STATUS_TEXT[current.status]
+      : CLAUDE_BUTTON_TEXT[kind];
   const segment = cn(
     "inline-flex items-center border font-medium transition-colors disabled:opacity-50",
     iconOnly ? "h-[18px]" : compact ? "py-0.5 text-[11px]" : "py-1 text-xs",
@@ -384,6 +392,7 @@ function SessionItem({ session, onSwitch }: { session: ClaudeSessionInfo; onSwit
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg">{session.name}</span>
         <span className="block text-xs text-fg-subtle">
+          {session.routine && "routine · "}
           {SESSION_STATUS_TEXT[session.status].toLowerCase()}
           {session.waitingFor && ` (${session.waitingFor})`} · {WHERE_TEXT[session.where]}
         </span>
