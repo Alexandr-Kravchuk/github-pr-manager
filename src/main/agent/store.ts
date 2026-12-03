@@ -38,7 +38,7 @@ export interface AgentStoreData {
    * runs straight into the limit. `usage`: held by the agent's cap at that
    * percent, so raising the cap past it lets go.
    */
-  usageHold?: { until: string; why: string; usage?: number };
+  usageHold?: { until: string; why: string; usage?: number; signIn?: true };
   items: AgentItemRecord[];
   /** Shadow reviews you published exactly as prepared — the Shadow → On hint counts these. */
   acceptedUnchanged: number;
@@ -116,6 +116,7 @@ export function readStore(file: string, day: string): AgentStoreData {
               until: raw.usageHold.until,
               why: raw.usageHold.why,
               ...(typeof raw.usageHold.usage === "number" ? { usage: raw.usageHold.usage } : {}),
+              ...(raw.usageHold.signIn === true ? { signIn: true as const } : {}),
             },
           }
         : {}),

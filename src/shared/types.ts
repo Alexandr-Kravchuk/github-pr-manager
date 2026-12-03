@@ -1268,9 +1268,11 @@ export interface AgentItem {
   /**
    * Interrupted because Claude's usage limit refused it mid-way: not the PR's
    * failure. It goes back in line at once, held there until the limit resets
-   * (or your Try now), and goes on like an interrupted run.
+   * (or your Try now), and goes on like an interrupted run. `"signIn"`:
+   * Claude Code was signed out (`signedOutFromText`) — held the same way, but
+   * its session goes on with the plain resume prompt, since nothing ran.
    */
-  usageRefused?: true;
+  usageRefused?: true | "signIn";
   /**
    * How many runs of it in a row ended with their process cut short (Ctrl+C,
    * a shutdown, a workflow still running). Each goes on by itself like an
