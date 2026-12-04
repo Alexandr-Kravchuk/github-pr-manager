@@ -78,8 +78,24 @@ export function ClaudeButton({
   // and a click on either half is "inside" it.
   const menu = useAnchoredMenu<HTMLSpanElement>(sessions.length > 0 ? SESSIONS_MENU_WIDTH_PX : MENU_WIDTH_PX);
   // Without `kind` main picks from the PR's state, exactly as the button shows.
+  // With no checkout of the repository, main says where it could clone it:
+  // on your yes it clones there (minutes for a big one) and then starts.
+  const [cloning, setCloning] = useState(false);
   const launch = useCallback(
-    (kind?: ClaudeLaunchKind, inTerminal?: boolean) => run(() => window.api.launchClaude(pr.id, kind, inTerminal)),
+    (kind?: ClaudeLaunchKind, inTerminal?: boolean) =>
+      run(async () => {
+        const res = await window.api.launchClaude(pr.id, kind, inTerminal);
+        if (res.ok || !res.clone) return res;
+        if (!window.confirm(`${res.error}\n\nClone ${res.clone.repo} into ${res.clone.dir} and start Claude there?`)) {
+          return { ok: false as const, error: "" };
+        }
+        setCloning(true);
+        try {
+          return await window.api.launchClaude(pr.id, kind, inTerminal, true);
+        } finally {
+          setCloning(false);
+        }
+      }),
     [run, pr.id],
   );
 
@@ -100,6 +116,8 @@ export function ClaudeButton({
   const text =
     state === "done"
       ? "Started"
+      : cloning
+      ? "Cloning…"
       : current
       ? current.routine && current.status === "busy"
         ? ROUTINE_BUSY_TEXT
@@ -347,7 +365,8 @@ function useLaunchState(): [
           setTimeout(() => setState("idle"), 1500);
         } else {
           setState("idle");
-          window.alert(res.error);
+          // An empty error is a question you already answered no to.
+          if (res.error) window.alert(res.error);
         }
       })
       .catch((e: unknown) => {

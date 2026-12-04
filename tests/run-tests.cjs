@@ -9749,6 +9749,66 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       }
     });
 
+    // No checkout of the repository: the refusal says where it could be
+    // cloned, and the same launch with your yes clones it there (hooks off,
+    // signed in through gh) and starts in it.
+    await atest("claude launch: no checkout → offers a clone; with the yes it clones into <projects root>/<name> and starts there", async () => {
+      const fsx = require("node:fs");
+      const root = fsx.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-clone-"));
+      try {
+        const pr = { ...quiet, roles: ["reviewer"] };
+        const settings = { enabled: true, projectsRoot: root, repoPaths: {}, prompts: {}, terminal: "desktop" };
+        const opened = [];
+        const openUrl = async (url) => { opened.push(url); };
+        const calls = [];
+        const git = async (args, cwd) => {
+          calls.push({ args, cwd });
+          const dir = args[args.length - 1];
+          fsx.mkdirSync(path.join(dir, ".git"), { recursive: true });
+          fsx.writeFileSync(path.join(dir, ".git", "config"), `[remote "origin"]\n\turl = ${args[args.length - 2]}\n`);
+          return "";
+        };
+        const offer = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, git });
+        assert.strictEqual(offer.ok, false);
+        assert.deepStrictEqual(offer.clone, { repo: "acme/widgets", dir: path.join(root, "widgets") });
+        assert.strictEqual(calls.length, 0, "nothing is cloned without the yes");
+
+        const res = await launcher.launchClaude(pr, settings, { trackComments: true, openUrl, git, clone: true });
+        assert.ok(res.ok, JSON.stringify(res));
+        assert.strictEqual(res.dir, path.join(root, "widgets"));
+        assert.strictEqual(calls.length, 1);
+        const args = calls[0].args;
+        assert.deepStrictEqual(args.slice(-4), ["clone", "--", "https://github.com/acme/widgets.git", path.join(root, "widgets")]);
+        assert.ok(args.some((a) => a.startsWith("core.hooksPath=")), "no hook runs");
+        assert.ok(args.includes("credential.helper=!gh auth git-credential"), "signed in through gh");
+        assert.strictEqual(opened.length, 1);
+        assert.strictEqual(launcher.findCheckout(pr, settings), path.join(root, "widgets"), "the next launch finds it");
+
+        // A folder there that isn't this repository: no offer, nothing touched.
+        fsx.mkdirSync(path.join(root, "gadgets", "x"), { recursive: true });
+        const other = { ...pr, url: "https://github.com/acme/gadgets/pull/1", repo: "acme/gadgets" };
+        const taken = await launcher.launchClaude(other, settings, { trackComments: true, openUrl, git, clone: true });
+        assert.strictEqual(taken.ok, false);
+        assert.strictEqual(taken.clone, undefined);
+        assert.strictEqual(calls.length, 1);
+
+        // A clone that fails leaves no folder behind.
+        const third = { ...pr, url: "https://github.com/acme/tools/pull/2", repo: "acme/tools" };
+        const failed = await launcher.launchClaude(third, settings, {
+          trackComments: true, openUrl, clone: true,
+          git: async (a) => { fsx.mkdirSync(a[a.length - 1], { recursive: true }); throw new Error("git clone: refused"); },
+        });
+        assert.strictEqual(failed.ok, false);
+        assert.match(failed.error, /Could not clone acme\/tools .*refused/);
+        assert.strictEqual(fsx.existsSync(path.join(root, "tools")), false);
+
+        assert.strictEqual(launcher.cloneTarget({ url: "http://x/a/b/pull/1", repo: "a/b" }, settings), null, "https only");
+        assert.strictEqual(launcher.cloneTarget({ url: "https://x/a/../pull/1", repo: "a/.." }, settings), null);
+      } finally {
+        fsx.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     // The point of the menu: a PR whose state suggests "Drive to green" can be
     // closed on purpose. The picked kind replaces the state's pick, and its
     // prompt still comes from Settings.
@@ -9782,7 +9842,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     test("main.js wiring: claude:launch looks the PR up by id in the poller snapshot", () => {
       const src = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
       assert.match(src, /"claude:launch"[\s\S]{0,300}validatePrId[\s\S]{0,200}validateClaudeKind[\s\S]{0,200}githubSnapshot\(\)/);
-      assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,?\s*\}/);
+      assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,\s*clone,?\s*\}/);
+      assert.match(src, /"claude:launch"[\s\S]{0,600}validateCloneConsent\)?\(rawClone\)/, "the clone yes is validated");
     });
 
     // "Review in terminal": for Claude Desktop users only — with a terminal

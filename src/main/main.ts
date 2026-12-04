@@ -76,6 +76,7 @@ import {
   validateClaudeKind,
   validateDiagramsChecked,
   validateInTerminal,
+  validateCloneConsent,
   validateGroupLaunchArgs,
   validateClaudeSessionId,
   validatePrId,
@@ -902,11 +903,13 @@ function registerIpc(): void {
   // nothing from the renderer reaches the shell.
   ipcMain.handle(
     "claude:launch",
-    async (_event, raw: unknown, rawKind?: unknown, rawInTerminal?: unknown): Promise<ClaudeLaunchResult> => {
+    async (_event, raw: unknown, rawKind?: unknown, rawInTerminal?: unknown, rawClone?: unknown): Promise<ClaudeLaunchResult> => {
       const id = validatePrId(raw);
       const kind = validateClaudeKind(rawKind);
       const inTerminal = validateInTerminal(rawInTerminal);
       const pr = githubSnapshot()?.pullRequests.find((p) => p.id === id);
+      // A yes only: where the clone goes and from where is main's (`cloneTarget`).
+      const clone = validateCloneConsent(rawClone);
       if (!pr) return { ok: false, error: "This PR is no longer on the dashboard." };
       let settings: Settings;
       try {
@@ -919,6 +922,7 @@ function registerIpc(): void {
         openUrl: (url) => shell.openExternal(url),
         kind,
         inTerminal,
+        clone,
       });
       // The new session registers within seconds; look again soon after rather
       // than leave the card without it for a full interval.
