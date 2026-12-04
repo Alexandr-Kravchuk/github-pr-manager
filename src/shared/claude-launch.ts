@@ -177,7 +177,10 @@ function reviewPublicationInstruction(
     " Decide the verdict yourself, even if the review suggests approve (minor issues). " +
     "Follow explicit chat-only instructions, review policy and tool permissions. " +
     (consent.autoApproveReviews
-      ? "An approve verdict is eligible only with no Blocker and no Major of any confidence. "
+      ? "An approve verdict is eligible only with no Blocker and no Major of any confidence. " +
+        "A re-review that only rechecks earlier threads and hunts Blockers in the changes since the last review " +
+        "(the Claude workflow reports it as reviewMode lenient) is not an eligible approve verdict, " +
+        "even with no findings: name that in the report and offer a full review. "
       : "") +
     (consent.autoRequestChangesReviews
       ? "A request-changes verdict needs a Blocker or a high-confidence Major. A low-confidence Major counts only once it is checked " +
