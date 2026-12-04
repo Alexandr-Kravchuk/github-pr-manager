@@ -10031,11 +10031,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.match(approveOnly, copilotReadiness, name);
         assert.match(approveOnly, /Settings: APPROVE for an eligible approve verdict\./, name);
         assert.match(approveOnly, /An approve verdict is eligible only with no Blocker and no Major of any confidence/, name);
+        assert.match(approveOnly, /A re-review that hunts Blockers only \(reviewMode lenient, strictVerdict needs-check\) is not an eligible approve verdict, even with no findings/, name);
         assert.match(approveOnly, /Bind the GitHub review to the verified head SHA with commit_id/, name);
 
         const requestChangesOnly = render({ autoApproveReviews: false, autoRequestChangesReviews: true });
         assert.match(requestChangesOnly, copilotReadiness, name);
         assert.match(requestChangesOnly, /A request-changes verdict needs a Blocker or a high-confidence Major/, name);
+        assert.doesNotMatch(requestChangesOnly, /hunts Blockers only/, name);
 
         const commentOnly = render({ autoApproveReviews: false, autoRequestChangesReviews: false, autoCommentReviews: true });
         assert.doesNotMatch(commentOnly, /Copilot Code Review/, name);
