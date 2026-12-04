@@ -1071,7 +1071,16 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `usage-released`): one run goes first (`usageProbe`) and the rest wait
   until Claude lets it through — a reading that holds nothing, or a tool
   call — so a limit that still holds costs one run, not one per parallel
-  slot, and its reading brings the hold back. `limits.costPerDay`
+  slot, and its reading brings the hold back. Claude Code signed out is
+  held the same way (`signedOutFromText`: its own whole `is_error` line —
+  "Failed to authenticate…", "Not logged in…", "Invalid API key…", "OAuth
+  token has expired…"): on 2026-12-03 an expired login failed every run in
+  seconds, each a failure card, a toast and a try again that failed alike.
+  Now the run is `usageRefused: "signIn"` — back in line, going on in its
+  session with the plain resume prompt (nothing ran, so no `afterLimit`) —
+  and the queue waits `SIGN_IN_RETRY_MS` (10 min; `usageHold.signIn` in
+  `state.json`), since a sign-in sends nothing; when that ends, or on Try
+  now after `claude auth login`, one run finds out first. `limits.costPerDay`
   (0 off, the default) holds new runs once the runs ended on the local day
   cost that many dollars at API prices (`costToday`: each run's
   `total_cost_usd` plus its diagrams' — on a subscription a measure of usage,

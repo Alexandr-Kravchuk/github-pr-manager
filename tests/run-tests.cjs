@@ -12025,6 +12025,25 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(stream.usageHold({ status: "allowed_warning", resetsAt: week, type: "seven_day" }, 80, now), null, "no share, no cap hold");
     });
 
+    test("agent-stream: Claude Code signed out holds the queue for a short while; only its own whole error line counts", () => {
+      const now = Date.parse("2026-12-03T09:11:18Z");
+      // As every run ended on 2026-12-03.
+      const real =
+        "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+      assert.deepStrictEqual(stream.signedOutFromText(real, now), {
+        until: now + stream.SIGN_IN_RETRY_MS,
+        why: "Claude Code is signed out (run claude auth login, then Try now)",
+        limitName: "Claude Code's sign-in",
+        signIn: true,
+      });
+      for (const text of ["Not logged in · Please run /login", "Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token.", "Failed to authenticate. API Error: 401"]) {
+        assert.ok(stream.signedOutFromText(text, now), text);
+      }
+      for (const text of ["", "The run failed", `Reviewed.\n${real}`, `Done. ${real}`, "You've hit your session limit · resets 9:50pm"]) {
+        assert.strictEqual(stream.signedOutFromText(text, now), null, text);
+      }
+    });
+
     test("agent-stream: Claude Code's limit line says when the limit resets, in its own time zone", () => {
       const at = (iso) => new Date(iso);
       const hold = (text, now) => stream.limitResetFromText(text, at(now));
@@ -21267,6 +21286,59 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(byPr("PR_D").state, "queued");
         assert.strictEqual(f.agent.getState().heldUntil, null);
         assert.strictEqual(readLog(f).filter((l) => l.kind === "plan" && l.event === "usage-released").length, 2);
+        assert.ok(!notes.includes("failed"));
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent signed out: a refused run is no failure — it waits in line, the queue holds, and Try now lets one run find out", async () => {
+      let spawned = 0;
+      const notes = [];
+      const f = agentFixture({
+        agent: { limits: { parallel: 3 } },
+        notify: (n) => notes.push(n.kind),
+        git: (args) => {
+          const at = args.indexOf("add");
+          if (at > 0 && args[at - 1] === "worktree") nfsA.mkdirSync(args[at + 3], { recursive: true });
+          return "";
+        },
+        script: (c) => {
+          spawned += 1;
+          emit(c, { type: "system", subtype: "init", session_id: `s${spawned}` });
+          if (spawned <= 2) {
+            emit(c, { type: "result", subtype: "success", is_error: true, result: "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again" });
+            setImmediate(() => c.emit("exit", 1));
+          }
+        },
+      });
+      const byPr = (id) => only(f).find((i) => i.prId === id && (i.state === "queued" || i.state === "working"));
+      const settle = () => new Promise((r) => setTimeout(r, 50));
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        const first = only(f)[0].runId;
+        await until(() => f.agent.getState().heldUntil !== null && byPr("PR_R")?.state === "queued");
+        assert.match(f.agent.getState().heldWhy, /signed out/);
+        const back = byPr("PR_R");
+        assert.deepStrictEqual([back.runId, back.resumeSession, back.headline, back.usageRefused, back.afterLimit], [first, true, "Queued: going on — once Claude Code is signed in", undefined, undefined]);
+        assert.ok(!only(f).some((i) => i.state === "error" || i.state === "needsYou"), "no failure card");
+        assert.ok(!notes.includes("failed"), "no failure toast");
+        assert.strictEqual(only(f).find((i) => i.runId === first).retryAt, undefined, "no try again of its own");
+        assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).usageHold.signIn, true, "kept across a restart");
+        // Held: new PRs wait too.
+        f.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }), reviewPr({ id: "PR_C", number: 9 }));
+        f.agent.onSnapshot(f.snapshot);
+        await settle();
+        assert.strictEqual(f.children.length, 1);
+        // Try now after signing in: one run first, in its own session, with the plain resume prompt.
+        assert.deepStrictEqual(await f.agent.act({ type: "tryNow" }), { ok: true });
+        await until(() => f.children.length === 2);
+        const resumed = f.children[1];
+        assert.strictEqual(resumed.args[resumed.args.indexOf("--resume") + 1], back.sessionId);
+        // Still signed out: held again, one run spent.
+        await until(() => f.agent.getState().heldUntil !== null && byPr("PR_R")?.state === "queued");
+        await settle();
+        assert.strictEqual(f.children.length, 2);
         assert.ok(!notes.includes("failed"));
       } finally {
         f.agent.stop();

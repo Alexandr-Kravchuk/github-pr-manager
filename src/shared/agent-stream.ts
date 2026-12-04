@@ -374,6 +374,36 @@ export interface UsageHold {
   usage?: number;
   /** The limit that refused a run, by name ("Claude's session limit") — what a run it stopped says it was stopped by. */
   limitName?: string;
+  /**
+   * Claude Code is signed out (`signedOutFromText`): no reset is known — a
+   * sign-in sends nothing — so the hold is short, and once it ends one run
+   * goes first, the rest once Claude lets it through.
+   */
+  signIn?: true;
+}
+
+/** How long a signed-out Claude Code holds the queue before one run looks again. */
+export const SIGN_IN_RETRY_MS = 10 * 60_000;
+
+/**
+ * Claude Code's error result when it can't sign in: "Failed to authenticate:
+ * this login reached its time limit and cannot be renewed. Run `claude auth
+ * login` …", "Not logged in · Please run /login", "Invalid API key · Please
+ * run /login", "OAuth token has expired …". On 2026-12-03 every run failed
+ * on it in seconds, each a failure card, a toast and a try again ten minutes
+ * later that failed the same way.
+ */
+const SIGNED_OUT_LINE = /^\s*(?:Failed to authenticate\b|Not logged in\b|Invalid API key\b|OAuth token (?:has expired|has been revoked)\b)[^\n]*$/i;
+
+/**
+ * A hold of `SIGN_IN_RETRY_MS` when Claude Code refused the run for its
+ * sign-in; null for any other text. Pass only the text of a result Claude
+ * Code marked `is_error`, as for `limitResetFromText` — and the line must be
+ * the whole text.
+ */
+export function signedOutFromText(text: string, nowMs: number): UsageHold | null {
+  if (!SIGNED_OUT_LINE.test(text.trim())) return null;
+  return { until: nowMs + SIGN_IN_RETRY_MS, why: "Claude Code is signed out (run claude auth login, then Try now)", limitName: "Claude Code's sign-in", signIn: true };
 }
 
 /** Claude Code's own names for its windows, as its limit messages say them. */

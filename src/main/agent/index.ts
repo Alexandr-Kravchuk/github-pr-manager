@@ -18,7 +18,7 @@ import {
   type AgentScenario,
 } from "../../shared/agent-policy";
 import { describePlan, disputeSteps, gitBashPath, readPlanLines, RESULT_HELD_WHY, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
-import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
+import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, signedOutFromText, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
 import { goneItems, nothingForYou, supersededBy } from "../../shared/agent-reconcile";
 import { FOLLOWED, followedOutcome, isNewTurn, resultOfTurn, unreadHeadline, type UnreadWork } from "../../shared/agent-followup";
 import { answerMessage, parseRunResult, resultRuleFor } from "../../shared/agent-result";
@@ -849,14 +849,14 @@ export function createAgent(deps: AgentDeps): Agent {
     const until = Date.parse(h.until);
     if (!Number.isFinite(until) || now().getTime() >= until) return null;
     if (h.usage !== undefined && !(cap > 0 && h.usage >= cap)) return null;
-    return { until, why: h.why, ...(h.usage !== undefined ? { usage: h.usage } : {}) };
+    return { until, why: h.why, ...(h.usage !== undefined ? { usage: h.usage } : {}), ...(h.signIn ? { signIn: true as const } : {}) };
   }
   /** A new usage hold: the latest reading wins — it knows the windows as they are now. Never past `MAX_USAGE_HOLD_MS`. */
   function holdForUsage(hold: UsageHold): void {
     const until = new Date(Math.min(hold.until, now().getTime() + MAX_USAGE_HOLD_MS)).toISOString();
     const was = store.data.usageHold;
-    if (was && was.until === until && was.why === hold.why && was.usage === hold.usage) return;
-    store.data.usageHold = { until, why: hold.why, ...(hold.usage !== undefined ? { usage: hold.usage } : {}) };
+    if (was && was.until === until && was.why === hold.why && was.usage === hold.usage && was.signIn === hold.signIn) return;
+    store.data.usageHold = { until, why: hold.why, ...(hold.usage !== undefined ? { usage: hold.usage } : {}), ...(hold.signIn ? { signIn: true as const } : {}) };
     void store.save();
   }
   /** What a run's end cost counts toward the day's budget. */
@@ -1043,14 +1043,20 @@ export function createAgent(deps: AgentDeps): Agent {
         item.interrupted = undefined;
         item.resumeSession = true;
         item.finishedAt = undefined;
-        item.headline = item.usageRefused
-          ? "Queued: going on — after Claude's usage limit"
-          : item.cuts
-            ? "Queued: going on — its process was ended"
-            : "Queued: going on — the app closed while it ran";
-        logRun(item, "resumed", { detail: item.usageRefused ? "after Claude's usage limit refused it" : item.cuts ? `after it was cut short (${item.cuts} in a row)` : "after a restart" });
+        const signIn = item.usageRefused === "signIn";
+        item.headline = signIn
+          ? "Queued: going on — once Claude Code is signed in"
+          : item.usageRefused
+            ? "Queued: going on — after Claude's usage limit"
+            : item.cuts
+              ? "Queued: going on — its process was ended"
+              : "Queued: going on — the app closed while it ran";
+        logRun(item, "resumed", {
+          detail: signIn ? "after Claude Code refused it for its sign-in" : item.usageRefused ? "after Claude's usage limit refused it" : item.cuts ? `after it was cut short (${item.cuts} in a row)` : "after a restart",
+        });
         // Told as it starts to take its review workflow up from the workflow's own cache (`LIMIT_RESUME_PROMPT`).
-        if (item.usageRefused) item.afterLimit = true;
+        // Not after a sign-in refusal: nothing ran, so there is no workflow to take up.
+        if (item.usageRefused && !signIn) item.afterLimit = true;
         item.usageRefused = undefined;
         continue;
       }
@@ -2290,7 +2296,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const refusedBy = succeeded
       ? null
       : ((outcome.progress.rateLimit?.status === "rejected" ? usageHold(outcome.progress.rateLimit, 0, now().getTime()) : null) ??
-        (result?.isError ? limitResetFromText(result.text, now()) : null));
+        (result?.isError ? (limitResetFromText(result.text, now()) ?? signedOutFromText(result.text, now().getTime())) : null));
     const limit = refusedBy && refusedBy.until > now().getTime() ? refusedBy : null;
     // A review whose workflow stopped before reviewing (a failed preflight)
     // ends like a review with nothing to post — and that one offers your
@@ -2348,9 +2354,10 @@ export function createAgent(deps: AgentDeps): Agent {
       else markInterrupted(item, item.finishedAt, cut);
     } else if (limit) {
       // Not counted as a cut: the hold, not a cap, keeps it from running into the limit again and again.
+      // Claude Code signed out is the same: nothing of the PR's, every run would fail on it, and your sign-in ends it.
       holdForUsage(limit);
-      markInterrupted(item, item.finishedAt, `${limit.limitName ?? "Claude's usage limit"} refused it`);
-      item.usageRefused = true;
+      markInterrupted(item, item.finishedAt, limit.signIn ? "Claude Code is signed out" : `${limit.limitName ?? "Claude's usage limit"} refused it`);
+      item.usageRefused = limit.signIn ? "signIn" : true;
     } else if (workflowStopped) {
       // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
       const { text, atPreflight } = workflowStopped;
@@ -3466,6 +3473,8 @@ export function createAgent(deps: AgentDeps): Agent {
     const usage = usageHoldNow(s.limits.usageCap);
     if (usage) return noteHold(queued.length > 0 ? `${usage.why} until ${new Date(usage.until).toISOString()}` : null);
     if (store.data.usageHold) {
+      // A sign-in hold ends on a guess, not a reset Claude named: one run finds out whether you signed in.
+      if (store.data.usageHold.signIn && !usageProbe) usageProbe = { runId: null };
       delete store.data.usageHold;
       void store.save();
       changed();
