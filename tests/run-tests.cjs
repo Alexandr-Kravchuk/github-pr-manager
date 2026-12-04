@@ -14606,6 +14606,27 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(view.approvableReview(plain, pr), false, "a review that went out with its verdict is never approved again");
     });
 
+    test("agent board: a held verdict stays yours after GitHub took the comment as your answer and dropped the request (clio#2043)", () => {
+      const RID = "00000000-0000-4000-8000-000000002043";
+      const card = { summary: "No open threads of mine; no Blocker in the delta.", asks: [], authorQuestions: [], structured: true, findings: [] };
+      const held = (o = {}) => sIt({ runId: RID, key: "P|rereview|h", scenario: "rereview", state: "done", published: true, verdictHeld: "APPROVE", plan: plan("COMMENT"), headline: "Published: comment (approve held: automatic publication is off in Settings)", result: card, ...o });
+      // The comment review consumed the request: not asked of me any more, nothing opinionated of mine on this head.
+      const pr = xPr({ id: "P", headOid: "h", roles: ["reviewed"], requestedOfMe: false, viewerHasReviewed: false, url: "https://github.com/a/b/pull/2043", updatedAt: sAgo(1) });
+      const stage = view.boardStage(pr, [held()], { today: sToday });
+      assert.deepStrictEqual([stage.column, stage.action?.kind, stage.item?.runId], ["you", "rereview", RID], "the verdict is yours, not someone else's move");
+      const b = xOne(pr, [held()]);
+      assert.strictEqual(b.owner, "you");
+      assert.deepStrictEqual(b.choices.map((c) => c.label), ["Approve", "Open on GitHub", "Not approving"]);
+      // Just posted, before the snapshot shows it: still yours, not "the move it made".
+      const fresh = view.boardStage({ ...pr, updatedAt: sAgo(60) }, [held({ finishedAt: new Date().toISOString() })], { today: sToday });
+      assert.strictEqual(fresh.column, "you");
+      // Once a verdict of mine stands on this head, the card leaves Your turn.
+      const approved = view.boardStage({ ...pr, viewerApproved: true, viewerReviewedHead: true, viewerReviewedOid: "h", viewerReviewedAt: new Date().toISOString() }, [held()], { today: sToday });
+      assert.notStrictEqual(approved.column, "you");
+      // A new head: the held verdict was about the old one.
+      assert.notStrictEqual(view.boardStage({ ...pr, headOid: "h2" }, [held()], { today: sToday }).column, "you");
+    });
+
     test("agent board words: the agent's review of this head found nothing blocking — Approve on the card, not a trip to GitHub", () => {
       // The case of creatio-ai-chat-shared#298: asked again after my change request; the re-review had nothing to post.
       const RID = "00000000-0000-4000-8000-000000000298";
