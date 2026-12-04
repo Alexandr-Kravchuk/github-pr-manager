@@ -148,7 +148,14 @@ Three layers:
   boolean) so nothing it supplies reaches the shell; while Settings open
   sessions in Claude Desktop the menu also offers "Review in terminal"
   (`claudeMenuItems`), which opens the default terminal instead — with a
-  terminal chosen, "Review" already does that, so the item is hidden. New
+  terminal chosen, "Review" already does that, so the item is hidden. A
+  card's launch on a repository with no checkout offers to clone it
+  (`cloneTarget`: the folder Settings › Claude names for it, else
+  `<projects root>/<name>`, never a folder that holds something else); the
+  refusal carries `clone`, the renderer asks, and only a yes (a boolean over
+  IPC) clones — a full clone, hooks off, signed in through gh for that one
+  command (`userCloneArgs`) — and starts the session in it. The agent's own
+  clones are blobless with no working tree, never reused for this. New
   Claude Code sessions launched from a PR card in a terminal pass `--brief`
   to enable `SendUserMessage`. Group launches and session resumes use their
   existing commands. A

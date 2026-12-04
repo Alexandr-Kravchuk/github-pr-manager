@@ -28,6 +28,9 @@ import type {
   PullRequest,
   ReviewPublicationConsent,
 } from "../shared/types";
+import { GH_HELPER } from "./agent/clones";
+import { safeGit, withNoHooks } from "./agent/drive";
+import { runGitLong, type GitRunner } from "./agent/worktrees";
 import { openTerminalWith } from "./terminal";
 
 /** Expands a leading `~` to the home directory. */
@@ -146,6 +149,77 @@ export function findCheckout(
   return null;
 }
 
+/**
+ * Where a PR's repository is cloned when you have no checkout of it: the
+ * folder Settings › Claude names for that repository, else
+ * `<projects root>/<name>` (`~/Projects/<name>` with none set) — places
+ * `findCheckout` looks, so the next launch finds it by its remote; the folder
+ * `cloneCommand` names. Null for a URL that isn't https, a repository name
+ * that isn't a plain `owner/name`, or a folder that is already there and not
+ * empty (not a checkout of this repository, or `findCheckout` had found it).
+ */
+export function cloneTarget(
+  pr: Pick<PullRequest, "url" | "repo">,
+  settings: Pick<ClaudeSettings, "projectsRoot" | "repoPaths">,
+): { url: string; dir: string } | null {
+  let host: string;
+  try {
+    const u = new URL(pr.url);
+    if (u.protocol !== "https:") return null;
+    host = u.host;
+  } catch {
+    return null;
+  }
+  const plain = (s: string | undefined): s is string => !!s && /^[\w.-]+$/.test(s) && s !== "." && s !== "..";
+  const [owner, name, ...rest] = pr.repo.split("/");
+  if (!host || !plain(owner) || !plain(name) || rest.length > 0) return null;
+  const explicit = settings.repoPaths[pr.repo]?.trim();
+  const dir = explicit ? expandHome(explicit) : path.join(expandHome(settings.projectsRoot.trim() || "~/Projects"), name);
+  if (!path.isAbsolute(dir)) return null;
+  try {
+    if (fs.readdirSync(dir).length > 0) return null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return null;
+  }
+  return { url: `https://${host}/${owner}/${name}.git`, dir };
+}
+
+/**
+ * The `git clone` of `url` into `dir`: no hook runs on the way (`safeGit`),
+ * and it signs in through gh for this one command, like the agent's own
+ * clones — no credential manager opens a window behind the app. The checkout
+ * keeps your git config as it is.
+ */
+export function userCloneArgs(url: string, dir: string, hooksDir: string): string[] {
+  return [...safeGit(hooksDir), "-c", "credential.helper=", "-c", `credential.helper=${GH_HELPER}`, "clone", "--", url, dir];
+}
+
+const cloning = new Map<string, Promise<void>>();
+
+/**
+ * Clones the PR's repository where `cloneTarget` says. A clone cut short
+ * leaves nothing behind in the folder, and two launches on one repository
+ * share one clone.
+ */
+export function cloneForLaunch(target: { url: string; dir: string }, git: GitRunner = runGitLong): Promise<void> {
+  const pending = cloning.get(target.dir);
+  if (pending) return pending;
+  const job = (async () => {
+    const existed = fs.existsSync(target.dir);
+    const parent = path.dirname(target.dir);
+    fs.mkdirSync(parent, { recursive: true });
+    try {
+      await withNoHooks((hooksDir) => git(userCloneArgs(target.url, target.dir, hooksDir), parent));
+    } catch (e) {
+      if (!existed) fs.rmSync(target.dir, { recursive: true, force: true });
+      else for (const entry of fs.readdirSync(target.dir)) fs.rmSync(path.join(target.dir, entry), { recursive: true, force: true });
+      throw e;
+    }
+  })().finally(() => cloning.delete(target.dir));
+  cloning.set(target.dir, job);
+  return job;
+}
+
 /** Opens a new terminal window in `dir` running `<program> <prompt>`. */
 async function openTerminal(
   dir: string,
@@ -234,18 +308,35 @@ export async function launchClaude(
     kind?: ClaudeLaunchKind;
     /** "… in terminal" from the menu: a terminal although Settings pick Claude Desktop. */
     inTerminal?: boolean;
+    /** Your yes to clone the repository first when it has no checkout (the refusal's `clone`). */
+    clone?: boolean;
+    /** git for the clone; tests inject one. */
+    git?: GitRunner;
   },
 ): Promise<ClaudeLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
   if (opts.kind && !claudeKindsFor(pr).includes(opts.kind)) {
     return { ok: false, error: "Only the PR's author can close it." };
   }
-  const dir = findCheckout(pr, settings);
+  let dir = findCheckout(pr, settings);
   if (!dir) {
-    const where = settings.repoPaths[pr.repo]
-      ? `the folder set for it in Settings (${settings.repoPaths[pr.repo]}) does not exist`
-      : `no checkout of it was found in ${checkoutRootsText(settings.projectsRoot)}`;
-    return { ok: false, error: `${pr.repo}: ${where}. Set its folder in Settings → Claude.` };
+    const target = cloneTarget(pr, settings);
+    if (!target || !opts.clone) {
+      const where = settings.repoPaths[pr.repo]
+        ? `the folder set for it in Settings (${settings.repoPaths[pr.repo]}) does not exist`
+        : `no checkout of it was found in ${checkoutRootsText(settings.projectsRoot)}`;
+      return {
+        ok: false,
+        error: `${pr.repo}: ${where}. Set its folder in Settings → Claude.`,
+        ...(target ? { clone: { repo: pr.repo, dir: target.dir } } : {}),
+      };
+    }
+    try {
+      await cloneForLaunch(target, opts.git);
+    } catch (e) {
+      return { ok: false, error: `Could not clone ${pr.repo} into ${target.dir}: ${(e as Error).message}` };
+    }
+    dir = target.dir;
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
   const prompt = renderClaudePrompt(settings.prompts, kind, pr, reviewConsentFor([pr], settings));

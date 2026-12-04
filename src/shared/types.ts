@@ -1112,7 +1112,16 @@ export type SaveSettingsResult = { ok: true; warning?: string } | { ok: false; e
 /** Result of `launchClaude`: what was started and where, or why not. */
 export type ClaudeLaunchResult =
   | { ok: true; kind: "drive" | "review" | "codexReview" | "close" | "explain" | "open"; dir: string }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /**
+       * On "no checkout" when the app can clone the repository: where it
+       * would go. Asking again with `clone` clones it there first, then
+       * starts the session.
+       */
+      clone?: { repo: string; dir: string };
+    };
 
 /** Result of `launchClaudeGroup`: how many PRs went in and where it runs, or why not. */
 export type ClaudeGroupLaunchResult = { ok: true; count: number; dir: string } | { ok: false; error: string };
@@ -1586,6 +1595,8 @@ export interface PrManagerApi {
     prId: string,
     kind?: "drive" | "review" | "codexReview" | "close" | "explain" | "open",
     inTerminal?: boolean,
+    /** Your yes to clone the repository first, after an answer that offered `clone`. */
+    clone?: boolean,
   ): Promise<ClaudeLaunchResult>;
   /**
    * Start a group heading's Claude explain/review or Codex review. The Codex
