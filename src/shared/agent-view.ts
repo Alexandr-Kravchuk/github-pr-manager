@@ -836,6 +836,15 @@ export function boardStage(pr: PullRequest | null, items: readonly AgentItem[], 
     why: column === "you" ? (ctx.idle?.[pr.id] ?? null) : null,
     ...extra,
   });
+  // The agent's review of this head went out as a comment only because the
+  // verdict's automatic opt-in is off: the verdict is still yours. GitHub took
+  // that comment as your answer and dropped the request (`isReviewDue` false),
+  // so without this the card sat in "waiting" — your re-review looked like
+  // someone else's move. Yours until a verdict of yours stands on this head.
+  const held = lane === "review" && !pr.viewerReviewedHead ? heldVerdictRun(items, pr) : null;
+  if (held) {
+    return card("you", at(held), { kind: held.scenario === "rereview" ? "rereview" : "review", label: "Open on GitHub" }, { item: held, note: held.headline });
+  }
   // What the agent just posted or pushed isn't in the snapshot yet: the move it made is not yours again.
   if (last && !result && (last.published || last.pushed) && at(last) >= pr.updatedAt) return card("waiting", at(last));
   const waitedSince = lane === "mine" ? (pr.lastCommitPushedAt ?? pr.createdAt) : (pr.viewerReviewedAt ?? pr.updatedAt);
