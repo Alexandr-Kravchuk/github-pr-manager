@@ -261,6 +261,11 @@ export interface Settings {
    */
   uiStyle?: UiStyle;
   /**
+   * Whether a draft PR's card and tile carry a diagonal hatch behind their
+   * content (Settings › Display). On by default — absent reads as on.
+   */
+  highlightDrafts: boolean;
+  /**
    * Whether an unread-comment count is kept per PR. Off drops that one channel:
    * `hasNewActivity` never gets set, so the `New comments` chip, the card badge
    * with its `Mark as seen` button, the header stat and the `newOnly` filter all
@@ -592,6 +597,8 @@ export interface PublicConfig {
   codexAvailable: boolean;
   /** Mirror of {@link Settings.uiStyle} — the renderer switches its look on it. */
   uiStyle?: UiStyle;
+  /** Mirror of {@link Settings.highlightDrafts} — whether draft cards get their hatch. */
+  highlightDrafts: boolean;
 }
 
 /**

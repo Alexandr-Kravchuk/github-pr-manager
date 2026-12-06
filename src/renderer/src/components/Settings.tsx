@@ -135,6 +135,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [closeToTray, setCloseToTray] = useState(true);
   const [trackComments, setTrackComments] = useState(true);
+  const [highlightDrafts, setHighlightDrafts] = useState(true);
   const [staleAfterDays, setStaleAfterDays] = useState(DEFAULT_STALE_AFTER_DAYS);
   const [theme, setTheme] = useState<ThemePreference>("system");
   const [uiStyle, setUiStyle] = useState<UiStyle>("flat");
@@ -214,6 +215,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
         setAutoUpdate(s.autoUpdate);
         setCloseToTray(s.closeToTray);
         setTrackComments(s.trackComments);
+        setHighlightDrafts(s.highlightDrafts !== false);
         setStaleAfterDays(s.staleAfterDays ?? DEFAULT_STALE_AFTER_DAYS);
         setTheme(s.theme);
         setUiStyle(s.uiStyle ?? "flat");
@@ -333,6 +335,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
         theme,
         uiStyle,
         trackComments,
+        highlightDrafts,
         notifications,
         weatherCity: weatherCity.trim(),
         hosts: hosts.map((h) => ({
@@ -438,6 +441,27 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
           Glassmorphism turns them into frosted glass over a colourful backdrop. Each works with either theme and
           applies right away.
         </p>
+      </section>
+    ),
+    display: (
+      <section className="mb-6 rounded-lg border border-line bg-surface/40 p-4">
+        <h2 className="text-sm font-semibold text-fg-secondary">Display</h2>
+        <p className="mt-1 text-xs text-fg-subtle">How PRs look in the list. Applies after Save.</p>
+        <label className="mt-3 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={highlightDrafts}
+            onChange={(e) => setHighlightDrafts(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-sky-500"
+          />
+          <span>
+            <span className="block text-sm text-fg-secondary">Highlight draft PRs</span>
+            <span className="block text-xs text-fg-faint">
+              Draws a diagonal hatch behind a draft PR&apos;s card and tile, so drafts stand out from the
+              PRs ready for review. Off leaves only the small &ldquo;Draft&rdquo; badge.
+            </span>
+          </span>
+        </label>
       </section>
     ),
     weather: (

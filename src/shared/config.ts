@@ -179,6 +179,8 @@ export function validateSettings(raw: unknown): Settings {
   const theme = obj.theme === "light" || obj.theme === "dark" ? obj.theme : "system";
   // The look is opt-in: anything but a known style is the flat default.
   const uiStyle = isUiStyle(obj.uiStyle) ? obj.uiStyle : "flat";
+  // Draft highlighting defaults ON, so a settings file without the key shows it.
+  const highlightDrafts = typeof obj.highlightDrafts === "boolean" ? obj.highlightDrafts : true;
 
   // Comment tracking defaults ON — it is the app's original behavior, so an
   // existing settings file (which has no such key) must keep it.
@@ -221,6 +223,7 @@ export function validateSettings(raw: unknown): Settings {
     closeToTray,
     theme,
     uiStyle,
+    highlightDrafts,
     trackComments,
     notifications,
     hosts,
@@ -620,6 +623,7 @@ export function defaultSettings(): Settings {
     closeToTray: true,
     theme: "system",
     uiStyle: "flat",
+    highlightDrafts: true,
     trackComments: true,
     notifications: defaultNotificationSettings(),
     hosts: [],
@@ -660,6 +664,7 @@ export function toPublicConfig(settings: Settings, codexAvailable = false): Publ
     claudeDesktop: settings.claude.terminal === "desktop",
     codexAvailable,
     uiStyle: settings.uiStyle ?? "flat",
+    highlightDrafts: settings.highlightDrafts !== false,
   };
 }
 

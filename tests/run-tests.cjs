@@ -2092,6 +2092,14 @@ test("validateSettings: jira with invalid baseUrl throws", () =>
 }
 
 // --- toPublicConfig ----------------------------------------------------------
+test("highlightDrafts: on by default, a saved false stays off", () => {
+  const on = cfg.validateSettings({ hosts: [] });
+  assert.strictEqual(on.highlightDrafts, true);
+  const off = cfg.validateSettings({ hosts: [], highlightDrafts: false });
+  assert.strictEqual(off.highlightDrafts, false);
+  assert.strictEqual(cfg.toPublicConfig(off).highlightDrafts, false);
+});
+
 test("toPublicConfig: strips graphqlUrl, keeps label + repos", () => {
   const pub = cfg.toPublicConfig({
     pollIntervalSeconds: 60,
@@ -2107,6 +2115,7 @@ test("toPublicConfig: strips graphqlUrl, keeps label + repos", () => {
     claudeDesktop: false,
     codexAvailable: false,
     uiStyle: "flat",
+    highlightDrafts: true,
   });
 });
 test("toPublicConfig: trackComments is propagated, not assumed", () => {

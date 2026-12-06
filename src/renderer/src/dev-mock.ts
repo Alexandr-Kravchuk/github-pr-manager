@@ -676,6 +676,7 @@ const settings: Settings = {
   theme: "system",
   uiStyle: mockUiStyle,
   trackComments: true,
+  highlightDrafts: true,
   notifications: {
     enabled: true,
     native: true,
@@ -1322,6 +1323,7 @@ const api: PrManagerApi = {
       claudeDesktop: true,
       codexAvailable: true,
       uiStyle: settings.uiStyle,
+      highlightDrafts: settings.highlightDrafts,
     },
   }),
   markSeen: async () => {},

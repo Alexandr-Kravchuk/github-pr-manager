@@ -815,6 +815,12 @@ export function App() {
 
   // The look (Settings › Appearance) once the config is known; the Settings
   // switch applies it at once itself.
+  // Draft hatch (Settings › Display): a flag on <html>, read by `.draft-watermark`.
+  const highlightDrafts = config?.highlightDrafts !== false;
+  useEffect(() => {
+    if (highlightDrafts) delete document.documentElement.dataset.draftHighlight;
+    else document.documentElement.dataset.draftHighlight = "off";
+  }, [highlightDrafts]);
   const uiStyle = config ? (config.uiStyle ?? "flat") : null;
   useEffect(() => {
     if (uiStyle !== null) applyUiStyle(uiStyle);

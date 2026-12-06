@@ -1,4 +1,5 @@
 import { useContext } from "react";
+import { DraftWatermark } from "./DraftWatermark";
 
 import { prSignal, type PrSignal } from "../../../shared/pr-filter";
 import { ageDays, approvalTally, primaryRole, repoShortName, reviewRank } from "../../../shared/pr-table";
@@ -118,6 +119,7 @@ export function PrTile({ pr, onOpen, onToggleIgnore, hideRepo = false, trackComm
       )}
     >
       <ClaudeGlow pr={pr} />
+      <DraftWatermark pr={pr} size="tile" />
       {/* Line 1 — where it lives and how old it is. */}
       <div className="flex items-center gap-1 text-[11px] leading-none text-fg-subtle">
         {hideRepo ? (

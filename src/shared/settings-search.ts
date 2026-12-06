@@ -14,6 +14,7 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> 
 
 export type SettingsSectionId =
   | "appearance"
+  | "display"
   | "weather"
   | "refresh"
   | "behavior"
@@ -47,6 +48,12 @@ export interface SettingsSection {
 /** In display order — within a tab, and across tabs in the search results. */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: "appearance", tab: "general", title: "Appearance", keywords: ["theme", "dark", "light", "system", "mode", "neumorphism", "neumorphic", "claymorphism", "clay", "neobrutalism", "brutalism", "bento", "grid", "glassmorphism", "glass", "frosted", "blur", "terminal", "tui", "monospace", "crt", "retro", "paper", "notion", "serif", "creatio", "freedom", "montserrat", "soft ui", "style", "look", "flat"] },
+  {
+    id: "display",
+    tab: "general",
+    title: "Display",
+    keywords: ["view", "visual", "cards", "tiles", "highlight draft prs", "draft", "drafts", "highlight", "hatch", "stripes", "striped", "pattern", "mark"],
+  },
   {
     id: "refresh",
     tab: "general",

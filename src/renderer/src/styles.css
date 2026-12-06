@@ -1355,3 +1355,21 @@ input[type="search"]::-webkit-search-cancel-button {
   outline-offset: 2px;
   box-shadow: 0 0 0 6px color-mix(in oklab, var(--color-emerald-500) 20%, transparent);
 }
+
+/* Draft PRs: a diagonal hatch behind the content (cards are `isolate`, so -z-10 stays inside them). */
+.draft-watermark {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--draft-ink) 8%, transparent) 0 10px,
+    transparent 10px 20px
+  );
+  --draft-ink: var(--color-fg-muted, #888);
+}
+/* Settings › Display › Highlight draft PRs off. */
+html[data-draft-highlight="off"] .draft-watermark {
+  display: none;
+}

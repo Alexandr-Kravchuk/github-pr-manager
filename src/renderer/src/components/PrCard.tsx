@@ -1,4 +1,5 @@
 import { useContext } from "react";
+import { DraftWatermark } from "./DraftWatermark";
 
 import { jiraBrowseUrl, stripLeadingIssueKey } from "../../../shared/issue-key";
 import { isPassiveReviewed, prSignal, type PrSignal } from "../../../shared/pr-filter";
@@ -177,6 +178,7 @@ export function PrCard({
       )}
     >
       <ClaudeGlow pr={pr} />
+      <DraftWatermark pr={pr} size="card" />
       {/* Top row: repo/number, Jira key, the Claude button */}
       <div className="mb-1 flex items-center justify-between gap-2 text-xs text-fg-subtle">
         <div className="flex min-w-0 items-center gap-2">
