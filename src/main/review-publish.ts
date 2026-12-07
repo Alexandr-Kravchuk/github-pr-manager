@@ -48,13 +48,25 @@ function wrapperIn(root: string): string {
   return path.join(root, "bin", "pr-review-publish.sh");
 }
 
-/** Makes `root/bin` (0700 where it is new) and says whether the user can write there. */
+/**
+ * A folder of the wrapper's: a real folder, not a link, and — where the OS
+ * has owners and modes — the user's own and writable by no one else, so
+ * nobody but the user can put a script under the allow-listed name.
+ */
+function ownFolder(dir: string): boolean {
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory() || st.isSymbolicLink()) return false;
+  if (typeof process.getuid !== "function") return true;
+  return st.uid === process.getuid() && (st.mode & 0o022) === 0;
+}
+
+/** Makes `root/bin` (0700 where it is new) and says whether it is the user's own and writable. */
 function usableRoot(root: string): boolean {
   if (!isUsableWrapperPath(wrapperIn(root))) return false;
   try {
     fs.mkdirSync(path.join(root, "bin"), { recursive: true, mode: 0o700 });
     fs.accessSync(path.join(root, "bin"), fs.constants.W_OK);
-    return !fs.lstatSync(root).isSymbolicLink() && !fs.lstatSync(path.join(root, "bin")).isSymbolicLink();
+    return ownFolder(root) && ownFolder(path.join(root, "bin"));
   } catch {
     return false;
   }
@@ -75,12 +87,12 @@ function shQuote(p: string): string {
   return `'${p.replace(/\\/g, "/").replace(/'/g, `'\\''`)}'`;
 }
 
-export function launchWrapperScript(execPath: string, script: string, dir: string): string {
+export function launchWrapperScript(execPath: string, script: string, dir: string, settingsPath: string): string {
   return [
     "#!/bin/sh",
     "# PR Dashboard — the publish wrapper of the review sessions it launches.",
     "# It posts one checked review to a PR PR Dashboard launched a review of.",
-    `ELECTRON_RUN_AS_NODE=1 exec ${shQuote(execPath)} ${shQuote(script)} ${shQuote(dir)} "$@"`,
+    `ELECTRON_RUN_AS_NODE=1 exec ${shQuote(execPath)} ${shQuote(script)} ${shQuote(dir)} ${shQuote(settingsPath)} "$@"`,
     "",
   ].join("\n");
 }
@@ -126,7 +138,7 @@ function writeFresh(file: string, text: string, mode: number): void {
  * session posts as before.
  */
 export function prepareReviewPublisher(
-  deps: { execPath: string; script: string; roots?: readonly string[]; now?: () => number },
+  deps: { execPath: string; script: string; settingsPath: string; roots?: readonly string[]; now?: () => number },
   prs: readonly Pick<PullRequest, "url" | "repo" | "number">[],
   events: readonly ReviewEvent[],
 ): string | null {
@@ -136,7 +148,7 @@ export function prepareReviewPublisher(
     try {
       const launches = withLaunches(readLaunches(root), prs, events, (deps.now ?? Date.now)());
       writeFresh(path.join(root, LAUNCHES_FILE), JSON.stringify(launches, null, 2), 0o600);
-      writeFresh(wrapperPath, launchWrapperScript(deps.execPath, deps.script, root), 0o700);
+      writeFresh(wrapperPath, launchWrapperScript(deps.execPath, deps.script, root, deps.settingsPath), 0o700);
       return wrapperPath;
     } catch {
       // Not writable after all — try the next root.

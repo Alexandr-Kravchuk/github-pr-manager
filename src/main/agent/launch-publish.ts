@@ -10,7 +10,9 @@
 // publication switches of that launch allowed — on a PR PR Dashboard launched
 // a review of in the last day, checked with the PR agent's own parser
 // (`parseReview`), rebuilt from its allowed fields and posted with `gh api` to
-// that PR's host. Anything else prints PUBLISH-REJECTED and exits 2 without
+// that PR's host. The switches are read again from settings.json at each
+// call, so one turned off since the launch takes effect at once; a file that
+// can't be read allows nothing. Anything else prints PUBLISH-REJECTED and exits 2 without
 // calling gh. gh's own output and exit status pass through, so the session
 // sees the created review or the error.
 //
@@ -19,13 +21,16 @@
 // post within what the switches allow. It lives in `agent/` because that
 // folder is unpacked from the asar.
 //
-// Run with ELECTRON_RUN_AS_NODE=1, like the guard hook; no Electron imports.
+// Run with ELECTRON_RUN_AS_NODE=1, like the guard hook; no Electron imports:
+// `launch-publish.js <dir> <settings.json> review …`.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 import { parsePublishCall, parseReview, PLAN_FILE_MAX_BYTES, reviewPayload, type ReviewEvent } from "../../shared/agent-publish";
+import { consentedEvents } from "../../shared/claude-launch";
+import { validateClaude } from "../../shared/config";
 import { nativePath } from "./capture";
 
 /** One PR a review was launched for: the wrapper posts to it alone, on its host. */
@@ -64,11 +69,25 @@ export function readLaunches(dir: string): LaunchedReview[] {
   }
 }
 
+/**
+ * The events the publication switches allow now, read from settings.json the
+ * way the app reads them (`validateClaude`); nothing when it can't be read.
+ */
+export function currentEvents(settingsText: string | null): ReviewEvent[] {
+  if (settingsText === null) return [];
+  try {
+    const raw: unknown = JSON.parse(settingsText);
+    return consentedEvents(validateClaude(typeof raw === "object" && raw !== null ? (raw as { claude?: unknown }).claude : undefined));
+  } catch {
+    return [];
+  }
+}
+
 /** The `gh api` call one checked review becomes, or why it is refused. */
 export function launchPublishCall(
   launches: readonly LaunchedReview[],
   args: readonly string[],
-  opts: { now?: number; platform?: NodeJS.Platform } = {},
+  opts: { now?: number; platform?: NodeJS.Platform; current: readonly ReviewEvent[] },
 ): { gh: string[]; input: string } | { error: string } {
   if (args[0] !== "review") return { error: LAUNCH_PUBLISH_USAGE };
   const parsed = parsePublishCall(args);
@@ -112,6 +131,9 @@ export function launchPublishCall(
         "; report the verdict in chat",
     };
   }
+  if (!opts.current.includes(review.value.event)) {
+    return { error: `PR Dashboard Settings no longer authorize ${review.value.event}; report the verdict in chat` };
+  }
   const host = hosts[0];
   return {
     gh: ["api", `repos/${call.repo}/pulls/${call.number}/reviews`, "--method", "POST", "--input", "-", ...(host === "github.com" ? [] : ["--hostname", host])],
@@ -121,7 +143,13 @@ export function launchPublishCall(
 
 function main(): void {
   const dir = process.argv[2] ?? "";
-  const call = launchPublishCall(readLaunches(dir), process.argv.slice(3));
+  let settings: string | null = null;
+  try {
+    settings = fs.readFileSync(process.argv[3] ?? "", "utf8");
+  } catch {
+    // Unreadable: currentEvents allows nothing.
+  }
+  const call = launchPublishCall(readLaunches(dir), process.argv.slice(4), { current: currentEvents(settings) });
   if ("error" in call) {
     process.stderr.write(`PUBLISH-REJECTED: ${call.error}\n`);
     process.exit(2);

@@ -9855,7 +9855,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /"claude:launch"[\s\S]{0,600}validateCloneConsent\)?\(rawClone\)/, "the clone yes is validated");
       assert.match(src, /"claude:launchGroup"[\s\S]{0,900}launchGroup\)?\([\s\S]{0,200}publisher: reviewPublisher/, "Review all gets the publish wrapper");
       assert.match(src, /"claude:publishAllowRule"[\s\S]{0,200}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "Settings reads the rule from main");
-      assert.match(src, /prepareReviewPublisher\)?\(\{ execPath: process\.execPath, script: unpackedScript\("launch-publish\.js"\) \}, prs, events\)/);
+      assert.match(src, /prepareReviewPublisher\)?\(\{ execPath: process\.execPath, script: unpackedScript\("launch-publish\.js"\), settingsPath: \(0, settings_1\.settingsPath\)\(\) \}, prs, events\)/);
       const preload = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/preload.js"), "utf8");
       assert.match(preload, /getPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:publishAllowRule"\)/);
     });
@@ -10016,7 +10016,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           { host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: 1, events: all },
           { host: "github.com", repo: "acme/widgets", number: 7, at: 1, events: all },
         ];
-        const call = (ls, args, now = 2) => lp.launchPublishCall(ls, args, { now });
+        const call = (ls, args, now = 2, current = all) => lp.launchPublishCall(ls, args, { now, current });
         const ok = call(launches, ["review", "eng/ui", "12", file]);
         assert.deepStrictEqual(ok.gh, ["api", "repos/eng/ui/pulls/12/reviews", "--method", "POST", "--input", "-", "--hostname", "creatio.ghe.com"]);
         assert.deepStrictEqual(JSON.parse(ok.input), { event: "APPROVE", body: "LGTM", commit_id: sha, comments: [{ path: "a.ts", line: 3, body: "nit" }] });
@@ -10041,6 +10041,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         refused(["review", "eng/ui", "12", file], /do not authorize APPROVE/, [{ ...launches[0], events: [] }]);
         refused(["review", "eng/ui", "12", file], /do not authorize APPROVE/, [launches[0], { ...launches[0], at: 5, events: ["REQUEST_CHANGES"] }], 6);
         assert.ok(call([{ ...launches[0], events: ["REQUEST_CHANGES"] }, { ...launches[0], at: 5 }], ["review", "eng/ui", "12", file], 6).gh);
+        // A switch turned off in Settings since the launch takes effect at once.
+        assert.match(call(launches, ["review", "eng/ui", "12", file], 2, ["COMMENT"]).error, /no longer authorize APPROVE; report the verdict in chat/);
+        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({ claude: { autoApproveReviews: false, autoCommentReviews: true } })), ["COMMENT"]);
+        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({})), ["APPROVE"], "the app's own default: Approve on");
+        assert.deepStrictEqual(lp.currentEvents(null), [], "an unreadable settings.json allows nothing");
+        assert.deepStrictEqual(lp.currentEvents("{not json"), []);
         // A day after its launch an entry lets nothing through, whether or not a later launch rewrote the file.
         assert.ok(call(launches, ["review", "eng/ui", "12", file], lp.LAUNCH_TTL_MS).gh);
         refused(["review", "eng/ui", "12", file], /launched no review of eng\/ui#12 in the last day/, launches, 1 + lp.LAUNCH_TTL_MS);
@@ -10058,7 +10064,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // The real script refuses without calling gh: no launches file, so no PR.
         const { spawnSync } = require("node:child_process");
         const js = path.join(__dirname, "../dist/main/main/agent/launch-publish.js");
-        const r = spawnSync(process.execPath, [js, tmp, "review", "eng/ui", "12", file], { encoding: "utf8" });
+        const r = spawnSync(process.execPath, [js, tmp, path.join(tmp, "settings.json"), "review", "eng/ui", "12", file], { encoding: "utf8" });
         assert.strictEqual(r.status, 2);
         assert.match(r.stderr, /PUBLISH-REJECTED: PR Dashboard launched no review of eng\/ui#12/);
       } finally {
@@ -10075,14 +10081,14 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const spaced = path.join(tmp, "PR Dashboard");
         const good = path.join(tmp, "plain");
         const pr = { url: "https://creatio.ghe.com/eng/ui/pull/12", repo: "eng/ui", number: 12 };
-        const deps = { execPath: "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", script: "C:\\app\\launch-publish.js", roots: [spaced, good], now: () => 1_000 };
+        const deps = { execPath: "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", script: "C:\\app\\launch-publish.js", settingsPath: "C:\\Users\\me\\AppData\\Roaming\\PR Dashboard\\settings.json", roots: [spaced, good], now: () => 1_000 };
         const both = ["APPROVE", "REQUEST_CHANGES"];
         assert.strictEqual(rp.reviewPublishWrapperPath(deps.roots), path.join(good, "bin", "pr-review-publish.sh"), "a path with a space is skipped");
         const w = rp.prepareReviewPublisher(deps, [pr], both);
         assert.strictEqual(w, path.join(good, "bin", "pr-review-publish.sh"));
         assert.ok(!fs.existsSync(spaced));
         const script = fs.readFileSync(w, "utf8");
-        assert.ok(script.includes(`ELECTRON_RUN_AS_NODE=1 exec 'C:/Program Files/PR Dashboard/PR Dashboard.exe' 'C:/app/launch-publish.js' '${good.replace(/\\/g, "/")}' "$@"`), script);
+        assert.ok(script.includes(`ELECTRON_RUN_AS_NODE=1 exec 'C:/Program Files/PR Dashboard/PR Dashboard.exe' 'C:/app/launch-publish.js' '${good.replace(/\\/g, "/")}' 'C:/Users/me/AppData/Roaming/PR Dashboard/settings.json' "$@"`), script);
         assert.deepStrictEqual(lp.readLaunches(good), [{ host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: 1_000, events: both }]);
         assert.deepStrictEqual(fs.readdirSync(good).sort(), ["bin", "launches.json"], "no temporary file is left behind");
         assert.deepStrictEqual(fs.readdirSync(path.join(good, "bin")), ["pr-review-publish.sh"]);
@@ -10101,6 +10107,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         fs.writeFileSync(blocked, "a file, not a folder");
         assert.strictEqual(rp.reviewPublishWrapperPath([blocked, good]), path.join(good, "bin", "pr-review-publish.sh"));
         assert.strictEqual(rp.prepareReviewPublisher({ ...deps, roots: [blocked, good] }, [pr], both), path.join(good, "bin", "pr-review-publish.sh"));
+        // Where folders have owners and modes, one others can write to is not used.
+        if (typeof process.getuid === "function") {
+          const shared = path.join(tmp, "shared");
+          fs.mkdirSync(path.join(shared, "bin"), { recursive: true });
+          fs.chmodSync(shared, 0o777);
+          assert.strictEqual(rp.reviewPublishWrapperPath([shared]), null);
+        }
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

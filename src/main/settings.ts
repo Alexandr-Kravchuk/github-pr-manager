@@ -9,7 +9,7 @@ import { parseWhatsNewRecord, type WhatsNewRecord } from "../shared/whats-new";
 import { diag } from "./diag-log";
 
 /** Path of the persisted settings file under the OS userData directory. */
-function settingsPath(): string {
+export function settingsPath(): string {
   return path.join(app.getPath("userData"), "settings.json");
 }
 

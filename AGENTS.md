@@ -214,14 +214,20 @@ Three layers:
   `gh api` call down. The wrapper (`main/review-publish.ts`, run as
   `agent/launch-publish.js`) sits at one plain path the user owns —
   `~/.prd-dashboard/review-publish/bin/pr-review-publish.sh`, else
-  `<real temp>/prd-review-publish/…` — in folders made 0700, both its files
+  `<real temp>/prd-review-publish/…` — in folders made 0700 (on macOS a
+  folder that is not the user's own or that others can write is skipped),
+  both its files
   written to a fresh file (`wx`) and renamed into place, since the rule
   allows that path for good. Every launch rewrites it and adds the launched
   PRs to `launches.json` beside it, each with the events its switches allow
   (`consentedEvents`). It takes only `review OWNER/REPO NUMBER FILE`, only
   for a PR launched in the last day (`LAUNCH_TTL_MS`, checked by the wrapper
   itself), only with a `commit_id` and an event that PR's latest launch
-  allowed, rebuilds the JSON through `parseReview` / `reviewPayload` and
+  allowed and that the switches still allow — the wrapper reads
+  settings.json again on every call (`currentEvents`, through
+  `validateClaude`; an unreadable file allows nothing), so a switch turned
+  off takes effect at once — rebuilds the JSON through `parseReview` /
+  `reviewPayload` and
   posts it with `gh api` to that PR's host, unsigned — unlike the PR agent's
   `capture.ts`, which only records. It narrows the classifier's call to what
   your switches allow; it is no sandbox against a session that edits
