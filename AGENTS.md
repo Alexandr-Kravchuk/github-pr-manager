@@ -201,9 +201,17 @@ Three layers:
   Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
-  (`REVIEW_DRY_RUN`, worded as two steps — the workflow computes, the session
-  publishes — since "dry run" beside rules on what to post read as a
-  contradiction), and Codex uses its installed `creatio-code-review` skill
+  (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
+  session publishes — since "dry run" beside rules on what to post read as a
+  contradiction) — except on a PR you already reviewed (`hasMyReview`:
+  `viewerHasReviewed`, or the `reviewed` role, which a plain Comment review
+  sets too): there a dry run is the workflow's lenient re-review, which the
+  rules never let approve (clio-knowledge#388 spent a whole round on one), so
+  Step 1 is a chat review instead (`REVIEW_STEP_CHAT`: only `pr` and
+  `strictApprove: true`, no dryRun, no publish), which reads the whole diff
+  from scratch and also posts nothing. Review all puts each PR's Step 1 on its
+  own prompt in `{prompts}` and only Step 2 in `{permission}`; a custom
+  template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
