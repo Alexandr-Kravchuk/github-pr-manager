@@ -165,6 +165,19 @@ export function publishesReviews(consent: ReviewPublicationConsent): boolean {
 }
 
 /**
+ * The review events a launch's switches allow the session to post — and so
+ * the only ones the publish wrapper takes for its PRs. A COMMENT needs the
+ * inline-comments switch: without it other verdicts stay in chat.
+ */
+export function consentedEvents(consent: ReviewPublicationConsent): Array<"APPROVE" | "REQUEST_CHANGES" | "COMMENT"> {
+  return [
+    ...(consent.autoApproveReviews ? (["APPROVE"] as const) : []),
+    ...(consent.autoRequestChangesReviews ? (["REQUEST_CHANGES"] as const) : []),
+    ...(consent.autoCommentReviews ? (["COMMENT"] as const) : []),
+  ];
+}
+
+/**
  * The one allow rule a launched review session needs for PR Dashboard's
  * publish wrapper (`main/review-publish.ts`): its absolute Git Bash path, any
  * arguments. A terminal launch passes it with `--allowedTools`; Claude Desktop
@@ -183,10 +196,11 @@ export function publishAllowRule(wrapperPath: string): string {
  */
 function publishThroughWrapper(wrapperPath: string): string {
   return (
-    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call (Claude Code's auto mode refuses that call " +
-    "and allows the wrapper): write the review as JSON — event, body, commit_id and any comments — to a file and run " +
+    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses: " +
+    "write the review as JSON — event, body, commit_id and any comments — to a file and run " +
     `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file. ` +
-    "It posts to the PR's host and prints GitHub's answer. "
+    "It posts to the PR's host and prints GitHub's answer. If Claude Code refuses to run the wrapper, do not post another way: " +
+    "report the verdict in chat and say that PR Dashboard Settings, Claude, show the allow rule to add. "
   );
 }
 

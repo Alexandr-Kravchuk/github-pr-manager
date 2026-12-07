@@ -7,28 +7,32 @@
 //
 // The wrapper sits at one stable path, so an allow rule the user adds once to
 // Claude Code's settings (a Claude Desktop launch carries no permissions)
-// keeps matching. Each launch writes it again (the temp folder gets cleaned,
-// the app's exe moves with an update) and adds its PRs to `launches.json`:
-// the wrapper posts to those PRs only, on their own host.
+// keeps matching. Each launch writes it again (the app's exe moves with an
+// update) and adds its PRs to `launches.json`, with the events the launch's
+// switches allowed: the wrapper posts to those PRs only, on their own host,
+// for a day.
+//
+// That path is allow-listed for good, so it lives in a folder of the user's
+// own: the home folder first, the temp folder (per user on Windows and macOS)
+// only when the home path can't be named by a rule. Folders are made 0700 and
+// both files are written to a fresh file (`wx`, so never through a link
+// planted under that name) and renamed into place.
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isUsableWrapperPath } from "../shared/agent-publish";
+import { isUsableWrapperPath, type ReviewEvent } from "../shared/agent-publish";
 import type { PullRequest } from "../shared/types";
-import { LAUNCHES_FILE, readLaunches, type LaunchedReview } from "./agent/launch-publish";
+import { LAUNCH_TTL_MS, LAUNCHES_FILE, readLaunches, type LaunchedReview } from "./agent/launch-publish";
 
-/** Launches older than this no longer let the wrapper post to their PR. */
-export const LAUNCH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_LAUNCHES = 500;
 
 /**
  * Folders the wrapper may live in, best first. The path must be plain
  * characters (`isUsableWrapperPath`: no space, so neither the allow rule nor
- * the command needs quoting), so the temp folder comes by its real name —
- * Windows hands out an 8.3 alias with a `~` in it — and the home folder is
- * the fallback.
+ * the command needs quoting); the temp folder comes by its real name, since
+ * Windows hands out an 8.3 alias with a `~` in it.
  */
 export function reviewPublishRoots(): string[] {
   let tmp = os.tmpdir();
@@ -37,16 +41,32 @@ export function reviewPublishRoots(): string[] {
   } catch {
     // Keep the alias; isUsableWrapperPath decides.
   }
-  return [path.join(tmp, "prd-review-publish"), path.join(os.homedir(), ".prd-dashboard", "review-publish")];
+  return [path.join(os.homedir(), ".prd-dashboard", "review-publish"), path.join(tmp, "prd-review-publish")];
 }
 
 function wrapperIn(root: string): string {
   return path.join(root, "bin", "pr-review-publish.sh");
 }
 
-/** Where the wrapper goes: the first root whose path the allow rule can name, or null. */
+/** Makes `root/bin` (0700 where it is new) and says whether the user can write there. */
+function usableRoot(root: string): boolean {
+  if (!isUsableWrapperPath(wrapperIn(root))) return false;
+  try {
+    fs.mkdirSync(path.join(root, "bin"), { recursive: true, mode: 0o700 });
+    fs.accessSync(path.join(root, "bin"), fs.constants.W_OK);
+    return !fs.lstatSync(root).isSymbolicLink() && !fs.lstatSync(path.join(root, "bin")).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where the wrapper goes: the first root it can be written to and named in a
+ * rule, or null. Settings shows the rule for this path, and a launch writes
+ * the wrapper here, so the two never name different files.
+ */
 export function reviewPublishWrapperPath(roots: readonly string[] = reviewPublishRoots()): string | null {
-  for (const root of roots) if (isUsableWrapperPath(wrapperIn(root))) return wrapperIn(root);
+  for (const root of roots) if (usableRoot(root)) return wrapperIn(root);
   return null;
 }
 
@@ -65,10 +85,11 @@ export function launchWrapperScript(execPath: string, script: string, dir: strin
   ].join("\n");
 }
 
-/** The launches list with `prs` added (or refreshed), old ones dropped. */
+/** The launches list with `prs` added (or refreshed, with these events), expired ones dropped. */
 export function withLaunches(
   current: readonly LaunchedReview[],
   prs: readonly Pick<PullRequest, "url" | "repo" | "number">[],
+  events: readonly ReviewEvent[],
   now: number,
 ): LaunchedReview[] {
   const key = (l: Pick<LaunchedReview, "host" | "repo" | "number">) => `${l.host}|${l.repo.toLowerCase()}|${l.number}`;
@@ -80,35 +101,45 @@ export function withLaunches(
     } catch {
       continue;
     }
-    const entry = { host, repo: pr.repo, number: pr.number, at: now };
+    const entry: LaunchedReview = { host, repo: pr.repo, number: pr.number, at: now, events: [...events] };
     byKey.delete(key(entry));
     byKey.set(key(entry), entry);
   }
   return [...byKey.values()].slice(-MAX_LAUNCHES);
 }
 
+/** Writes `text` to `file` through a fresh file renamed over it, never through what is at `file` now. */
+function writeFresh(file: string, text: string, mode: number): void {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, text, { mode, flag: "wx" });
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 /**
- * Writes the wrapper and lets it post to `prs`; returns its path, or null
- * when no root is usable — the launch then goes out without it, and the
+ * Writes the wrapper and lets it post `events` to `prs`; returns its path, or
+ * null when no root is usable — the launch then goes out without it, and the
  * session posts as before.
  */
 export function prepareReviewPublisher(
   deps: { execPath: string; script: string; roots?: readonly string[]; now?: () => number },
   prs: readonly Pick<PullRequest, "url" | "repo" | "number">[],
+  events: readonly ReviewEvent[],
 ): string | null {
   for (const root of deps.roots ?? reviewPublishRoots()) {
+    if (!usableRoot(root)) continue;
     const wrapperPath = wrapperIn(root);
-    if (!isUsableWrapperPath(wrapperPath)) continue;
     try {
-      fs.mkdirSync(path.dirname(wrapperPath), { recursive: true });
-      const launches = withLaunches(readLaunches(root), prs, (deps.now ?? Date.now)());
-      const tmp = path.join(root, `${LAUNCHES_FILE}.${process.pid}.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify(launches, null, 2));
-      fs.renameSync(tmp, path.join(root, LAUNCHES_FILE));
-      fs.writeFileSync(wrapperPath, launchWrapperScript(deps.execPath, deps.script, root), { mode: 0o755 });
+      const launches = withLaunches(readLaunches(root), prs, events, (deps.now ?? Date.now)());
+      writeFresh(path.join(root, LAUNCHES_FILE), JSON.stringify(launches, null, 2), 0o600);
+      writeFresh(wrapperPath, launchWrapperScript(deps.execPath, deps.script, root), 0o700);
       return wrapperPath;
     } catch {
-      // Not writable — try the next root.
+      // Not writable after all — try the next root.
     }
   }
   return null;

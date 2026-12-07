@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   claudeDesktopUrl,
+  consentedEvents,
   codexAppUrl,
   codexGroupReviewInstructions,
   normalizeRemote,
@@ -36,7 +37,7 @@ import { runGitLong, type GitRunner } from "./agent/worktrees";
 import { openTerminalWith } from "./terminal";
 
 /** Writes the review publish wrapper, lets it post to `prs`, and returns its path — or null. */
-export type ReviewPublisher = (prs: readonly PullRequest[]) => string | null;
+export type ReviewPublisher = (prs: readonly PullRequest[], events: ReturnType<typeof consentedEvents>) => string | null;
 
 /** Expands a leading `~` to the home directory. */
 export function expandHome(p: string): string {
@@ -331,7 +332,7 @@ export async function launchClaude(
     clone?: boolean;
     /** git for the clone; tests inject one. */
     git?: GitRunner;
-    /** Writes the review publish wrapper and lets it post to these PRs; returns its path, or null (`main/review-publish.ts`). */
+    /** Writes the review publish wrapper and lets it post these events to these PRs; returns its path, or null (`main/review-publish.ts`). */
     publisher?: ReviewPublisher;
   },
 ): Promise<ClaudeLaunchResult> {
@@ -361,7 +362,7 @@ export async function launchClaude(
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
   const consent = reviewConsentFor([pr], settings);
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.([pr]) ?? null) : null;
+  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.([pr], consentedEvents(consent)) ?? null) : null;
   const prompt = renderClaudePrompt(settings.prompts, kind, pr, consent, wrapper);
   const error = await startSession(
     dir,
@@ -517,7 +518,7 @@ export async function launchGroup(
   const consent = reviewConsentFor(prs, settings);
   // Review all runs in Claude Desktop only, so the nested sessions take the
   // wrapper's allow rule from the user's settings.
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.(prs) ?? null) : null;
+  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.(prs, consentedEvents(consent)) ?? null) : null;
   const prompt = renderGroupPrompt(settings.prompts, kind, key, prs, folders, consent, wrapper);
   const error = await startSession(dir, prompt, settings, opts.openUrl);
   return error ? { ok: false, error } : { ok: true, count: prs.length, dir };

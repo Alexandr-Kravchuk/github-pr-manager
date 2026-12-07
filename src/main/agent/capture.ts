@@ -25,9 +25,9 @@ export interface CaptureRun {
 export const PLAN_FILE = "plan.jsonl";
 
 /** "/c/Users/x" (Git Bash, when its own path conversion didn't apply) → "C:\Users\x" on Windows. */
-function nativePath(p: string): string {
+export function nativePath(p: string, platform: NodeJS.Platform = process.platform): string {
   const m = /^\/([A-Za-z])\/(.*)$/.exec(p);
-  return process.platform === "win32" && m ? `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}` : p;
+  return platform === "win32" && m ? `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}` : p;
 }
 
 /** One checked call → the plan step it records, or the reason it is refused. */

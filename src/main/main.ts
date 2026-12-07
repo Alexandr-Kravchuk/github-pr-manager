@@ -451,8 +451,8 @@ function unpackedScript(file: string): string {
 }
 
 /** The publish wrapper of a launched review session (`review-publish.ts`). */
-const reviewPublisher: ReviewPublisher = (prs) =>
-  prepareReviewPublisher({ execPath: process.execPath, script: unpackedScript("launch-publish.js") }, prs);
+const reviewPublisher: ReviewPublisher = (prs, events) =>
+  prepareReviewPublisher({ execPath: process.execPath, script: unpackedScript("launch-publish.js") }, prs, events);
 
 /**
  * Diffs the new snapshot against the last, then delivers desktop notifications
