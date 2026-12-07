@@ -10114,6 +10114,49 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       }
     });
 
+    test("review launch: a PR you already reviewed gets a full chat review, not a lenient dry run", () => {
+      // clio-knowledge#388: a dry run on a PR with my change request ran the workflow's lenient
+      // re-review, which the publication rules never let approve — a whole round with nothing to post.
+      const consent = { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: false };
+      const url = "https://github.com/a/b/pull/1";
+      const dry = /Step 1, the review: run the review workflow with dryRun: true\./;
+      const chat = /Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review: pass only pr and strictApprove: true, with neither dryRun nor publish/;
+      const fresh = { url, roles: ["reviewer"], viewerHasReviewed: false };
+      const opinionated = { url, roles: ["reviewer"], viewerHasReviewed: true };
+      const commented = { url, roles: ["reviewed"], viewerHasReviewed: false };
+      assert.strictEqual(cl.hasMyReview(fresh), false);
+      assert.strictEqual(cl.hasMyReview(opinionated), true, "an approval or change request of mine");
+      assert.strictEqual(cl.hasMyReview(commented), true, "a Comment review of mine starts the workflow's re-review too");
+      assert.strictEqual(cl.hasMyReview({ url }), false, "no review data reads as not reviewed");
+      for (const pr of [opinionated, commented]) {
+        const prompt = cl.renderClaudePrompt({}, "review", pr, consent);
+        assert.match(prompt, chat);
+        assert.doesNotMatch(prompt, dry);
+        assert.match(prompt, /reads the whole diff from scratch and posts nothing on its own/);
+        assert.match(prompt, /Step 2, the publication: what goes to the PR after that is your own decision/);
+        assert.ok(!/["{}%^&|<>]/.test(prompt), "the chat step stays safe for cmd.exe and has no brace");
+      }
+      const first = cl.renderClaudePrompt({}, "review", fresh, consent);
+      assert.match(first, dry);
+      assert.doesNotMatch(first, chat);
+      // Codex keeps its own read-only skill run either way.
+      assert.doesNotMatch(cl.renderClaudePrompt({}, "codexReview", opinionated, consent), /Step 1/);
+      // Review all: each nested session's own prompt carries its PR's step, the shared permission only Step 2.
+      const group = cl.renderGroupPrompt({}, "review", "ENG-7", [fresh, { ...opinionated, url: "https://github.com/a/b/pull/2" }], [], consent);
+      const one = group.indexOf("1) /creatio-code-review https://github.com/a/b/pull/1 ");
+      const two = group.indexOf("2) /creatio-code-review https://github.com/a/b/pull/2 ");
+      assert.ok(one >= 0 && two > one, group);
+      assert.match(group.slice(one, two), dry);
+      assert.doesNotMatch(group.slice(one, two), chat);
+      assert.match(group.slice(two), chat);
+      assert.strictEqual(group.split("Step 2, the publication").length - 1, 1, "Step 2 once, in the permission");
+      assert.ok(!/[{}]/.test(group), "every placeholder is filled");
+      // A custom Review all template without {prompts} has no per-PR prompt: the permission keeps the dry run.
+      const bare = cl.renderGroupPrompt({ reviewGroup: "Review {key}: {urls}" }, "review", "ENG-7", [opinionated], [], consent);
+      assert.match(bare, dry);
+      assert.match(bare, /Step 2, the publication/);
+    });
+
     test("reviewConsentFor: a draft or your own PR among them takes the permission away, for one PR and for Review all", () => {
       const on = { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: true, enabled: true };
       const due = { isDraft: false, roles: ["reviewer"] };
@@ -10169,11 +10212,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // An answer relayed by the parent reaches a session twice (the user often answers
       // there too) and the auto mode classifier refuses it as not the user's.
       assert.match(defaultReview, /is mine to give in that PR's session/);
-      assert.match(review, /1\) \/my-review https:\/\/github\.com\/a\/b\/pull\/1 2\) \/my-review https:\/\/github\.com\/a\/b\/pull\/2/, "each PR's own review prompt");
+      assert.match(review, /1\) \/my-review https:\/\/github\.com\/a\/b\/pull\/1 Step 1, the review: run the review workflow with dryRun: true\.[^)]* 2\) \/my-review https:\/\/github\.com\/a\/b\/pull\/2 Step 1, the review: run the review workflow with dryRun: true\./, "each PR's own review prompt, its review step behind it");
       const placed = cl.renderGroupPrompt({}, "review", "ENG-7", prs, ["C:\\Projects\\core", null]);
       assert.match(placed, /start_session's cwd/);
       assert.ok(
-        placed.includes("1) in C:\\Projects\\core: /creatio-code-review https://github.com/a/b/pull/1 2) /creatio-code-review https://github.com/a/b/pull/2"),
+        placed.includes("1) in C:\\Projects\\core: /creatio-code-review https://github.com/a/b/pull/1 Step 1, the review:") &&
+          placed.includes(" 2) /creatio-code-review https://github.com/a/b/pull/2 Step 1, the review:"),
         "a PR from another repository names its own checkout; one with none runs in the parent's folder",
       );
       for (const prompt of [explain, review]) {
@@ -10262,7 +10306,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.ok(opened[1].includes("[PR Dashboard review of ENG-7] Review the 3 pull requests of ENG-7"), opened[1]);
         assert.ok(!opened[1].includes("/pull/4"), "your own PR is never sent for review");
         assert.ok(
-          opened[1].includes(`1) in ${path.join(root, "core")}: /creatio-code-review https://github.com/acme/core/pull/1 2) /creatio-code-review https://github.com/acme/ui/pull/2`),
+          opened[1].includes(`1) in ${path.join(root, "core")}: /creatio-code-review https://github.com/acme/core/pull/1 Step 1, the review:`) &&
+            opened[1].includes(" 2) /creatio-code-review https://github.com/acme/ui/pull/2 Step 1, the review:"),
           "the core PR is reviewed in core's checkout, the ui ones in the parent's folder",
         );
         assert.ok(opened[1].includes("user has disabled automatic GitHub review publication"), "no opt-in: every APPROVE waits for the user");
