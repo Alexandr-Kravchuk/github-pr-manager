@@ -42,7 +42,8 @@ import type {
 import { loadAppIcon } from "./app-icon";
 import { createAgent, type Agent, type AgentNotice } from "./agent";
 import { hasCommand } from "./command-path";
-import { findCheckout, launchClaude, launchGroup, resumeClaudeSession } from "./claude-launch";
+import { findCheckout, launchClaude, launchGroup, resumeClaudeSession, type ReviewPublisher } from "./claude-launch";
+import { prepareReviewPublisher, reviewPublishWrapperPath } from "./review-publish";
 import { createClaudeSessionScanner } from "./claude-sessions";
 import { ensureCliPath } from "./cli-path";
 import { devUserDataDir, isInstalledBuild, seedDevUserData } from "./dev-user-data";
@@ -61,6 +62,7 @@ import {
   type UpsourceSource,
 } from "./upsource";
 import { githubOnly } from "../shared/upsource";
+import { publishAllowRule } from "../shared/claude-launch";
 import { closeStale, staleJiraTask, type StaleCloseDeps } from "./stale-close";
 import { getTwgStatus, openTwgLogin } from "./twg";
 import { createTwgStatusCache } from "../shared/jira-twg";
@@ -447,6 +449,10 @@ function handleAgentNotice({ kind, item }: AgentNotice): void {
 function unpackedScript(file: string): string {
   return path.join(__dirname, "agent", file).replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
 }
+
+/** The publish wrapper of a launched review session (`review-publish.ts`). */
+const reviewPublisher: ReviewPublisher = (prs) =>
+  prepareReviewPublisher({ execPath: process.execPath, script: unpackedScript("launch-publish.js") }, prs);
 
 /**
  * Diffs the new snapshot against the last, then delivers desktop notifications
@@ -923,6 +929,7 @@ function registerIpc(): void {
         kind,
         inTerminal,
         clone,
+        publisher: reviewPublisher,
       });
       // The new session registers within seconds; look again soon after rather
       // than leave the card without it for a full interval.
@@ -950,11 +957,18 @@ function registerIpc(): void {
       }
       const result = await launchGroup(kind, key, prs, settings.claude, {
         openUrl: (url) => shell.openExternal(url),
+        publisher: reviewPublisher,
       });
       if (result.ok && kind !== "codexReview") setTimeout(() => void refreshClaudeSessions(), 2_000);
       return result;
     },
   );
+
+  // The allow rule Settings shows for Claude Desktop launches: main alone knows the wrapper's path.
+  ipcMain.handle("claude:publishAllowRule", (): string | null => {
+    const wrapper = reviewPublishWrapperPath();
+    return wrapper ? publishAllowRule(wrapper) : null;
+  });
 
   ipcMain.handle("claude:sessions", async (): Promise<ClaudeSessionInfo[]> => refreshClaudeSessions());
 

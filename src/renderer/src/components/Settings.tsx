@@ -21,7 +21,7 @@ import type {
 // version. Single source of truth shared with config.ts's main-process default.
 import { DEFAULT_NOTIFICATION_SETTINGS as DEFAULT_NOTIFICATIONS } from "../../../shared/notify";
 // Node-free (see AGENTS.md) — the defaults the Claude section starts from.
-import { DEFAULT_CLAUDE_PROMPTS, DEFAULT_CLAUDE_SETTINGS } from "../../../shared/claude-launch";
+import { DEFAULT_CLAUDE_PROMPTS, DEFAULT_CLAUDE_SETTINGS, publishesReviews } from "../../../shared/claude-launch";
 // Node-free too — the Agent tab starts from these before settings load.
 import { DEFAULT_AGENT_PROMPTS, DEFAULT_AGENT_SETTINGS } from "../../../shared/agent-defaults";
 import { DEFAULT_STALE_AFTER_DAYS, MAX_STALE_AFTER_DAYS } from "../../../shared/stale";
@@ -198,6 +198,12 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
   const upsourceTokenPage = upsourceTokenPageUrl(upsourceBaseUrl);
   const loadUpsource = useCallback(() => {
     window.api.getUpsourceStatus().then(setUpsource).catch(() => {});
+  }, []);
+
+  // The publish wrapper's allow rule, for review sessions Claude Desktop starts (its link carries no permissions).
+  const [publishAllowRule, setPublishAllowRule] = useState<string | null>(null);
+  useEffect(() => {
+    window.api.getPublishAllowRule().then(setPublishAllowRule).catch(() => {});
   }, []);
 
   const loadGh = useCallback(() => {
@@ -1204,6 +1210,16 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   </span>
                 </span>
               </label>
+              {publishesReviews(claude) && publishAllowRule && (
+                <div className="text-xs text-fg-faint">
+                  A Claude review session submits its review through PR Dashboard&apos;s publish wrapper, since Claude Code&apos;s auto
+                  mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself. For Claude Desktop
+                  and Review all, add this rule to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>:
+                  <code className="mt-1 block select-all break-all rounded border border-line bg-surface px-2 py-1 font-mono text-fg-secondary">
+                    {JSON.stringify(publishAllowRule)}
+                  </code>
+                </div>
+              )}
             </fieldset>
             {(
               [

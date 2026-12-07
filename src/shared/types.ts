@@ -1617,6 +1617,12 @@ export interface PrManagerApi {
   /** The Claude Code sessions running now; empty while the integration is off. */
   getClaudeSessions(): Promise<ClaudeSessionInfo[]>;
   /**
+   * The allow rule a launched review session needs to submit its review through
+   * PR Dashboard's publish wrapper — `Bash(<wrapper path> *)` — or null when no
+   * folder can hold the wrapper. Settings shows it for Claude Desktop launches.
+   */
+  getPublishAllowRule(): Promise<string | null>;
+  /**
    * Bring a running session to the front: its Claude Desktop session, or the
    * terminal tab it runs in. Only the session id crosses over; main looks it up
    * in its own scan.

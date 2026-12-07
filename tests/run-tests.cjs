@@ -9851,7 +9851,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     test("main.js wiring: claude:launch looks the PR up by id in the poller snapshot", () => {
       const src = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
       assert.match(src, /"claude:launch"[\s\S]{0,300}validatePrId[\s\S]{0,200}validateClaudeKind[\s\S]{0,200}githubSnapshot\(\)/);
-      assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,\s*clone,?\s*\}/);
+      assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,\s*clone,\s*publisher: reviewPublisher,?\s*\}/);
       assert.match(src, /"claude:launch"[\s\S]{0,600}validateCloneConsent\)?\(rawClone\)/, "the clone yes is validated");
     });
 
@@ -9938,6 +9938,133 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       } finally {
         terminal.openTerminalWith = realOpen;
         fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await atest("claude review launch: an authorized verdict is submitted through the publish wrapper, allowed by one rule", async () => {
+      // clio-knowledge#388: auto mode refused the session's raw `gh api -X POST …/reviews` with no reason.
+      const fs = require("node:fs");
+      const terminal = require(path.join(__dirname, "../dist/main/main/terminal.js"));
+      const realOpen = terminal.openTerminalWith;
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-claude-"));
+      const terminals = [];
+      terminal.openTerminalWith = async (command, opts) => { terminals.push({ command, opts }); };
+      const wrapper = "C:\\Users\\me\\AppData\\Local\\Temp\\prd-review-publish\\bin\\pr-review-publish.sh";
+      const asked = [];
+      const publisher = (prs) => { asked.push(prs.map((p) => p.url)); return wrapper; };
+      try {
+        const pr = { ...quiet, roles: ["reviewer"], number: 7 };
+        const opened = [];
+        const openUrl = async (url) => { opened.push(url); };
+        const on = { enabled: true, projectsRoot: "", repoPaths: { [pr.repo]: dir }, prompts: {}, terminal: "auto", autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: false };
+        const res = await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "review", publisher });
+        assert.strictEqual(res.ok, true, res.error);
+        assert.deepStrictEqual(asked, [[pr.url]], "the wrapper is told the PR it may post to");
+        const rule = "Bash(/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh *)";
+        assert.strictEqual(cl.publishAllowRule(wrapper), rule);
+        assert.doesNotMatch(cl.renderClaudePrompt({}, "review", pr, on, wrapper), /["%^&|<>]/, "nothing a Windows terminal launch refuses");
+        const posix = terminals[0].command.posix;
+        assert.ok(posix.includes(`claude --brief --allowedTools '${rule}' '/creatio-code-review`), posix);
+        assert.ok(posix.includes("only through PR Dashboard's publish wrapper, never a raw gh api call".replace("'", "'\\''")), posix);
+        assert.ok(posix.includes("/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file"), posix);
+        assert.ok(posix.includes("Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current."), "the rules are unchanged");
+        const win = terminals[0].command.windows;
+        assert.deepStrictEqual(win.slice(win.indexOf("claude"), -1), ["claude", "--brief", "--allowedTools", `"${rule}"`]);
+
+        // Claude Desktop: the link carries no permissions, the brief still names the wrapper.
+        await launcher.launchClaude(pr, { ...on, terminal: "desktop" }, { trackComments: true, openUrl, kind: "review", publisher });
+        assert.ok(new URL(opened[0]).searchParams.get("q").includes("/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE"));
+
+        // Nothing to publish, or not a Claude review: no wrapper, no rule.
+        asked.length = 0;
+        const off = { ...on, autoApproveReviews: false, autoRequestChangesReviews: false };
+        await launcher.launchClaude(pr, off, { trackComments: true, openUrl, kind: "review", publisher });
+        await launcher.launchClaude({ ...pr, roles: ["author"] }, on, { trackComments: true, openUrl, kind: "review", publisher });
+        await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "codexReview", publisher });
+        await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "explain", publisher });
+        assert.deepStrictEqual(asked, []);
+        for (const t of terminals.slice(1)) {
+          assert.ok(!t.command.posix.includes("--allowedTools") && !t.command.windows.includes("--allowedTools"), t.command.posix);
+          assert.ok(!t.command.posix.includes("publish wrapper"), t.command.posix);
+        }
+        // No usable folder for the wrapper: the launch goes out as before.
+        await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "review", publisher: () => null });
+        assert.ok(!terminals.at(-1).command.posix.includes("--allowedTools"));
+        assert.ok(terminals.at(-1).command.posix.includes("with commit_id"));
+      } finally {
+        terminal.openTerminalWith = realOpen;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("review publish wrapper: one review, bound to a commit, on a PR the app launched, to its own host", () => {
+      const fs = require("node:fs");
+      const lp = require(path.join(__dirname, "../dist/main/main/agent/launch-publish.js"));
+      const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-lp-"));
+      try {
+        const sha = "a".repeat(40);
+        const file = path.join(tmp, "review.json");
+        fs.writeFileSync(file, JSON.stringify({ event: "APPROVE", body: "LGTM", commit_id: sha, extra: "dropped", comments: [{ path: "a.ts", line: 3, body: "nit", x: 1 }] }));
+        const launches = [
+          { host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: 1 },
+          { host: "github.com", repo: "acme/widgets", number: 7, at: 1 },
+        ];
+        const ok = lp.launchPublishCall(launches, ["review", "eng/ui", "12", file]);
+        assert.deepStrictEqual(ok.gh, ["api", "repos/eng/ui/pulls/12/reviews", "--method", "POST", "--input", "-", "--hostname", "creatio.ghe.com"]);
+        assert.deepStrictEqual(JSON.parse(ok.input), { event: "APPROVE", body: "LGTM", commit_id: sha, comments: [{ path: "a.ts", line: 3, body: "nit" }] });
+        assert.deepStrictEqual(lp.launchPublishCall(launches, ["review", "ACME/widgets", "7", file]).gh.slice(-1), ["-"], "github.com is gh's default host");
+        const refused = (args, re) => assert.match(lp.launchPublishCall(launches, args).error ?? "", re, args.join(" "));
+        refused(["review", "eng/ui", "13", file], /launched no review of eng\/ui#13/);
+        refused(["comment", "eng/ui", "12", file], /usage/);
+        refused(["resolve", "PRRT_x"], /usage/);
+        refused(["review", "eng/ui", "12", "review.json"], /absolute path/);
+        refused(["review", "eng/ui", "12", path.join(tmp, "none.json")], /no such file/);
+        const noSha = path.join(tmp, "nosha.json");
+        fs.writeFileSync(noSha, JSON.stringify({ event: "APPROVE", body: "x" }));
+        refused(["review", "eng/ui", "12", noSha], /needs commit_id/);
+        const badEvent = path.join(tmp, "bad.json");
+        fs.writeFileSync(badEvent, JSON.stringify({ event: "DISMISS", commit_id: sha }));
+        refused(["review", "eng/ui", "12", badEvent], /event must be/);
+        refused(["review", "eng/ui", "12"], /usage/);
+        assert.match(lp.launchPublishCall([...launches, { host: "github.com", repo: "eng/ui", number: 12, at: 1 }], ["review", "eng/ui", "12", file]).error, /several hosts/);
+
+        // The real script refuses without calling gh: no launches file, so no PR.
+        const { spawnSync } = require("node:child_process");
+        const js = path.join(__dirname, "../dist/main/main/agent/launch-publish.js");
+        const r = spawnSync(process.execPath, [js, tmp, "review", "eng/ui", "12", file], { encoding: "utf8" });
+        assert.strictEqual(r.status, 2);
+        assert.match(r.stderr, /PUBLISH-REJECTED: PR Dashboard launched no review of eng\/ui#12/);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    test("review publish wrapper: written at a stable plain path, its PRs kept for 30 days", () => {
+      const fs = require("node:fs");
+      const rp = require(path.join(__dirname, "../dist/main/main/review-publish.js"));
+      const lp = require(path.join(__dirname, "../dist/main/main/agent/launch-publish.js"));
+      const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-rp-")));
+      try {
+        const spaced = path.join(tmp, "PR Dashboard");
+        const good = path.join(tmp, "plain");
+        const pr = { url: "https://creatio.ghe.com/eng/ui/pull/12", repo: "eng/ui", number: 12 };
+        const deps = { execPath: "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", script: "C:\\app\\launch-publish.js", roots: [spaced, good], now: () => 1_000 };
+        assert.strictEqual(rp.reviewPublishWrapperPath(deps.roots), path.join(good, "bin", "pr-review-publish.sh"), "a path with a space is skipped");
+        const w = rp.prepareReviewPublisher(deps, [pr]);
+        assert.strictEqual(w, path.join(good, "bin", "pr-review-publish.sh"));
+        assert.ok(!fs.existsSync(spaced));
+        const script = fs.readFileSync(w, "utf8");
+        assert.ok(script.includes(`ELECTRON_RUN_AS_NODE=1 exec 'C:/Program Files/PR Dashboard/PR Dashboard.exe' 'C:/app/launch-publish.js' '${good.replace(/\\/g, "/")}' "$@"`), script);
+        assert.deepStrictEqual(lp.readLaunches(good), [{ host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: 1_000 }]);
+        // A second launch adds its PR, refreshes the first, and drops one past 30 days.
+        const other = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", number: 7 };
+        rp.prepareReviewPublisher({ ...deps, now: () => 2_000 }, [other, pr]);
+        assert.deepStrictEqual(lp.readLaunches(good).map((l) => [l.repo, l.at]), [["acme/widgets", 2_000], ["eng/ui", 2_000]]);
+        rp.prepareReviewPublisher({ ...deps, now: () => 2_000 + rp.LAUNCH_TTL_MS }, [other]);
+        assert.deepStrictEqual(lp.readLaunches(good).map((l) => l.repo), ["acme/widgets"]);
+        assert.strictEqual(rp.prepareReviewPublisher({ ...deps, roots: [spaced] }, [pr]), null, "no usable root: no wrapper");
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
 
@@ -10269,6 +10396,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const approving = await launcher.launchGroup("review", "ENG-7", prs, { ...settings, autoApproveReviews: true }, { openUrl });
         assert.strictEqual(approving.ok, true);
         assert.ok(opened.pop().includes("with commit_id"), "the opt-in reaches the prompt");
+        // Review all runs in Claude Desktop: each nested session submits through the wrapper, allowed by the user's settings.
+        const told = [];
+        const viaWrapper = await launcher.launchGroup("review", "ENG-7", prs, { ...settings, autoApproveReviews: true }, {
+          openUrl,
+          publisher: (picked) => { told.push(picked.map((p) => p.url)); return "/tmp/prd-review-publish/bin/pr-review-publish.sh"; },
+        });
+        assert.strictEqual(viaWrapper.ok, true);
+        assert.deepStrictEqual(told, [prs.map((p) => p.url)]);
+        assert.ok(opened.pop().includes("/tmp/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE"), "the permission names the wrapper");
 
         const terminal =await launcher.launchGroup("review", "ENG-7", prs, { ...settings, terminal: "auto" }, { openUrl });
         assert.match(terminal.ok ? "" : terminal.error, /only Claude Desktop/);

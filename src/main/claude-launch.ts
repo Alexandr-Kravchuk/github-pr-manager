@@ -11,6 +11,8 @@ import {
   claudeKindsFor,
   launchProgram,
   pickClaudeLaunch,
+  publishAllowRule,
+  publishesReviews,
   type ClaudeLaunchKind,
   posixLaunchCommand,
   prRemoteKey,
@@ -32,6 +34,9 @@ import { GH_HELPER } from "./agent/clones";
 import { safeGit, withNoHooks } from "./agent/drive";
 import { runGitLong, type GitRunner } from "./agent/worktrees";
 import { openTerminalWith } from "./terminal";
+
+/** Writes the review publish wrapper, lets it post to `prs`, and returns its path — or null. */
+export type ReviewPublisher = (prs: readonly PullRequest[]) => string | null;
 
 /** Expands a leading `~` to the home directory. */
 export function expandHome(p: string): string {
@@ -227,6 +232,7 @@ async function openTerminal(
   terminal: Exclude<ClaudeTerminal, "desktop">,
   program: "claude" | "codex" = "claude",
   brief = false,
+  allowRule: string | null = null,
 ): Promise<void> {
   // cmd.exe has no quoting that survives every character, so the prompt must
   // not carry one that would end the argument early.
@@ -235,8 +241,18 @@ async function openTerminal(
   }
   await openTerminalWith(
     {
-      posix: posixLaunchCommand(dir, prompt, program, brief),
-      windows: ["/D", `"${dir}"`, "cmd", "/k", program, ...(program === "claude" && brief ? ["--brief"] : []), `"${prompt}"`],
+      posix: posixLaunchCommand(dir, prompt, program, brief, allowRule),
+      windows: [
+        "/D",
+        `"${dir}"`,
+        "cmd",
+        "/k",
+        program,
+        ...(program === "claude" && brief ? ["--brief"] : []),
+        // A plain path (`isUsableWrapperPath`): nothing in it cmd.exe would read.
+        ...(program === "claude" && allowRule ? ["--allowedTools", `"${allowRule}"`] : []),
+        `"${prompt}"`,
+      ],
     },
     { terminal, unsupported: `Starting a ${program === "codex" ? "Codex" : "Claude"} session is supported on macOS and Windows only.` },
   );
@@ -275,7 +291,10 @@ async function startSession(
   inTerminal = false,
   program: "claude" | "codex" = "claude",
   brief = false,
+  allowRule: string | null = null,
 ): Promise<string | null> {
+  // Claude Desktop's link carries no permissions: there the user's own
+  // settings hold the publish wrapper's allow rule (Settings › Claude shows it).
   if (settings.terminal === "desktop" && !inTerminal) {
     const app = program === "codex" ? "the Codex app" : "Claude Desktop";
     try {
@@ -286,7 +305,7 @@ async function startSession(
     return null;
   }
   try {
-    await openTerminal(dir, prompt, settings.terminal === "desktop" ? "auto" : settings.terminal, program, brief);
+    await openTerminal(dir, prompt, settings.terminal === "desktop" ? "auto" : settings.terminal, program, brief, allowRule);
   } catch (e) {
     return `Could not open a terminal: ${(e as Error).message}`;
   }
@@ -312,6 +331,8 @@ export async function launchClaude(
     clone?: boolean;
     /** git for the clone; tests inject one. */
     git?: GitRunner;
+    /** Writes the review publish wrapper and lets it post to these PRs; returns its path, or null (`main/review-publish.ts`). */
+    publisher?: ReviewPublisher;
   },
 ): Promise<ClaudeLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
@@ -339,8 +360,19 @@ export async function launchClaude(
     dir = target.dir;
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
-  const prompt = renderClaudePrompt(settings.prompts, kind, pr, reviewConsentFor([pr], settings));
-  const error = await startSession(dir, prompt, settings, opts.openUrl, opts.inTerminal, launchProgram(kind), true);
+  const consent = reviewConsentFor([pr], settings);
+  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.([pr]) ?? null) : null;
+  const prompt = renderClaudePrompt(settings.prompts, kind, pr, consent, wrapper);
+  const error = await startSession(
+    dir,
+    prompt,
+    settings,
+    opts.openUrl,
+    opts.inTerminal,
+    launchProgram(kind),
+    true,
+    wrapper ? publishAllowRule(wrapper) : null,
+  );
   return error ? { ok: false, error } : { ok: true, kind, dir };
 }
 
@@ -431,7 +463,7 @@ export async function launchGroup(
   key: string,
   candidates: readonly PullRequest[],
   settings: ClaudeSettings,
-  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string },
+  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string; publisher?: ReviewPublisher },
 ): Promise<ClaudeGroupLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
   if (kind === "review" && settings.terminal !== "desktop") {
@@ -482,7 +514,11 @@ export async function launchGroup(
       : [];
   // `groupLaunchPrs` already leaves drafts and your own PRs out of a review;
   // the permission is still decided here, by the same rule as a single launch.
-  const prompt = renderGroupPrompt(settings.prompts, kind, key, prs, folders, reviewConsentFor(prs, settings));
+  const consent = reviewConsentFor(prs, settings);
+  // Review all runs in Claude Desktop only, so the nested sessions take the
+  // wrapper's allow rule from the user's settings.
+  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.(prs) ?? null) : null;
+  const prompt = renderGroupPrompt(settings.prompts, kind, key, prs, folders, consent, wrapper);
   const error = await startSession(dir, prompt, settings, opts.openUrl);
   return error ? { ok: false, error } : { ok: true, count: prs.length, dir };
 }

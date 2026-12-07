@@ -207,7 +207,27 @@ Three layers:
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
-  and skips duplicate reviews on that head. The PR agent reads the approval
+  and skips duplicate reviews on that head. A Claude session posts that
+  review through the app's publish wrapper while any switch is on, never a
+  raw `gh api` call: on clio-knowledge#388 Claude Code's auto mode refused
+  `gh api -X POST …/reviews` with no reason, and no allow rule can pin a
+  `gh api` call down. The wrapper (`main/review-publish.ts`, run as
+  `agent/launch-publish.js`) sits at one plain path —
+  `<real temp>/prd-review-publish/bin/pr-review-publish.sh`, else under
+  `~/.prd-dashboard` — rewritten on every launch, which also adds the
+  launched PRs to `launches.json` beside it (kept 30 days). It takes only
+  `review OWNER/REPO NUMBER FILE`, only for a PR listed there, only with a
+  `commit_id`, rebuilds the JSON through `parseReview` / `reviewPayload` and
+  posts it with `gh api` to that PR's host, unsigned — unlike the PR agent's
+  `capture.ts`, which only records. It narrows the classifier's call; it is
+  no sandbox, since the session can write `launches.json` itself. The brief
+  names it (`publishThroughWrapper`, capital placeholders since a Windows
+  launch refuses `<`/`>`), and `publishAllowRule` is its one rule,
+  `Bash(<Git Bash path> *)`: a terminal launch passes it with
+  `--allowedTools`; a Claude Desktop link carries no permissions, so Review
+  all and Desktop launches need it in the user's `permissions.allow`, which
+  Settings › Claude shows under the switches (`claude:publishAllowRule`).
+  Codex launches are unchanged. The PR agent reads the approval
   and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure); an
