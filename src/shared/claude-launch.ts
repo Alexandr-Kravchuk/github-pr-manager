@@ -139,11 +139,44 @@ export function reviewConsentFor(
  * session reviews dry and posts the verdict itself, by the rules that follow.
  * Spelled as two steps: "dryRun, posts nothing" next to rules on what to post
  * read as a contradiction to people and models alike.
+ *
+ * Step 1 depends on the PR. A dry run on a PR you already reviewed is the
+ * workflow's lenient re-review — your old threads and a Blocker hunt in the
+ * changes since — which the rules below never let approve: on clio-knowledge
+ * #388 a whole round went by with nothing it could publish. There the session
+ * runs a chat review instead (`{ pr, strictApprove: true }`, no dryRun, no
+ * publish): the workflow reads the whole diff from scratch and also posts
+ * nothing itself. Worded without braces: a launch prompt crosses cmd.exe and
+ * the tests hold it to no unfilled placeholder.
  */
-const REVIEW_DRY_RUN =
+const REVIEW_STEP_DRY_RUN =
   "Step 1, the review: run the review workflow with dryRun: true. The workflow only computes the review and posts nothing " +
-  "on its own — no review, no comment, no status comment. " +
+  "on its own — no review, no comment, no status comment.";
+
+const REVIEW_STEP_CHAT =
+  "Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review: pass only pr and " +
+  "strictApprove: true, with neither dryRun nor publish — a dry run would only recheck my earlier threads. " +
+  "The chat review reads the whole diff from scratch and posts nothing on its own — no review, no comment, no status comment.";
+
+const REVIEW_STEP_PUBLISH =
   "Step 2, the publication: what goes to the PR after that is your own decision, made by the rules in this prompt.";
+
+type ReviewedPr = Partial<Pick<PullRequest, "roles" | "viewerHasReviewed">>;
+
+/**
+ * Whether you already submitted a review on the PR — any review, a plain
+ * Comment included, since the workflow's re-review starts on any of them:
+ * `viewerHasReviewed` sees only approvals and change requests, the `reviewed`
+ * role (GitHub's `reviewed-by:@me`) sees a Comment too.
+ */
+export function hasMyReview(pr: ReviewedPr): boolean {
+  return pr.viewerHasReviewed === true || (pr.roles ?? []).includes("reviewed");
+}
+
+/** The review step for this PR: a full chat review once you reviewed it, a dry run before. */
+export function reviewStepFor(pr: ReviewedPr): string {
+  return hasMyReview(pr) ? REVIEW_STEP_CHAT : REVIEW_STEP_DRY_RUN;
+}
 
 const VERIFY_REVIEW_HEAD =
   "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
@@ -394,7 +427,7 @@ export function renderGroupPrompt(
   prompts: Partial<Record<ClaudePromptKey, string>>,
   kind: GroupLaunchKind,
   key: string,
-  prs: readonly Pick<PullRequest, "url">[],
+  prs: readonly (Pick<PullRequest, "url"> & ReviewedPr)[],
   folders: readonly (string | null)[] = [],
   consent = NO_REVIEW_PUBLICATION,
 ): string {
@@ -403,7 +436,13 @@ export function renderGroupPrompt(
   const fill = (text: string, token: string, value: string) => text.split(token).join(value);
   let filled = template;
   if (kind === "review") {
-    const permission = reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
+    // Step 1 differs per PR, so it rides on each PR's own prompt in
+    // {prompts}; a custom template without {prompts} keeps the dry run.
+    const perPr = template.includes("{prompts}");
+    const permission = reviewPublicationInstruction(
+      consent,
+      perPr ? REVIEW_STEP_PUBLISH : REVIEW_STEP_DRY_RUN + " " + REVIEW_STEP_PUBLISH,
+    );
     filled = template.includes("{permission}")
       ? fill(template, "{permission}", permission)
       : template + " Append this authorization statement verbatim to every review session: " + permission;
@@ -415,7 +454,7 @@ export function renderGroupPrompt(
     filled,
     "{prompts}",
     prs
-      .map((p, i) => `${i + 1}) ${folders[i] ? `in ${folders[i]}: ` : ""}${renderClaudePrompt(prompts, "review", p)}`)
+      .map((p, i) => `${i + 1}) ${folders[i] ? `in ${folders[i]}: ` : ""}${renderClaudePrompt(prompts, "review", p)} ${reviewStepFor(p)}`)
       .join(" "),
   );
   return `${groupMarker(kind, key)} ${filled}`;
@@ -496,14 +535,14 @@ export function pickClaudeLaunch(pr: LaunchPr, opts: { trackComments: boolean })
 export function renderClaudePrompt(
   prompts: Partial<Record<ClaudePromptKey, string>>,
   kind: ClaudeLaunchKind,
-  pr: Pick<PullRequest, "url">,
+  pr: Pick<PullRequest, "url"> & ReviewedPr,
   consent?: ReviewPublicationConsent,
 ): string {
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
   if (!consent) return prompt;
   if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
-  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, REVIEW_DRY_RUN);
+  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, reviewStepFor(pr) + " " + REVIEW_STEP_PUBLISH);
   return prompt;
 }
 
