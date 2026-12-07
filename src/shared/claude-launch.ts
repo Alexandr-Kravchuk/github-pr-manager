@@ -605,7 +605,9 @@ export function launchProgram(kind: ClaudeLaunchKind): "claude" | "codex" {
 /**
  * The command a POSIX terminal runs: go to the checkout, start the CLI with
  * the prompt. `allowRule` (Claude only) is the publish wrapper's allow rule,
- * passed with `--allowedTools` for this session alone.
+ * passed with `--allowedTools` for this session alone — as one `--allowedTools=`
+ * token: the option takes any number of values, so with a space the prompt
+ * after it was read as a second rule and the session started without one.
  */
 export function posixLaunchCommand(
   dir: string,
@@ -614,7 +616,7 @@ export function posixLaunchCommand(
   brief = false,
   allowRule: string | null = null,
 ): string {
-  const flags = program === "claude" ? `${brief ? " --brief" : ""}${allowRule ? ` --allowedTools ${shellQuote(allowRule)}` : ""}` : "";
+  const flags = program === "claude" ? `${brief ? " --brief" : ""}${allowRule ? ` --allowedTools=${shellQuote(allowRule)}` : ""}` : "";
   return `unset ${CLAUDE_SESSION_ENV_MARKERS.join(" ")}; cd ${shellQuote(dir)} && ${program}${flags} ${shellQuote(prompt)}`;
 }
 

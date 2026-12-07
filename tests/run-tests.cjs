@@ -9969,13 +9969,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.strictEqual(cl.publishAllowRule(wrapper), rule);
         assert.doesNotMatch(cl.renderClaudePrompt({}, "review", pr, on, wrapper), /["%^&|<>]/, "nothing a Windows terminal launch refuses");
         const posix = terminals[0].command.posix;
-        assert.ok(posix.includes(`claude --brief --allowedTools '${rule}' '/creatio-code-review`), posix);
+        // One `=` token: --allowedTools takes any number of values, so a rule
+        // and the prompt as two arguments read the prompt as a second rule.
+        assert.ok(posix.includes(`claude --brief --allowedTools='${rule}' '/creatio-code-review`), posix);
         assert.ok(posix.includes("only through PR Dashboard's publish wrapper, never a raw gh api call".replace("'", "'\\''")), posix);
         assert.ok(posix.includes("/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file"), posix);
         assert.ok(posix.includes("Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current."), "the rules are unchanged");
         assert.ok(posix.includes("If Claude Code refuses to run the wrapper, do not post another way: report the verdict in chat"), "a missing rule stops at chat, not at gh api");
         const win = terminals[0].command.windows;
-        assert.deepStrictEqual(win.slice(win.indexOf("claude"), -1), ["claude", "--brief", "--allowedTools", `"${rule}"`]);
+        assert.deepStrictEqual(win.slice(win.indexOf("claude"), -1), ["claude", "--brief", `--allowedTools="${rule}"`]);
 
         // Claude Desktop: the link carries no permissions, the brief still names the wrapper.
         await launcher.launchClaude(pr, { ...on, terminal: "desktop" }, { trackComments: true, openUrl, kind: "review", publisher });
@@ -9990,7 +9992,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "explain", publisher });
         assert.deepStrictEqual(asked, []);
         for (const t of terminals.slice(1)) {
-          assert.ok(!t.command.posix.includes("--allowedTools") && !t.command.windows.includes("--allowedTools"), t.command.posix);
+          assert.ok(!t.command.posix.includes("--allowedTools") && !t.command.windows.some((a) => a.startsWith("--allowedTools")), t.command.posix);
           assert.ok(!t.command.posix.includes("publish wrapper"), t.command.posix);
         }
         // No usable folder for the wrapper: the launch goes out as before.
@@ -10101,6 +10103,15 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       }
     });
 
+    test("nativePath: a Git Bash /c/ path is a Windows path on win32 only", () => {
+      const { nativePath } = require(path.join(__dirname, "../dist/main/main/agent/capture.js"));
+      assert.strictEqual(nativePath("/c/Users/x/r.json", "win32"), "C:\\Users\\x\\r.json");
+      assert.strictEqual(nativePath("/c/Users/x/r.json", "linux"), "/c/Users/x/r.json");
+      assert.strictEqual(nativePath("/c/Users/x/r.json", "darwin"), "/c/Users/x/r.json");
+      assert.strictEqual(nativePath("C:\\r.json", "win32"), "C:\\r.json", "a Windows path stays as it is");
+      assert.strictEqual(nativePath("/usr/r.json", "win32"), "/usr/r.json", "no drive letter, no change");
+    });
+
     test("review publish wrapper: written at a stable plain path, its PRs kept for one day", () => {
       const fs = require("node:fs");
       const rp = require(path.join(__dirname, "../dist/main/main/review-publish.js"));
@@ -10137,6 +10148,27 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         fs.writeFileSync(blocked, "a file, not a folder");
         assert.strictEqual(rp.reviewPublishWrapperPath([blocked, good]), path.join(good, "bin", "pr-review-publish.sh"));
         assert.strictEqual(rp.prepareReviewPublisher({ ...deps, roots: [blocked, good] }, [pr], both), path.join(good, "bin", "pr-review-publish.sh"));
+        // A link at the root or at its bin is skipped by both, and nothing is written through it.
+        const target = path.join(tmp, "target");
+        fs.mkdirSync(path.join(target, "bin"), { recursive: true });
+        const linkedRoot = path.join(tmp, "linked-root");
+        fs.symlinkSync(target, linkedRoot, "junction");
+        const linkedBin = path.join(tmp, "linked-bin");
+        fs.mkdirSync(linkedBin);
+        fs.symlinkSync(path.join(target, "bin"), path.join(linkedBin, "bin"), "junction");
+        for (const linked of [linkedRoot, linkedBin]) {
+          assert.strictEqual(rp.reviewPublishWrapperPath([linked, good]), path.join(good, "bin", "pr-review-publish.sh"), linked);
+          assert.strictEqual(rp.prepareReviewPublisher({ ...deps, roots: [linked] }, [pr], both), null, linked);
+        }
+        assert.deepStrictEqual(fs.readdirSync(target), ["bin"], "no launches.json through a link");
+        assert.deepStrictEqual(fs.readdirSync(path.join(target, "bin")), [], "no wrapper through a link");
+        // An apostrophe in a path stays inside its single quotes.
+        assert.ok(rp.launchWrapperScript("C:\\it's\\PR.exe", "/a/b.js", "/d", "/s.json").includes(`exec 'C:/it'\\''s/PR.exe' '/a/b.js' '/d' '/s.json' "$@"`));
+        // The list keeps the newest 500 launches.
+        const many = Array.from({ length: 501 }, (_, i) => ({ url: `https://github.com/acme/r/pull/${i + 1}`, repo: "acme/r", number: i + 1 }));
+        const kept = rp.withLaunches([], many, ["COMMENT"], 5_000);
+        assert.strictEqual(kept.length, 500);
+        assert.deepStrictEqual([kept[0].number, kept.at(-1).number], [2, 501], "the oldest one is dropped");
         // Where folders have owners and modes, one others can write to is not used.
         if (typeof process.getuid === "function") {
           const shared = path.join(tmp, "shared");

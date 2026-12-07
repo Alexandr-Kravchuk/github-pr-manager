@@ -251,7 +251,8 @@ async function openTerminal(
         program,
         ...(program === "claude" && brief ? ["--brief"] : []),
         // A plain path (`isUsableWrapperPath`): nothing in it cmd.exe would read.
-        ...(program === "claude" && allowRule ? ["--allowedTools", `"${allowRule}"`] : []),
+        // One `=` token, or the variadic option takes the prompt as a second rule.
+        ...(program === "claude" && allowRule ? [`--allowedTools="${allowRule}"`] : []),
         `"${prompt}"`,
       ],
     },

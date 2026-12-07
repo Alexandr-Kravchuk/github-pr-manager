@@ -235,7 +235,9 @@ Three layers:
   capital placeholders since a Windows launch refuses `<`/`>`) and says to
   report in chat, never post another way, when the wrapper is refused.
   `publishAllowRule` is its one rule, `Bash(<Git Bash path> *)`: a terminal
-  launch passes it with `--allowedTools`; a Claude Desktop link carries no
+  launch passes it as one `--allowedTools=<rule>` token (the option takes
+  any number of values, so with a space the prompt after it was read as a
+  second rule and the session started without one); a Claude Desktop link carries no
   permissions, so Review all and Desktop launches need it in the user's
   `permissions.allow`, which Settings › Claude shows under the switches
   (`claude:publishAllowRule`, the same root a launch writes to).
