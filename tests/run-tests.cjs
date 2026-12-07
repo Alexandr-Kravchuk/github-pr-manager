@@ -10067,12 +10067,41 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const r = spawnSync(process.execPath, [js, tmp, path.join(tmp, "settings.json"), "review", "eng/ui", "12", file], { encoding: "utf8" });
         assert.strictEqual(r.status, 2);
         assert.match(r.stderr, /PUBLISH-REJECTED: PR Dashboard launched no review of eng\/ui#12/);
+
+        // The whole call: argv in the wrapper's order, settings read again, gh started in the
+        // wrapper's own folder (never the session's, the PR's checkout) with the checked review on stdin.
+        fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ ...launches[0], at: Date.now() }]));
+        const settingsFile = path.join(tmp, "settings.json");
+        fs.writeFileSync(settingsFile, JSON.stringify({}));
+        const spawned = [];
+        const errs = [];
+        const run = (args, status = 0) =>
+          lp.runLaunchPublish(args, { spawn: (cmd, a, o) => (spawned.push({ cmd, a, o }), { status }), stderr: (l) => errs.push(l), env: { PATH: "x", ELECTRON_RUN_AS_NODE: "1" } });
+        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file], 0), 0);
+        assert.strictEqual(spawned.length, 1, errs.join(""));
+        assert.strictEqual(spawned[0].cmd, "gh");
+        assert.deepStrictEqual(spawned[0].a, ok.gh);
+        assert.strictEqual(spawned[0].o.cwd, tmp, "gh starts in the wrapper's folder");
+        assert.strictEqual(spawned[0].o.input, ok.input);
+        assert.strictEqual(spawned[0].o.env.ELECTRON_RUN_AS_NODE, undefined);
+        assert.strictEqual(spawned[0].o.env.GH_PROMPT_DISABLED, "1");
+        assert.strictEqual(spawned[0].o.env.PATH, "x");
+        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file], 4), 4, "gh's exit status passes through");
+        // Settings turned the switch off since the launch: refused before gh.
+        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false } }));
+        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file]), 2);
+        assert.strictEqual(spawned.length, 2);
+        assert.match(errs.at(-1), /no longer authorize APPROVE/);
+        // A folder that is not absolute would read launches.json from the session's folder.
+        assert.strictEqual(run(["rel", settingsFile, "review", "eng/ui", "12", file]), 2);
+        assert.match(errs.at(-1), /must be an absolute path/);
+        assert.strictEqual(spawned.length, 2);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
 
-    test("review publish wrapper: written at a stable plain path, its PRs kept for 30 days", () => {
+    test("review publish wrapper: written at a stable plain path, its PRs kept for one day", () => {
       const fs = require("node:fs");
       const rp = require(path.join(__dirname, "../dist/main/main/review-publish.js"));
       const lp = require(path.join(__dirname, "../dist/main/main/agent/launch-publish.js"));
@@ -10084,7 +10113,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const deps = { execPath: "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", script: "C:\\app\\launch-publish.js", settingsPath: "C:\\Users\\me\\AppData\\Roaming\\PR Dashboard\\settings.json", roots: [spaced, good], now: () => 1_000 };
         const both = ["APPROVE", "REQUEST_CHANGES"];
         assert.strictEqual(rp.reviewPublishWrapperPath(deps.roots), path.join(good, "bin", "pr-review-publish.sh"), "a path with a space is skipped");
-        const w = rp.prepareReviewPublisher(deps, [pr], both);
+        assert.ok(!fs.existsSync(good), "the lookup Settings makes creates no folder");
+        const w =rp.prepareReviewPublisher(deps, [pr], both);
         assert.strictEqual(w, path.join(good, "bin", "pr-review-publish.sh"));
         assert.ok(!fs.existsSync(spaced));
         const script = fs.readFileSync(w, "utf8");
@@ -10092,7 +10122,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.deepStrictEqual(lp.readLaunches(good), [{ host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: 1_000, events: both }]);
         assert.deepStrictEqual(fs.readdirSync(good).sort(), ["bin", "launches.json"], "no temporary file is left behind");
         assert.deepStrictEqual(fs.readdirSync(path.join(good, "bin")), ["pr-review-publish.sh"]);
-        // A second launch adds its PR, refreshes the first, and drops one past 30 days.
+        // A second launch adds its PR, refreshes the first, and drops one past a day.
         const other = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", number: 7 };
         rp.prepareReviewPublisher({ ...deps, now: () => 2_000 }, [other, pr], ["COMMENT"]);
         assert.deepStrictEqual(lp.readLaunches(good).map((l) => [l.repo, l.at, l.events]), [["acme/widgets", 2_000, ["COMMENT"]], ["eng/ui", 2_000, ["COMMENT"]]]);

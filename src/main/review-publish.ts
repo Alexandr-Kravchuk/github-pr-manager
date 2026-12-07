@@ -60,13 +60,28 @@ function ownFolder(dir: string): boolean {
   return st.uid === process.getuid() && (st.mode & 0o022) === 0;
 }
 
-/** Makes `root/bin` (0700 where it is new) and says whether it is the user's own and writable. */
-function usableRoot(root: string): boolean {
-  if (!isUsableWrapperPath(wrapperIn(root))) return false;
+function present(p: string): boolean {
   try {
-    fs.mkdirSync(path.join(root, "bin"), { recursive: true, mode: 0o700 });
-    fs.accessSync(path.join(root, "bin"), fs.constants.W_OK);
-    return ownFolder(root) && ownFolder(path.join(root, "bin"));
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `root/bin` is the user's own and writable. With `create` it makes
+ * the folders first (0700 where new); without, it changes nothing on disk and
+ * counts a folder not made yet as usable, since the first launch makes it.
+ */
+function usableRoot(root: string, create: boolean): boolean {
+  if (!isUsableWrapperPath(wrapperIn(root))) return false;
+  const bin = path.join(root, "bin");
+  try {
+    if (create) fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
+    else if (!present(bin)) return !present(root) || ownFolder(root);
+    fs.accessSync(bin, fs.constants.W_OK);
+    return ownFolder(root) && ownFolder(bin);
   } catch {
     return false;
   }
@@ -75,10 +90,11 @@ function usableRoot(root: string): boolean {
 /**
  * Where the wrapper goes: the first root it can be written to and named in a
  * rule, or null. Settings shows the rule for this path, and a launch writes
- * the wrapper here, so the two never name different files.
+ * the wrapper here, so the two never name different files. A lookup only:
+ * it creates nothing.
  */
 export function reviewPublishWrapperPath(roots: readonly string[] = reviewPublishRoots()): string | null {
-  for (const root of roots) if (usableRoot(root)) return wrapperIn(root);
+  for (const root of roots) if (usableRoot(root, false)) return wrapperIn(root);
   return null;
 }
 
@@ -143,7 +159,7 @@ export function prepareReviewPublisher(
   events: readonly ReviewEvent[],
 ): string | null {
   for (const root of deps.roots ?? reviewPublishRoots()) {
-    if (!usableRoot(root)) continue;
+    if (!usableRoot(root, true)) continue;
     const wrapperPath = wrapperIn(root);
     try {
       const launches = withLaunches(readLaunches(root), prs, events, (deps.now ?? Date.now)());

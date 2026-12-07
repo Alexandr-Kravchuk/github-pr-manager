@@ -141,30 +141,54 @@ export function launchPublishCall(
   };
 }
 
-function main(): void {
-  const dir = process.argv[2] ?? "";
+/** How the wrapper starts gh: `spawnSync`'s shape, injectable for tests. */
+export type GhSpawn = (
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; input: string; env: NodeJS.ProcessEnv },
+) => { status: number | null; error?: Error };
+
+const spawnGh: GhSpawn = (cmd, args, opts) =>
+  spawnSync(cmd, args, { ...opts, stdio: ["pipe", "inherit", "inherit"], windowsHide: true });
+
+/**
+ * One wrapper call: `args` is `<dir> <settings.json> review …`; returns the
+ * exit status. gh starts in `dir`, the wrapper's own folder, never in the
+ * session's folder: Windows looks for a bare command in the working folder
+ * before PATH, and the session's folder is the PR's checkout, so a `gh.exe`
+ * committed there would otherwise run with the user's token.
+ */
+export function runLaunchPublish(
+  args: readonly string[],
+  deps: { spawn?: GhSpawn; stderr?: (line: string) => void; env?: NodeJS.ProcessEnv } = {},
+): number {
+  const stderr = deps.stderr ?? ((line: string) => void process.stderr.write(line));
+  const dir = args[0] ?? "";
+  if (!path.isAbsolute(dir)) {
+    stderr(`PUBLISH-REJECTED: the wrapper's folder must be an absolute path, got: ${dir}\n`);
+    return 2;
+  }
   let settings: string | null = null;
   try {
-    settings = fs.readFileSync(process.argv[3] ?? "", "utf8");
+    settings = fs.readFileSync(args[1] ?? "", "utf8");
   } catch {
     // Unreadable: currentEvents allows nothing.
   }
-  const call = launchPublishCall(readLaunches(dir), process.argv.slice(4), { current: currentEvents(settings) });
+  const call = launchPublishCall(readLaunches(dir), args.slice(2), { current: currentEvents(settings) });
   if ("error" in call) {
-    process.stderr.write(`PUBLISH-REJECTED: ${call.error}\n`);
-    process.exit(2);
+    stderr(`PUBLISH-REJECTED: ${call.error}\n`);
+    return 2;
   }
-  const r = spawnSync("gh", call.gh, {
+  const r = (deps.spawn ?? spawnGh)("gh", call.gh, {
+    cwd: dir,
     input: call.input,
-    stdio: ["pipe", "inherit", "inherit"],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
-    windowsHide: true,
+    env: { ...(deps.env ?? process.env), ELECTRON_RUN_AS_NODE: undefined, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
   });
   if (r.error) {
-    process.stderr.write(`PUBLISH-FAILED: could not run gh: ${r.error.message}\n`);
-    process.exit(1);
+    stderr(`PUBLISH-FAILED: could not run gh: ${r.error.message}\n`);
+    return 1;
   }
-  process.exit(r.status ?? 1);
+  return r.status ?? 1;
 }
 
-if (require.main === module) main();
+if (require.main === module) process.exit(runLaunchPublish(process.argv.slice(2)));
