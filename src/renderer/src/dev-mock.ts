@@ -1376,6 +1376,7 @@ const api: PrManagerApi = {
   launchClaude: async () => ({ ok: false, error: "Not available in mock mode." }),
   launchClaudeGroup: async () => ({ ok: false, error: "Not available in mock mode." }),
   getClaudeSessions: async () => CLAUDE_SESSIONS,
+  getPublishAllowRule: async () => "Bash(/c/Users/you/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh *)",
   focusClaudeSession: async () => ({ ok: false, error: "Not available in mock mode." }),
   onClaudeSessions: () => () => {},
   copyText: async () => {},

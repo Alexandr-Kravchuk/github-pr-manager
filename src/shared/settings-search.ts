@@ -176,6 +176,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
       "automatically approve",
       "automatically post review comments with inline findings",
       "automatically request changes",
+      "publish wrapper",
+      "allow rule",
       "overview",
       "group",
     ],

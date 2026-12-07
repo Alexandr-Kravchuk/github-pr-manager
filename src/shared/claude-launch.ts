@@ -1,4 +1,5 @@
 import { DEFAULT_AGENT_PROMPTS } from "./agent-defaults";
+import { gitBashPath } from "./agent-publish";
 import { isReviewDue, prSignal } from "./pr-filter";
 import type { ClaudeSettings, PullRequest, ReviewPublicationConsent } from "./types";
 
@@ -191,11 +192,57 @@ const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
+/** Whether any publication switch lets a launched review post its verdict. */
+export function publishesReviews(consent: ReviewPublicationConsent): boolean {
+  return consent.autoApproveReviews || consent.autoRequestChangesReviews || consent.autoCommentReviews;
+}
+
+/**
+ * The review events a launch's switches allow the session to post — and so
+ * the only ones the publish wrapper takes for its PRs. A COMMENT needs the
+ * inline-comments switch: without it other verdicts stay in chat.
+ */
+export function consentedEvents(consent: ReviewPublicationConsent): Array<"APPROVE" | "REQUEST_CHANGES" | "COMMENT"> {
+  return [
+    ...(consent.autoApproveReviews ? (["APPROVE"] as const) : []),
+    ...(consent.autoRequestChangesReviews ? (["REQUEST_CHANGES"] as const) : []),
+    ...(consent.autoCommentReviews ? (["COMMENT"] as const) : []),
+  ];
+}
+
+/**
+ * The one allow rule a launched review session needs for PR Dashboard's
+ * publish wrapper (`main/review-publish.ts`): its absolute Git Bash path, any
+ * arguments. A terminal launch passes it with `--allowedTools`; Claude Desktop
+ * takes no permissions from a link, so Settings shows it for the user to add.
+ */
+export function publishAllowRule(wrapperPath: string): string {
+  return `Bash(${gitBashPath(wrapperPath)} *)`;
+}
+
+/**
+ * How the session submits an authorized review: through the wrapper, never a
+ * raw `gh api` call — Claude Code's auto mode refused that call on
+ * clio-knowledge#388 with no reason, and no allow rule can pin it down.
+ * Placeholders in capitals, not `<…>`: a Windows terminal launch refuses a
+ * prompt with `<` or `>` (cmd.exe would read them as redirections).
+ */
+function publishThroughWrapper(wrapperPath: string): string {
+  return (
+    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses: " +
+    "write the review as JSON — event, body, commit_id and any comments — to a file and run " +
+    `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file. ` +
+    "It posts to the PR's host and prints GitHub's answer. If Claude Code refuses to run the wrapper, do not post another way: " +
+    "report the verdict in chat and say that PR Dashboard Settings, Claude, show the allow rule to add. "
+  );
+}
+
 /** Explicit publication permission from saved user settings, shared by both launchers. */
 function reviewPublicationInstruction(
   consent: ReviewPublicationConsent,
   reviewInstruction: string,
   headInstruction = RECHECK_REVIEW_HEAD,
+  wrapperPath: string | null = null,
 ): string {
   const allowed: string[] = [];
   if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
@@ -231,6 +278,7 @@ function reviewPublicationInstruction(
       : "Keep other verdicts in chat. ") +
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +
     "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
+    (wrapperPath ? publishThroughWrapper(wrapperPath) : "") +
     "Link the submitted review in chat.";
 }
 
@@ -430,6 +478,7 @@ export function renderGroupPrompt(
   prs: readonly (Pick<PullRequest, "url"> & ReviewedPr)[],
   folders: readonly (string | null)[] = [],
   consent = NO_REVIEW_PUBLICATION,
+  wrapperPath: string | null = null,
 ): string {
   const templateKey = GROUP_PROMPT_KEY[kind];
   const template = prompts[templateKey]?.trim() || DEFAULT_CLAUDE_PROMPTS[templateKey];
@@ -442,6 +491,8 @@ export function renderGroupPrompt(
     const permission = reviewPublicationInstruction(
       consent,
       perPr ? REVIEW_STEP_PUBLISH : REVIEW_STEP_DRY_RUN + " " + REVIEW_STEP_PUBLISH,
+      RECHECK_REVIEW_HEAD,
+      wrapperPath,
     );
     filled = template.includes("{permission}")
       ? fill(template, "{permission}", permission)
@@ -537,12 +588,15 @@ export function renderClaudePrompt(
   kind: ClaudeLaunchKind,
   pr: Pick<PullRequest, "url"> & ReviewedPr,
   consent?: ReviewPublicationConsent,
+  wrapperPath: string | null = null,
 ): string {
   const template = prompts[kind]?.trim() || DEFAULT_CLAUDE_PROMPTS[kind];
   const prompt = template.split("{url}").join(pr.url);
   if (!consent) return prompt;
   if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
-  if (kind === "review") return prompt + " " + reviewPublicationInstruction(consent, reviewStepFor(pr) + " " + REVIEW_STEP_PUBLISH);
+  if (kind === "review") {
+    return prompt + " " + reviewPublicationInstruction(consent, reviewStepFor(pr) + " " + REVIEW_STEP_PUBLISH, RECHECK_REVIEW_HEAD, wrapperPath);
+  }
   return prompt;
 }
 
@@ -591,9 +645,22 @@ export function launchProgram(kind: ClaudeLaunchKind): "claude" | "codex" {
   return kind === "codexReview" ? "codex" : "claude";
 }
 
-/** The command a POSIX terminal runs: go to the checkout, start the CLI with the prompt. */
-export function posixLaunchCommand(dir: string, prompt: string, program: "claude" | "codex" = "claude", brief = false): string {
-  return `unset ${CLAUDE_SESSION_ENV_MARKERS.join(" ")}; cd ${shellQuote(dir)} && ${program}${program === "claude" && brief ? " --brief" : ""} ${shellQuote(prompt)}`;
+/**
+ * The command a POSIX terminal runs: go to the checkout, start the CLI with
+ * the prompt. `allowRule` (Claude only) is the publish wrapper's allow rule,
+ * passed with `--allowedTools` for this session alone — as one `--allowedTools=`
+ * token: the option takes any number of values, so with a space the prompt
+ * after it was read as a second rule and the session started without one.
+ */
+export function posixLaunchCommand(
+  dir: string,
+  prompt: string,
+  program: "claude" | "codex" = "claude",
+  brief = false,
+  allowRule: string | null = null,
+): string {
+  const flags = program === "claude" ? `${brief ? " --brief" : ""}${allowRule ? ` --allowedTools=${shellQuote(allowRule)}` : ""}` : "";
+  return `unset ${CLAUDE_SESSION_ENV_MARKERS.join(" ")}; cd ${shellQuote(dir)} && ${program}${flags} ${shellQuote(prompt)}`;
 }
 
 /** iTerm2's bundle id — addressed by id so the app's display name ("iTerm" vs "iTerm2") doesn't matter. */

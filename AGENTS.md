@@ -215,7 +215,41 @@ Three layers:
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
-  and skips duplicate reviews on that head. The PR agent reads the approval
+  and skips duplicate reviews on that head. A Claude session posts that
+  review through the app's publish wrapper while any switch is on, never a
+  raw `gh api` call: on clio-knowledge#388 Claude Code's auto mode refused
+  `gh api -X POST …/reviews` with no reason, and no allow rule can pin a
+  `gh api` call down. The wrapper (`main/review-publish.ts`, run as
+  `agent/launch-publish.js`) sits at one plain path the user owns —
+  `~/.prd-dashboard/review-publish/bin/pr-review-publish.sh`, else
+  `<real temp>/prd-review-publish/…` — in folders made 0700 (on macOS a
+  folder that is not the user's own or that others can write is skipped),
+  both its files
+  written to a fresh file (`wx`) and renamed into place, since the rule
+  allows that path for good. Every launch rewrites it and adds the launched
+  PRs to `launches.json` beside it, each with the events its switches allow
+  (`consentedEvents`). It takes only `review OWNER/REPO NUMBER FILE`, only
+  for a PR launched in the last day (`LAUNCH_TTL_MS`, checked by the wrapper
+  itself), only with a `commit_id` and an event that PR's latest launch
+  allowed and that the switches still allow — the wrapper reads
+  settings.json again on every call (`currentEvents`, through
+  `validateClaude`; an unreadable file allows nothing), so a switch turned
+  off takes effect at once — rebuilds the JSON through `parseReview` /
+  `reviewPayload` and
+  posts it with `gh api` to that PR's host, unsigned — unlike the PR agent's
+  `capture.ts`, which only records. It narrows the classifier's call to what
+  your switches allow; it is no sandbox against a session that edits
+  `launches.json` itself. The brief names it (`publishThroughWrapper`,
+  capital placeholders since a Windows launch refuses `<`/`>`) and says to
+  report in chat, never post another way, when the wrapper is refused.
+  `publishAllowRule` is its one rule, `Bash(<Git Bash path> *)`: a terminal
+  launch passes it as one `--allowedTools=<rule>` token (the option takes
+  any number of values, so with a space the prompt after it was read as a
+  second rule and the session started without one); a Claude Desktop link carries no
+  permissions, so Review all and Desktop launches need it in the user's
+  `permissions.allow`, which Settings › Claude shows under the switches
+  (`claude:publishAllowRule`, the same root a launch writes to).
+  Codex launches are unchanged. The PR agent reads the approval
   and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT
   with a note (`consentHeld`, like a held approve — not a failure); an
