@@ -70,16 +70,33 @@ function present(p: string): boolean {
 }
 
 /**
+ * Whether only the user can create `dir`: its nearest folder that exists is
+ * the user's own and writable by no one else. A shared folder such as
+ * Linux's `/tmp` is not, so a name there could be taken by someone else
+ * before the first launch makes it.
+ */
+function onlyUserCanCreate(dir: string): boolean {
+  let at = dir;
+  while (!present(at)) {
+    const up = path.dirname(at);
+    if (up === at) return false;
+    at = up;
+  }
+  return ownFolder(at);
+}
+
+/**
  * Whether `root/bin` is the user's own and writable. With `create` it makes
  * the folders first (0700 where new); without, it changes nothing on disk and
- * counts a folder not made yet as usable, since the first launch makes it.
+ * counts a folder not made yet as usable only when nobody else could make it
+ * first, since the first launch makes it.
  */
 function usableRoot(root: string, create: boolean): boolean {
   if (!isUsableWrapperPath(wrapperIn(root))) return false;
   const bin = path.join(root, "bin");
   try {
     if (create) fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
-    else if (!present(bin)) return !present(root) || ownFolder(root);
+    else if (!present(bin)) return onlyUserCanCreate(root);
     fs.accessSync(bin, fs.constants.W_OK);
     return ownFolder(root) && ownFolder(bin);
   } catch {

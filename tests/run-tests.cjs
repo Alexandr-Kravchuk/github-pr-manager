@@ -10143,6 +10143,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           fs.mkdirSync(path.join(shared, "bin"), { recursive: true });
           fs.chmodSync(shared, 0o777);
           assert.strictEqual(rp.reviewPublishWrapperPath([shared]), null);
+          // Nor one not made yet inside a folder others can write to (Linux's /tmp): someone else could make it first.
+          const open = path.join(tmp, "open");
+          fs.mkdirSync(open);
+          fs.chmodSync(open, 0o1777);
+          assert.strictEqual(rp.reviewPublishWrapperPath([path.join(open, "prd-review-publish")]), null);
+          assert.ok(!fs.existsSync(path.join(open, "prd-review-publish")));
         }
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
