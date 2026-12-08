@@ -212,7 +212,11 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
     window.api
       .addPublishAllowRule()
       .then(setPublishRule)
-      .catch(() => {})
+      .catch((e: unknown) =>
+        setPublishRule((prev) =>
+          prev && { ...prev, state: "invalid", error: `Couldn't add the rule: ${e instanceof Error ? e.message : String(e)}.` },
+        ),
+      )
       .finally(() => setAddingPublishRule(false));
   };
 

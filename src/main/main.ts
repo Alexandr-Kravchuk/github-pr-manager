@@ -46,7 +46,7 @@ import { hasCommand } from "./command-path";
 import { findCheckout, launchClaude, launchGroup, resumeClaudeSession, type ReviewPublisher } from "./claude-launch";
 import { prepareReviewPublisher, reviewPublishRoots, reviewPublishWrapperPath } from "./review-publish";
 import { claudeConfigDir, createClaudeSessionScanner } from "./claude-sessions";
-import { syncPublishAllowRule } from "./claude-allow-rule";
+import { readAddedRule, ruleActionOnSave, syncPublishAllowRule, writeAddedRule } from "./claude-allow-rule";
 import { ensureCliPath } from "./cli-path";
 import { devUserDataDir, isInstalledBuild, seedDevUserData } from "./dev-user-data";
 import { findDataCopies } from "./data-copy";
@@ -622,7 +622,11 @@ let claudeSessionsOn = false;
 let claudeSessions: ClaudeSessionInfo[] = [];
 let claudeSessionsJson = "[]";
 
-/** Scans again and pushes the list when it changed. Empty while the integration is off. */
+/** Where the app records the allow rule it added (`readAddedRule`). */
+function addedRuleRecord(): string {
+  return path.join(app.getPath("userData"), "claude-allow-rule.json");
+}
+
 /**
  * The publish wrapper's allow rule in the user's Claude Code settings: read,
  * added, or taken out. Removal takes the rule of every folder the wrapper may
@@ -637,10 +641,15 @@ function publishAllowRuleSync(change?: "add" | "remove"): PublishAllowRuleStatus
     rule,
     change && { add: change === "add", remove: reviewPublishRoots().map((root) => publishAllowRule(path.join(root, "bin", "pr-review-publish.sh"))) },
   );
-  if (change) diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
+  if (change) {
+    diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
+    if (change === "add" && status.state === "present") writeAddedRule(addedRuleRecord(), status.rule);
+    if (change === "remove" && status.state === "absent") writeAddedRule(addedRuleRecord(), null);
+  }
   return status;
 }
 
+/** Scans again and pushes the list when it changed. Empty while the integration is off. */
 async function refreshClaudeSessions(): Promise<ClaudeSessionInfo[]> {
   let next: ClaudeSessionInfo[] = [];
   // The agent needs the list too — to stay off a PR you're working on.
@@ -1044,14 +1053,20 @@ function registerIpc(): void {
         previousJira = undefined;
       }
       const saved = persistSettings(raw);
-      // Turning automatic publication on adds the wrapper's allow rule to the
-      // user's Claude Code settings, turning all of it off takes the rule out.
-      // Only on the change: a rule the user removed by hand while it stays on
-      // is theirs to add back (Settings offers the button).
+      // A Save with automatic publication on adds the wrapper's allow rule to
+      // the user's Claude Code settings once (`ruleActionOnSave`), and turning
+      // all of it off takes the rule out. A rule the user removed by hand
+      // while it stays on is theirs to add back (Settings offers the button).
       const publishing = publishesReviews(saved.claude);
       let ruleWarning: string | undefined;
-      if (previousClaude === undefined || publishesReviews(previousClaude) !== publishing) {
-        const rule = publishAllowRuleSync(publishing ? "add" : "remove");
+      const ruleAction = ruleActionOnSave(
+        previousClaude && publishesReviews(previousClaude),
+        publishing,
+        publishAllowRuleSync().rule,
+        readAddedRule(addedRuleRecord()),
+      );
+      if (ruleAction) {
+        const rule = publishAllowRuleSync(ruleAction);
         if (rule.state === "invalid") ruleWarning = rule.error;
       }
       // The site URL / account identify what the Jira caches describe: the

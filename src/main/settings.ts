@@ -7,6 +7,7 @@ import type { Settings } from "../shared/types";
 import { parseStyleOfferRecord, type StyleOfferRecord } from "../shared/style-offer";
 import { parseWhatsNewRecord, type WhatsNewRecord } from "../shared/whats-new";
 import { diag } from "./diag-log";
+import { TRANSIENT_FILE_ERRORS, withFileRetries } from "./file-retries";
 
 /** Path of the persisted settings file under the OS userData directory. */
 export function settingsPath(): string {
@@ -23,10 +24,6 @@ export function ignoredStatePath(): string {
   return path.join(app.getPath("userData"), "ignored-state.json");
 }
 
-/** File errors a virus scan or an installer's file work holds for a moment. */
-const TRANSIENT_FILE_ERRORS = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN"]);
-const FILE_RETRIES = 3;
-const FILE_RETRY_MS = 100;
 /**
  * How long a failed read is answered from memory. The retries sleep on the
  * main thread, and `loadSettings` runs on every poll tick and several IPC
@@ -40,25 +37,7 @@ let lastReadFailure: { file: string; code: string; at: number } | null = null;
 let missingLogged = false;
 let loggedFailure: string | null = null;
 
-function pause(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
-/** Runs `op`, trying again a few times while it fails with a transient file error. */
-function withFileRetries<T>(op: () => T): T {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return op();
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (attempt < FILE_RETRIES && code && TRANSIENT_FILE_ERRORS.has(code)) {
-        pause(FILE_RETRY_MS);
-        continue;
-      }
-      throw e;
-    }
-  }
-}
 
 function unreadableError(code: string): ConfigError {
   return new ConfigError(

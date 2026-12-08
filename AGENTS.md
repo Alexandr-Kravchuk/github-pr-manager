@@ -247,11 +247,15 @@ Three layers:
   any number of values, so with a space the prompt after it was read as a
   second rule and the session started without one); a Claude Desktop link carries no
   permissions, so Review all and Desktop launches need it in the user's
-  `permissions.allow`. A Save that turns a publication switch on writes it into
-  `<Claude config dir>/settings.json` (`main/claude-allow-rule.ts`), one that
-  turns them all off takes it out — that rule only, at every root the wrapper
-  may live in, other keys and the file's layout kept, a file that is not a JSON
-  object left alone and reported. Settings › Claude shows whether it is there,
+  `permissions.allow`. A Save with a publication switch on writes it into
+  `<Claude config dir>/settings.json` (`main/claude-allow-rule.ts`) once —
+  `ruleActionOnSave` reads the rule the app last added from
+  `userData/claude-allow-rule.json`, so Approve being on by default still gets
+  it on the first Save, and a rule the user took out by hand stays out — and
+  one that turns them all off takes it out: that rule only, at every root the
+  wrapper may live in, other keys and the file's layout kept, a file that is
+  not a JSON object left alone and reported (never with the parser's message,
+  which quotes the file). Settings › Claude shows whether it is there,
   with "Add it now" and the rule to copy by hand (`claude:publishAllowRule`,
   `claude:addPublishAllowRule`, the same root a launch writes to). The brief
   tells the session to write the JSON with the Write tool and run the wrapper

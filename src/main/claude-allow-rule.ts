@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { PublishAllowRuleStatus } from "../shared/types";
+import { withFileRetries } from "./file-retries";
 
 /** The result of reading or editing the settings text. `text` is null when nothing changes. */
 export type AllowRuleEdit = { ok: true; text: string | null } | { ok: false; error: string };
@@ -49,8 +50,10 @@ export function editAllowRule(text: string | null, add: string | null, remove: r
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
-    } catch (e) {
-      return { ok: false, error: `not valid JSON (${(e as Error).message})` };
+    } catch {
+      // Not the parser's message: V8 quotes a piece of the file, which may hold
+      // a secret from its `env`, and the error goes to main.log and the UI.
+      return { ok: false, error: "not valid JSON" };
     }
     if (!isObject(parsed)) return { ok: false, error: "not a JSON object" };
     root = parsed;
@@ -78,7 +81,7 @@ export function editAllowRule(text: string | null, add: string | null, remove: r
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf8");
+    return withFileRetries(() => fs.readFileSync(file, "utf8"));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -106,7 +109,8 @@ function writeSettingsText(file: string, text: string): void {
   const tmp = `${target}.prd-${process.pid}-${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, { mode, flag: "wx" });
   try {
-    fs.renameSync(tmp, target);
+    // A scanner that opens the file it just saw written fails a rename for a moment.
+    withFileRetries(() => fs.renameSync(tmp, target));
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -143,4 +147,41 @@ export function syncPublishAllowRule(
   // Adding the rule to what is on disk now would change nothing: it is there.
   const now = editAllowRule(change && edit.text !== null ? edit.text : text, rule, []);
   return { rule, file, state: now.ok && now.text === null ? "present" : "absent" };
+}
+
+/**
+ * What a Settings Save does to the rule. `was` / `now`: whether a publication
+ * switch was on before and is on after it (`was` undefined: the old settings
+ * couldn't be read). `added`: the rule the app last added (`readAddedRule`),
+ * so a Save with publication left on adds it once — the first Save since the
+ * app started writing it, Approve being on by default, or after the wrapper
+ * moved — and never again after the user took it out by hand.
+ */
+export function ruleActionOnSave(
+  was: boolean | undefined,
+  now: boolean,
+  rule: string | null,
+  added: string | null,
+): "add" | "remove" | null {
+  if (now) return was !== true || (rule !== null && added !== rule) ? "add" : null;
+  return was !== false ? "remove" : null;
+}
+
+/** The rule the app last added, from its record in `file`; null when none or unreadable. */
+export function readAddedRule(file: string): string | null {
+  try {
+    const v = (JSON.parse(fs.readFileSync(file, "utf8")) as { added?: unknown }).added;
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Records the rule the app added (null: it took the rule out). Best effort. */
+export function writeAddedRule(file: string, rule: string | null): void {
+  try {
+    fs.writeFileSync(file, `${JSON.stringify({ added: rule })}\n`, { mode: 0o600 });
+  } catch {
+    // A lost record only means one more add on the next Save.
+  }
 }

@@ -9857,7 +9857,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /function publishAllowRuleSync\(change\) \{[\s\S]{0,120}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "main alone knows the rule");
       assert.match(src, /"claude:publishAllowRule", \(\) => publishAllowRuleSync\(\)\)/, "Settings reads the rule from main");
       assert.match(src, /"claude:addPublishAllowRule", \(\) => publishAllowRuleSync\("add"\)\)/, "Add takes no argument from the renderer");
-      assert.match(src, /"settings:save"[\s\S]{0,1400}publishesReviews\)?\(previousClaude\) !== publishing\)[\s\S]{0,120}publishAllowRuleSync\(publishing \? "add" : "remove"\)/, "a save that turns publication on or off adds or removes the rule");
+      assert.match(src, /"settings:save"[\s\S]{0,1800}ruleActionOnSave\)?\(previousClaude && \(0, claude_launch_\d\.publishesReviews\)\(previousClaude\), publishing, publishAllowRuleSync\(\)\.rule, \(0, claude_allow_rule_1\.readAddedRule\)\(addedRuleRecord\(\)\)\);\s*if \(ruleAction\) \{\s*const rule = publishAllowRuleSync\(ruleAction\);/, "a Save decides through ruleActionOnSave and the record");
+      assert.match(src, /change === "add" && status\.state === "present"\)[\s\S]{0,80}writeAddedRule\)?\(addedRuleRecord\(\), status\.rule\)[\s\S]{0,200}change === "remove" && status\.state === "absent"\)[\s\S]{0,80}writeAddedRule\)?\(addedRuleRecord\(\), null\)/, "the record follows what landed");
       assert.match(src, /prepareReviewPublisher\)?\(\{ execPath: process\.execPath, script: unpackedScript\("launch-publish\.js"\), settingsPath: \(0, settings_1\.settingsPath\)\(\) \}, prs, events\)/);
       const preload = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/preload.js"), "utf8");
       assert.match(preload, /getPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:publishAllowRule"\)/);
@@ -9924,6 +9925,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           assert.strictEqual(fs.readFileSync(file, "utf8"), bad, "untouched: " + bad);
           assert.strictEqual(ar.syncPublishAllowRule(file, rule).state, "invalid", "a read reports it too");
         }
+        // The parser's message quotes the file; the error, logged and shown, must not.
+        fs.writeFileSync(file, '{"env": {"TOKEN": "ghp_SECRET123"}, oops}');
+        assert.doesNotMatch(ar.syncPublishAllowRule(file, rule, { add: true, remove: both }).error, /SECRET|oops/);
 
         // A byte-order mark and a file with no final newline keep both.
         fs.writeFileSync(file, '﻿{"a": 1}');
@@ -9942,6 +9946,35 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           assert.ok(fs.lstatSync(link).isSymbolicLink(), "the link stays");
           assert.deepStrictEqual(JSON.parse(fs.readFileSync(real, "utf8")), { permissions: { allow: [rule] } });
         }
+
+        // A remove with no settings file creates none; a folder in its place is reported, nothing written.
+        const gone = path.join(dir, "gone.json");
+        assert.strictEqual(ar.syncPublishAllowRule(gone, rule, { add: false, remove: both }).state, "absent");
+        assert.ok(!fs.existsSync(gone));
+        const asDir = path.join(dir, "folder.json");
+        fs.mkdirSync(asDir);
+        const dirRes = ar.syncPublishAllowRule(asDir, rule, { add: true, remove: both });
+        assert.strictEqual(dirRes.state, "invalid");
+        assert.match(dirRes.error, /^Couldn't read /);
+
+        // What a Save does: add when publication turns on, once while it stays on, never after a hand removal.
+        assert.strictEqual(ar.ruleActionOnSave(false, true, rule, null), "add");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, null), "add", "on by default before this release: added on the first Save");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, old), "add", "the wrapper moved: the new rule");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, rule), null, "added once: a rule taken out by hand stays out");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, null, null), null, "no wrapper folder, no rule");
+        assert.strictEqual(ar.ruleActionOnSave(undefined, true, rule, rule), "add", "unknown before: make sure");
+        assert.strictEqual(ar.ruleActionOnSave(true, false, rule, rule), "remove");
+        assert.strictEqual(ar.ruleActionOnSave(undefined, false, rule, null), "remove");
+        assert.strictEqual(ar.ruleActionOnSave(false, false, rule, null), null);
+        const record = path.join(dir, "record.json");
+        assert.strictEqual(ar.readAddedRule(record), null, "no record");
+        ar.writeAddedRule(record, rule);
+        assert.strictEqual(ar.readAddedRule(record), rule);
+        ar.writeAddedRule(record, null);
+        assert.strictEqual(ar.readAddedRule(record), null);
+        fs.writeFileSync(record, "not json");
+        assert.strictEqual(ar.readAddedRule(record), null, "a broken record reads as none");
 
         // No folder for the wrapper: no rule, nothing read or written.
         assert.deepStrictEqual(ar.syncPublishAllowRule(path.join(dir, "none.json"), null, { add: true, remove: both }), { rule: null, file: path.join(dir, "none.json"), state: "unavailable" });
