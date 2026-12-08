@@ -298,6 +298,7 @@ export function validateClaude(raw: unknown): ClaudeSettings {
       codexReview: prompt("codexReview"),
       close: prompt("close"),
       explain: prompt("explain"),
+      explainVisual: prompt("explainVisual"),
       open: prompt("open"),
       explainGroup: prompt("explainGroup"),
       reviewGroup: prompt("reviewGroup"),

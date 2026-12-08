@@ -213,7 +213,7 @@ export interface ClaudeSettings extends ReviewPublicationConsent {
    * `reviewGroup` are the group heading's "Explain all" and "Review all":
    * `{key}`, `{count}`, `{urls}` and, for the review, `{prompts}`.
    */
-  prompts: Record<"drive" | "review" | "codexReview" | "close" | "explain" | "open" | "explainGroup" | "reviewGroup", string>;
+  prompts: Record<"drive" | "review" | "codexReview" | "close" | "explain" | "explainVisual" | "open" | "explainGroup" | "reviewGroup", string>;
   /**
    * Prompts only the PR agent runs (see `AgentSettings`). Kept apart from
    * `prompts` on purpose: those keys are the Claude button's launch kinds, and a
@@ -1118,7 +1118,7 @@ export type SaveSettingsResult = { ok: true; warning?: string } | { ok: false; e
 
 /** Result of `launchClaude`: what was started and where, or why not. */
 export type ClaudeLaunchResult =
-  | { ok: true; kind: "drive" | "review" | "codexReview" | "close" | "explain" | "open"; dir: string }
+  | { ok: true; kind: "drive" | "review" | "codexReview" | "close" | "explain" | "explainVisual" | "open"; dir: string }
   | {
       ok: false;
       error: string;
@@ -1602,7 +1602,7 @@ export interface PrManagerApi {
    */
   launchClaude(
     prId: string,
-    kind?: "drive" | "review" | "codexReview" | "close" | "explain" | "open",
+    kind?: "drive" | "review" | "codexReview" | "close" | "explain" | "explainVisual" | "open",
     inTerminal?: boolean,
     /** Your yes to clone the repository first, after an answer that offered `clone`. */
     clone?: boolean,

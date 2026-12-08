@@ -32,6 +32,7 @@ import type {
   ReviewPublicationConsent,
 } from "../shared/types";
 import { GH_HELPER } from "./agent/clones";
+import { hasCommand } from "./command-path";
 import { safeGit, withNoHooks } from "./agent/drive";
 import { runGitLong, type GitRunner } from "./agent/worktrees";
 import { openTerminalWith } from "./terminal";
@@ -335,11 +336,18 @@ export async function launchClaude(
     git?: GitRunner;
     /** Writes the review publish wrapper and lets it post these events to these PRs; returns its path, or null (`main/review-publish.ts`). */
     publisher?: ReviewPublisher;
+    /** Whether a command is on PATH; tests inject one. */
+    hasCommand?: (name: string) => boolean;
   },
 ): Promise<ClaudeLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
   if (opts.kind && !claudeKindsFor(pr).includes(opts.kind)) {
     return { ok: false, error: "Only the PR's author can close it." };
+  }
+  // visual-explainer draws through the Codex CLI; without it the session
+  // would explain the PR and then stop at the picture.
+  if (opts.kind === "explainVisual" && !(opts.hasCommand ?? hasCommand)("codex")) {
+    return { ok: false, error: "Explain visually draws through the Codex CLI, which is not installed: npm i -g @openai/codex, then codex login." };
   }
   let dir = findCheckout(pr, settings);
   if (!dir) {

@@ -1228,6 +1228,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                 ["codexReview", "Review with Codex (from the button's menu only; opens the Codex app or runs the codex CLI)"],
                 ["close", "Your PR is ready to merge"],
                 ["explain", "Explain (from the button's menu only)"],
+                ["explainVisual", "Explain visually (from the button's menu only; draws through the codex CLI)"],
                 ["open", "Anything else"],
                 ["explainGroup", "Explain all (a Jira group's heading)"],
                 ["reviewGroup", "Review all (a Jira group's heading, Claude Desktop only)"],
