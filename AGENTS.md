@@ -158,7 +158,12 @@ Three layers:
   clones are blobless with no working tree, never reused for this. New
   Claude Code sessions launched from a PR card in a terminal pass `--brief`
   to enable `SendUserMessage`. Group launches and session resumes use their
-  existing commands. A
+  existing commands. The card's menu also has "Explain visually" (`explainVisual`):
+  Claude explains the PR through `pr-first-look`, then draws that explanation
+  with the `visual-explainer` skill into the Downloads folder. The skill draws
+  through the Codex CLI, so the item is shown only while `codex` is on PATH
+  (`needsCodex`, like Review with Codex) and main refuses it without one. It
+  is kept apart from Explain, which stays quick and needs no Codex. A
   Jira-key group heading also has a split Claude button beside its PR count
   with two group launches — "Explain all" (one session that explains the
   group's open PRs together, no letter) and "Review all" (a parent session

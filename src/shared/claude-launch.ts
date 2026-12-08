@@ -20,11 +20,28 @@ import type { ClaudeSettings, PullRequest, ReviewPublicationConsent } from "./ty
  * `explain` it is only in the button's menu.
  * `explain` is never picked from the state — it is only in the button's menu:
  * a plain-language explanation of the PR, shown in the session, no letter.
+ * `explainVisual` is the same explanation drawn as a picture by the
+ * visual-explainer skill. The skill draws through the Codex CLI, so it is
+ * offered only while `codex` is installed (`needsCodex`). It stays apart from
+ * `explain`, which keeps working without Codex and stays quick.
  */
-export type ClaudeLaunchKind = "drive" | "review" | "codexReview" | "close" | "explain" | "open";
+export type ClaudeLaunchKind = "drive" | "review" | "codexReview" | "close" | "explain" | "explainVisual" | "open";
 
 /** Every kind, in the order the button's menu lists them. */
-export const CLAUDE_LAUNCH_KINDS: readonly ClaudeLaunchKind[] = ["drive", "review", "codexReview", "close", "explain", "open"];
+export const CLAUDE_LAUNCH_KINDS: readonly ClaudeLaunchKind[] = [
+  "drive",
+  "review",
+  "codexReview",
+  "close",
+  "explain",
+  "explainVisual",
+  "open",
+];
+
+/** The kinds that need the Codex CLI: its review, and the picture visual-explainer draws through it. */
+export function needsCodex(kind: ClaudeLaunchKind): boolean {
+  return kind === "codexReview" || kind === "explainVisual";
+}
 
 /**
  * The kinds the menu offers for this PR. Closing means merging, which is the
@@ -46,12 +63,13 @@ export interface ClaudeMenuItem {
  * second review row "in terminal" right after each review row while Settings
  * open sessions in the desktop app (`desktop`): Claude Desktop for Claude, the
  * Codex app for Codex. With a terminal chosen, the review row already opens
- * one, so the extra item would repeat it. "Review" with Codex is left out when the
- * `codex` CLI is not installed (`codex`), rather than failing in a terminal window.
+ * one, so the extra item would repeat it. "Review" with Codex and "Explain
+ * visually" are left out when the `codex` CLI is not installed (`codex`),
+ * rather than failing in a terminal window.
  */
 export function claudeMenuItems(pr: Pick<PullRequest, "roles">, desktop: boolean, codex = false): ClaudeMenuItem[] {
   return claudeKindsFor(pr)
-    .filter((kind) => kind !== "codexReview" || codex)
+    .filter((kind) => !needsCodex(kind) || codex)
     .flatMap((kind): ClaudeMenuItem[] =>
     isReviewKind(kind) && desktop
       ? [
@@ -301,6 +319,10 @@ export const DEFAULT_CLAUDE_PROMPTS: Record<ClaudePromptKey, string> = {
   codexReview: "Use the creatio-code-review skill to review the pull request {url}. Report the findings here.",
   close: "/drive-pr-close {url}",
   explain: "/usercustom-dev:pr-first-look {url} — show the explanation here in the session; do not send a letter",
+  explainVisual:
+    "/usercustom-dev:pr-first-look {url} — show the explanation here in the session; do not send a letter. " +
+    "Then draw that explanation with /usercustom-dev:visual-explainer --style diagram, the explanation as its content, " +
+    "save the image in my Downloads folder and give me its path.",
   open: "{url}",
   explainGroup:
     "Explain together the {count} open pull requests of {key}, so I get the big picture without reading each one: {urls} — " +
@@ -559,6 +581,7 @@ export const CLAUDE_LAUNCH_LABEL: Record<ClaudeLaunchKind, string> = {
   codexReview: "review it with Codex",
   close: "close it",
   explain: "explain what it does",
+  explainVisual: "draw a picture of what it does",
   open: "open it",
 };
 
@@ -569,6 +592,7 @@ export const CLAUDE_BUTTON_TEXT: Record<ClaudeLaunchKind, string> = {
   codexReview: "Review with Codex",
   close: "Close PR",
   explain: "Explain",
+  explainVisual: "Explain visually",
   open: "Open session",
 };
 

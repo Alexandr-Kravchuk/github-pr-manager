@@ -9482,7 +9482,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     test("claude button: every launch kind has button text; the table widens only while it shows", () => {
-      for (const k of ["drive", "review", "codexReview", "close", "explain", "open"]) assert.ok(cl.CLAUDE_BUTTON_TEXT[k], k);
+      for (const k of ["drive", "review", "codexReview", "close", "explain", "explainVisual", "open"]) assert.ok(cl.CLAUDE_BUTTON_TEXT[k], k);
       const tbl = require(path.join(__dirname, "../dist/main/shared/pr-table.js"));
       assert.strictEqual(tbl.actionsColumnRem(false), 5);
       assert.strictEqual(tbl.actionsColumnRem(true), 5 + tbl.CLAUDE_ACTIONS_EXTRA_REM);
@@ -9749,12 +9749,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     });
 
     test("claude menu: Close PR only on your own PRs; Explain on every PR, never picked from the state", () => {
-      assert.deepStrictEqual(cl.claudeKindsFor({ roles: ["author"] }), ["drive", "review", "codexReview", "close", "explain", "open"]);
+      assert.deepStrictEqual(cl.claudeKindsFor({ roles: ["author"] }), ["drive", "review", "codexReview", "close", "explain", "explainVisual", "open"]);
       for (const roles of [["reviewer"], ["reviewed"], []]) {
-        assert.deepStrictEqual(cl.claudeKindsFor({ roles }), ["drive", "review", "codexReview", "explain", "open"], roles.join());
+        assert.deepStrictEqual(cl.claudeKindsFor({ roles }), ["drive", "review", "codexReview", "explain", "explainVisual", "open"], roles.join());
       }
       for (const patch of [{}, { failingChecks: [{ name: "ci" }] }, { roles: ["reviewer"] }, { canBeMerged: true, hasHumanApproval: true }]) {
         assert.notStrictEqual(pick(patch), "explain");
+        assert.notStrictEqual(pick(patch), "explainVisual");
       }
     });
 
@@ -9865,16 +9866,18 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     test("claude menu: Review in terminal follows Review only while Settings pick Claude Desktop", () => {
       const items = (roles, desktop) =>
         cl.claudeMenuItems({ roles }, desktop, true).map((i) => (i.inTerminal ? `${i.kind}@terminal` : i.kind));
-      assert.deepStrictEqual(items(["author"], true), ["drive", "review", "review@terminal", "codexReview", "codexReview@terminal", "close", "explain", "open"]);
-      assert.deepStrictEqual(items(["reviewer"], true), ["drive", "review", "review@terminal", "codexReview", "codexReview@terminal", "explain", "open"]);
-      assert.deepStrictEqual(items(["author"], false), ["drive", "review", "codexReview", "close", "explain", "open"]);
-      assert.deepStrictEqual(items(["reviewer"], false), ["drive", "review", "codexReview", "explain", "open"]);
+      assert.deepStrictEqual(items(["author"], true), ["drive", "review", "review@terminal", "codexReview", "codexReview@terminal", "close", "explain", "explainVisual", "open"]);
+      assert.deepStrictEqual(items(["reviewer"], true), ["drive", "review", "review@terminal", "codexReview", "codexReview@terminal", "explain", "explainVisual", "open"]);
+      assert.deepStrictEqual(items(["author"], false), ["drive", "review", "codexReview", "close", "explain", "explainVisual", "open"]);
+      assert.deepStrictEqual(items(["reviewer"], false), ["drive", "review", "codexReview", "explain", "explainVisual", "open"]);
     });
 
-    test("claude menu: Review with Codex is offered only when the codex CLI is installed", () => {
+    test("claude menu: Review with Codex and Explain visually are offered only when the codex CLI is installed", () => {
       const kinds = (codex) => cl.claudeMenuItems({ roles: ["reviewer"] }, true, codex).map((i) => i.kind);
-      assert.ok(kinds(true).includes("codexReview"));
+      assert.ok(kinds(true).includes("codexReview") && kinds(true).includes("explainVisual"));
       assert.ok(!kinds().includes("codexReview"), "not offered unless the codex CLI is known to be installed");
+      assert.ok(!kinds().includes("explainVisual"), "visual-explainer draws through the codex CLI");
+      assert.ok(cl.needsCodex("explainVisual") && cl.needsCodex("codexReview") && !cl.needsCodex("explain"));
       assert.deepStrictEqual(kinds(false), ["drive", "review", "review", "explain", "open"]);
     });
 
@@ -10239,6 +10242,53 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         terminal.openTerminalWith = realOpen;
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    await atest("claude menu: Explain visually starts Claude with pr-first-look and visual-explainer, and is refused without codex", async () => {
+      const fs = require("node:fs");
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-visual-"));
+      try {
+        const pr = { ...quiet, roles: ["reviewer"] };
+        const opened = [];
+        const openUrl = async (url) => { opened.push(url); };
+        const desktop = { enabled: true, projectsRoot: "", repoPaths: { [pr.repo]: dir }, prompts: {}, terminal: "desktop" };
+        const refused = await launcher.launchClaude(pr, desktop, { trackComments: true, openUrl, kind: "explainVisual", hasCommand: () => false });
+        assert.strictEqual(refused.ok, false);
+        assert.match(refused.error, /Codex CLI/);
+        assert.strictEqual(opened.length, 0, "nothing starts without codex");
+        const asked = [];
+        const out = await launcher.launchClaude(pr, desktop, {
+          trackComments: true,
+          openUrl,
+          kind: "explainVisual",
+          hasCommand: (name) => (asked.push(name), true),
+        });
+        assert.strictEqual(out.ok && out.kind, "explainVisual");
+        assert.deepStrictEqual(asked, ["codex"]);
+        assert.strictEqual(opened.length, 1);
+        assert.ok(opened[0].startsWith("claude://"), "Claude runs it; Codex only draws");
+        const prompt = new URL(opened[0]).searchParams.get("q");
+        // Desktop names a leading slash command in words (`desktopPrompt`).
+        assert.ok(prompt.startsWith(`Use the /usercustom-dev:pr-first-look skill: ${pr.url}`), prompt);
+        assert.match(prompt, /\/usercustom-dev:visual-explainer /);
+        assert.match(prompt, /do not send a letter/);
+        // A custom template wins, like every other kind's.
+        const custom = await launcher.launchClaude(pr, { ...desktop, prompts: { explainVisual: "Draw {url}" } }, {
+          trackComments: true,
+          openUrl,
+          kind: "explainVisual",
+          hasCommand: () => true,
+        });
+        assert.strictEqual(custom.ok, true);
+        assert.strictEqual(new URL(opened[1]).searchParams.get("q"), `Draw ${pr.url}`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("claude settings: the explainVisual prompt defaults to the built-in text and a custom one round-trips", () => {
+      assert.strictEqual(cfg.validateClaude({}).prompts.explainVisual, cl.DEFAULT_CLAUDE_PROMPTS.explainVisual);
+      assert.strictEqual(cfg.validateClaude({ prompts: { explainVisual: "Draw {url}" } }).prompts.explainVisual, "Draw {url}");
     });
 
     test("claude settings: the codexReview prompt defaults to the built-in text and a custom one round-trips", () => {

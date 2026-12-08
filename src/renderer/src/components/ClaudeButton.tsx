@@ -471,6 +471,7 @@ const KIND_DOT: Record<ClaudeLaunchKind, string> = {
   codexReview: "bg-violet-500",
   close: "bg-emerald-500",
   explain: "bg-sky-500",
+  explainVisual: "bg-cyan-500",
   open: "bg-line-strong",
 };
 
@@ -493,6 +494,7 @@ const KIND_CLASS: Record<ClaudeLaunchKind | "done", string> = {
   codexReview:
     "border-indigo-500/50 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300",
   explain: "border-sky-500/50 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+  explainVisual: "border-cyan-500/50 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300",
   open: "border-line-strong bg-elevated/60 text-fg-secondary hover:bg-elevated",
   done: "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
 };
