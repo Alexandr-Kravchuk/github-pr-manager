@@ -1114,6 +1114,20 @@ export type ConfigResult =
 
 /** Result of `saveSettings`. `warning` carries a preference that was saved
  *  but could not take effect (today: close-to-tray with no usable tray). */
+/**
+ * The publish wrapper's allow rule in the user's Claude Code settings
+ * (`main/claude-allow-rule.ts`). `unavailable`: no folder can hold the
+ * wrapper, so there is no rule; `invalid`: the file can't be read or isn't the
+ * JSON object Claude Code expects, and `error` says why — the app then leaves
+ * it as it is.
+ */
+export interface PublishAllowRuleStatus {
+  rule: string | null;
+  file: string;
+  state: "present" | "absent" | "invalid" | "unavailable";
+  error?: string;
+}
+
 export type SaveSettingsResult = { ok: true; warning?: string } | { ok: false; error: string };
 
 /** Result of `launchClaude`: what was started and where, or why not. */
@@ -1618,10 +1632,13 @@ export interface PrManagerApi {
   getClaudeSessions(): Promise<ClaudeSessionInfo[]>;
   /**
    * The allow rule a launched review session needs to submit its review through
-   * PR Dashboard's publish wrapper — `Bash(<wrapper path> *)` — or null when no
-   * folder can hold the wrapper. Settings shows it for Claude Desktop launches.
+   * PR Dashboard's publish wrapper — `Bash(<wrapper path> *)` — and whether the
+   * user's Claude Code settings have it. Settings shows it for Claude Desktop
+   * launches, whose link carries no permissions.
    */
-  getPublishAllowRule(): Promise<string | null>;
+  getPublishAllowRule(): Promise<PublishAllowRuleStatus>;
+  /** Add that rule to the user's Claude Code settings now; no argument crosses over. */
+  addPublishAllowRule(): Promise<PublishAllowRuleStatus>;
   /**
    * Bring a running session to the front: its Claude Desktop session, or the
    * terminal tab it runs in. Only the session id crosses over; main looks it up

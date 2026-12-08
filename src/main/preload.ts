@@ -31,6 +31,7 @@ const api: PrManagerApi = {
   launchClaudeGroup: (kind, groupKey, prIds) => ipcRenderer.invoke("claude:launchGroup", kind, groupKey, prIds),
   getClaudeSessions: () => ipcRenderer.invoke("claude:sessions"),
   getPublishAllowRule: () => ipcRenderer.invoke("claude:publishAllowRule"),
+  addPublishAllowRule: () => ipcRenderer.invoke("claude:addPublishAllowRule"),
   focusClaudeSession: (sessionId) => ipcRenderer.invoke("claude:focusSession", sessionId),
   getAgentState: () => ipcRenderer.invoke("agent:get"),
   agentAction: (action) => ipcRenderer.invoke("agent:action", action),

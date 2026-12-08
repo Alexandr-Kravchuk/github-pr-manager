@@ -691,6 +691,12 @@ const settings: Settings = {
 };
 
 /** Running Claude sessions, matched to the `?buddy=review` fixtures by their head branch. */
+const MOCK_PUBLISH_RULE = {
+  rule: "Bash(/c/Users/you/.prd-dashboard/review-publish/bin/pr-review-publish.sh *)",
+  file: "C:\\Users\\you\\.claude\\settings.json",
+};
+let mockPublishRulePresent = false;
+
 const CLAUDE_SESSIONS: ClaudeSessionInfo[] = [
   {
     id: "00000000-0000-4000-8000-000000000001",
@@ -1376,7 +1382,11 @@ const api: PrManagerApi = {
   launchClaude: async () => ({ ok: false, error: "Not available in mock mode." }),
   launchClaudeGroup: async () => ({ ok: false, error: "Not available in mock mode." }),
   getClaudeSessions: async () => CLAUDE_SESSIONS,
-  getPublishAllowRule: async () => "Bash(/c/Users/you/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh *)",
+  getPublishAllowRule: async () => ({ ...MOCK_PUBLISH_RULE, state: mockPublishRulePresent ? "present" : "absent" }),
+  addPublishAllowRule: async () => {
+    mockPublishRulePresent = true;
+    return { ...MOCK_PUBLISH_RULE, state: "present" };
+  },
   focusClaudeSession: async () => ({ ok: false, error: "Not available in mock mode." }),
   onClaudeSessions: () => () => {},
   copyText: async () => {},

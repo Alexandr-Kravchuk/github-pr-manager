@@ -9,6 +9,7 @@ import type {
   UpsourceStatus,
   NotificationEventToggles,
   NotificationSettings,
+  PublishAllowRuleStatus,
   Settings,
   ThemePreference,
   UiStyle,
@@ -201,10 +202,19 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
   }, []);
 
   // The publish wrapper's allow rule, for review sessions Claude Desktop starts (its link carries no permissions).
-  const [publishAllowRule, setPublishAllowRule] = useState<string | null>(null);
+  const [publishRule, setPublishRule] = useState<PublishAllowRuleStatus | null>(null);
+  const [addingPublishRule, setAddingPublishRule] = useState(false);
   useEffect(() => {
-    window.api.getPublishAllowRule().then(setPublishAllowRule).catch(() => {});
+    window.api.getPublishAllowRule().then(setPublishRule).catch(() => {});
   }, []);
+  const addPublishRule = () => {
+    setAddingPublishRule(true);
+    window.api
+      .addPublishAllowRule()
+      .then(setPublishRule)
+      .catch(() => {})
+      .finally(() => setAddingPublishRule(false));
+  };
 
   const loadGh = useCallback(() => {
     window.api.getGhStatus().then(setGh).catch(() => {});
@@ -1210,13 +1220,35 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   </span>
                 </span>
               </label>
-              {publishesReviews(claude) && publishAllowRule && (
-                <div className="text-xs text-fg-faint">
+              {publishesReviews(claude) && publishRule?.rule && (
+                <div className="text-xs text-fg-faint" data-publish-rule={publishRule.state}>
                   A Claude review session submits its review through PR Dashboard&apos;s publish wrapper, since Claude Code&apos;s auto
-                  mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself. For Claude Desktop
-                  and Review all, add this rule to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>:
+                  mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself; Claude Desktop and
+                  Review all need this rule in <code>permissions.allow</code> of <code>{publishRule.file}</code>. Saving with a
+                  switch turned on adds it, and turning them all off takes it out.
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    {publishRule.state === "present" && (
+                      <span className="text-emerald-700 dark:text-emerald-400">✓ In your Claude settings.</span>
+                    )}
+                    {publishRule.state === "absent" && (
+                      <>
+                        <span className="text-amber-700 dark:text-amber-400">Not in your Claude settings.</span>
+                        <button
+                          type="button"
+                          onClick={addPublishRule}
+                          disabled={addingPublishRule}
+                          className="rounded border border-line-strong px-2 py-0.5 text-fg-secondary hover:bg-surface disabled:opacity-50"
+                        >
+                          Add it now
+                        </button>
+                      </>
+                    )}
+                    {publishRule.state === "invalid" && (
+                      <span className="text-red-700 dark:text-red-400">{publishRule.error} Add the rule by hand:</span>
+                    )}
+                  </span>
                   <code className="mt-1 block select-all break-all rounded border border-line bg-surface px-2 py-1 font-mono text-fg-secondary">
-                    {JSON.stringify(publishAllowRule)}
+                    {JSON.stringify(publishRule.rule)}
                   </code>
                 </div>
               )}

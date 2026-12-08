@@ -214,7 +214,8 @@ export function consentedEvents(consent: ReviewPublicationConsent): Array<"APPRO
  * The one allow rule a launched review session needs for PR Dashboard's
  * publish wrapper (`main/review-publish.ts`): its absolute Git Bash path, any
  * arguments. A terminal launch passes it with `--allowedTools`; Claude Desktop
- * takes no permissions from a link, so Settings shows it for the user to add.
+ * takes no permissions from a link, so the app writes it into the user's
+ * Claude Code settings (`main/claude-allow-rule.ts`) and Settings shows it.
  */
 export function publishAllowRule(wrapperPath: string): string {
   return `Bash(${gitBashPath(wrapperPath)} *)`;
@@ -229,9 +230,12 @@ export function publishAllowRule(wrapperPath: string): string {
  */
 function publishThroughWrapper(wrapperPath: string): string {
   return (
-    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses: " +
-    "write the review as JSON — event, body, commit_id and any comments — to a file and run " +
-    `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file. ` +
+    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses. " +
+    "Two steps: first write the review as JSON — event, body, commit_id and any comments — with the Write tool to a file in your " +
+    "scratchpad folder; then run " +
+    `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file, ` +
+    "as the only command of that Bash call: no cd before it, no inline python or node script, no other command chained or piped to it, " +
+    "since its allow rule matches the wrapper alone. " +
     "It posts to the PR's host and prints GitHub's answer. If Claude Code refuses to run the wrapper, do not post another way: " +
     "report the verdict in chat and say that PR Dashboard Settings, Claude, show the allow rule to add. "
   );

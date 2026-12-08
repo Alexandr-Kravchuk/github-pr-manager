@@ -38,13 +38,15 @@ import type {
   Settings,
   WeatherLocateResult,
   WeatherStatus,
+  PublishAllowRuleStatus,
 } from "../shared/types";
 import { loadAppIcon } from "./app-icon";
 import { createAgent, type Agent, type AgentNotice } from "./agent";
 import { hasCommand } from "./command-path";
 import { findCheckout, launchClaude, launchGroup, resumeClaudeSession, type ReviewPublisher } from "./claude-launch";
-import { prepareReviewPublisher, reviewPublishWrapperPath } from "./review-publish";
-import { createClaudeSessionScanner } from "./claude-sessions";
+import { prepareReviewPublisher, reviewPublishRoots, reviewPublishWrapperPath } from "./review-publish";
+import { claudeConfigDir, createClaudeSessionScanner } from "./claude-sessions";
+import { syncPublishAllowRule } from "./claude-allow-rule";
 import { ensureCliPath } from "./cli-path";
 import { devUserDataDir, isInstalledBuild, seedDevUserData } from "./dev-user-data";
 import { findDataCopies } from "./data-copy";
@@ -62,7 +64,7 @@ import {
   type UpsourceSource,
 } from "./upsource";
 import { githubOnly } from "../shared/upsource";
-import { publishAllowRule } from "../shared/claude-launch";
+import { publishAllowRule, publishesReviews } from "../shared/claude-launch";
 import { closeStale, staleJiraTask, type StaleCloseDeps } from "./stale-close";
 import { getTwgStatus, openTwgLogin } from "./twg";
 import { createTwgStatusCache } from "../shared/jira-twg";
@@ -621,6 +623,24 @@ let claudeSessions: ClaudeSessionInfo[] = [];
 let claudeSessionsJson = "[]";
 
 /** Scans again and pushes the list when it changed. Empty while the integration is off. */
+/**
+ * The publish wrapper's allow rule in the user's Claude Code settings: read,
+ * added, or taken out. Removal takes the rule of every folder the wrapper may
+ * live in, so one written for a folder it has since moved from goes too.
+ */
+function publishAllowRuleSync(change?: "add" | "remove"): PublishAllowRuleStatus {
+  const wrapper = reviewPublishWrapperPath();
+  const rule = wrapper ? publishAllowRule(wrapper) : null;
+  const file = path.join(claudeConfigDir(), "settings.json");
+  const status = syncPublishAllowRule(
+    file,
+    rule,
+    change && { add: change === "add", remove: reviewPublishRoots().map((root) => publishAllowRule(path.join(root, "bin", "pr-review-publish.sh"))) },
+  );
+  if (change) diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
+  return status;
+}
+
 async function refreshClaudeSessions(): Promise<ClaudeSessionInfo[]> {
   let next: ClaudeSessionInfo[] = [];
   // The agent needs the list too — to stay off a PR you're working on.
@@ -966,10 +986,8 @@ function registerIpc(): void {
   );
 
   // The allow rule Settings shows for Claude Desktop launches: main alone knows the wrapper's path.
-  ipcMain.handle("claude:publishAllowRule", (): string | null => {
-    const wrapper = reviewPublishWrapperPath();
-    return wrapper ? publishAllowRule(wrapper) : null;
-  });
+  ipcMain.handle("claude:publishAllowRule", (): PublishAllowRuleStatus => publishAllowRuleSync());
+  ipcMain.handle("claude:addPublishAllowRule", (): PublishAllowRuleStatus => publishAllowRuleSync("add"));
 
   ipcMain.handle("claude:sessions", async (): Promise<ClaudeSessionInfo[]> => refreshClaudeSessions());
 
@@ -1017,12 +1035,25 @@ function registerIpc(): void {
   ipcMain.handle("settings:save", async (_event, raw: unknown): Promise<SaveSettingsResult> => {
     try {
       let previousJira: Settings["jira"];
+      let previousClaude: Settings["claude"] | undefined;
       try {
-        previousJira = loadSettings().jira;
+        const previous = loadSettings();
+        previousJira = previous.jira;
+        previousClaude = previous.claude;
       } catch {
         previousJira = undefined;
       }
       const saved = persistSettings(raw);
+      // Turning automatic publication on adds the wrapper's allow rule to the
+      // user's Claude Code settings, turning all of it off takes the rule out.
+      // Only on the change: a rule the user removed by hand while it stays on
+      // is theirs to add back (Settings offers the button).
+      const publishing = publishesReviews(saved.claude);
+      let ruleWarning: string | undefined;
+      if (previousClaude === undefined || publishesReviews(previousClaude) !== publishing) {
+        const rule = publishAllowRuleSync(publishing ? "add" : "remove");
+        if (rule.state === "invalid") ruleWarning = rule.error;
+      }
       // The site URL / account identify what the Jira caches describe: the
       // parent cache is keyed by issue key alone, so entries resolved against
       // the old site would otherwise be served for the new one for up to its
@@ -1051,10 +1082,11 @@ function registerIpc(): void {
         return {
           ok: true,
           warning:
-            "Close to tray couldn't be enabled — no tray icon could be created on this system, so the close button will quit the app.",
+            "Close to tray couldn't be enabled — no tray icon could be created on this system, so the close button will quit the app." +
+            (ruleWarning ? ` ${ruleWarning}` : ""),
         };
       }
-      return { ok: true };
+      return ruleWarning ? { ok: true, warning: ruleWarning } : { ok: true };
     } catch (e) {
       if (e instanceof ConfigError) return { ok: false, error: e.message };
       return { ok: false, error: (e as Error).message };
