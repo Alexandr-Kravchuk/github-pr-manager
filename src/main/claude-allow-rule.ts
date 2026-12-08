@@ -7,8 +7,8 @@
 // without the rule in the user's settings Claude Code's auto mode may refuse
 // the publish call. The wrapper itself is the guard — it posts only the
 // events `launches.json` lists for a PR launched in the last day — so the app
-// adds the rule while a publication switch is on and takes it out again when
-// they are all off. It touches that one rule only: every other key and rule
+// adds the rule while Claude launches and publication are enabled, and takes
+// it out when either is switched off. It touches that one rule only: every other key and rule
 // stays, and a file that is not the JSON object Claude Code expects is never
 // written.
 
@@ -44,7 +44,7 @@ export function editAllowRule(text: string | null, add: string | null, remove: r
   const bom = text?.startsWith("﻿") ? "﻿" : "";
   const body = text === null ? "" : text.slice(bom.length);
   let root: Json;
-  if (body.trim() === "") {
+  if (text === null) {
     root = {};
   } else {
     let parsed: unknown;
@@ -74,17 +74,29 @@ export function editAllowRule(text: string | null, add: string | null, remove: r
   // A missing key is added last; an existing one keeps its place.
   const out: Json = { ...root, permissions: { ...permissions, allow: next } };
   const eol = body.includes("\r\n") ? "\r\n" : "\n";
-  const trailing = text === null || body.trim() === "" || /\r?\n$/.test(body) ? eol : "";
+  const trailing = text === null || /\r?\n$/.test(body) ? eol : "";
   const json = JSON.stringify(out, null, indentOf(body)).replace(/\n/g, eol);
   return { ok: true, text: bom + json + trailing };
 }
 
 function readText(file: string): string | null {
   try {
-    return withFileRetries(() => fs.readFileSync(file, "utf8"));
+    return fs.readFileSync(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
+  }
+}
+
+function settingsTarget(file: string): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("the settings symlink has no target");
+    }
+    return file;
   }
 }
 
@@ -93,13 +105,8 @@ function readText(file: string): string | null {
  * link, so a settings file kept in a dotfiles folder stays where it is —
  * keeping the old file's mode.
  */
-function writeSettingsText(file: string, text: string): void {
-  let target = file;
-  try {
-    target = fs.realpathSync.native(file);
-  } catch {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-  }
+function writeSettingsText(file: string, target: string, previous: string | null, text: string): void {
+  if (previous === null) fs.mkdirSync(path.dirname(target), { recursive: true });
   let mode = 0o600;
   try {
     mode = fs.statSync(target).mode & 0o777;
@@ -109,8 +116,13 @@ function writeSettingsText(file: string, text: string): void {
   const tmp = `${target}.prd-${process.pid}-${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, { mode, flag: "wx" });
   try {
-    // A scanner that opens the file it just saw written fails a rename for a moment.
-    withFileRetries(() => fs.renameSync(tmp, target));
+    // Recheck even on a transient rename failure: another writer may have saved meanwhile.
+    withFileRetries(() => {
+      if (settingsTarget(file) !== target || readText(target) !== previous) {
+        throw new Error("Claude settings changed while saving. Save again to apply the rule change.");
+      }
+      fs.renameSync(tmp, target);
+    });
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -120,18 +132,24 @@ function writeSettingsText(file: string, text: string): void {
 /**
  * Reads, and with `change` edits, the rule in `file`. `change.add` is the
  * rule to have; `change.remove` the rules to take out (the wrapper's rule at
- * every folder it may live in, so a moved wrapper leaves none behind). With
- * `rule` null (no folder can hold the wrapper) nothing is read or written.
+ * every folder it may live in, so a moved wrapper leaves none behind). A
+ * rule can be removed even when there is no usable path for a new wrapper.
  */
 export function syncPublishAllowRule(
   file: string,
   rule: string | null,
   change?: { add: boolean; remove: readonly string[] },
 ): PublishAllowRuleStatus {
-  if (rule === null) return { rule, file, state: "unavailable" };
+  if (rule === null && (!change || change.add || change.remove.length === 0)) {
+    return { rule, file, state: "unavailable" };
+  }
+  let target: string;
   let text: string | null;
   try {
-    text = readText(file);
+    [target, text] = withFileRetries(() => {
+      const resolved = settingsTarget(file);
+      return [resolved, readText(resolved)];
+    });
   } catch (e) {
     return { rule, file, state: "invalid", error: `Couldn't read ${file}: ${(e as Error).message}` };
   }
@@ -139,20 +157,21 @@ export function syncPublishAllowRule(
   if (!edit.ok) return { rule, file, state: "invalid", error: `${file} is ${edit.error}, so PR Dashboard left it as it is.` };
   if (change && edit.text !== null) {
     try {
-      writeSettingsText(file, edit.text);
+      writeSettingsText(file, target, text, edit.text);
     } catch (e) {
       return { rule, file, state: "invalid", error: `Couldn't write ${file}: ${(e as Error).message}` };
     }
   }
   // Adding the rule to what is on disk now would change nothing: it is there.
-  const now = editAllowRule(change && edit.text !== null ? edit.text : text, rule, []);
+  if (rule === null) return { rule, file, state: "absent" };
+  const now = editAllowRule(edit.text ?? text, rule, []);
   return { rule, file, state: now.ok && now.text === null ? "present" : "absent" };
 }
 
 /**
- * What a Settings Save does to the rule. `was` / `now`: whether a publication
- * switch was on before and is on after it (`was` undefined: the old settings
- * couldn't be read). `added`: the rule the app last added (`readAddedRule`),
+ * What a Settings Save does to the rule. `was` / `now`: whether Claude launches
+ * and publication are enabled before and after it (`was` undefined: the old
+ * settings couldn't be read). `added`: the rule last added or pending removal,
  * so a Save with publication left on adds it once — the first Save since the
  * app started writing it, Approve being on by default, or after the wrapper
  * moved — and never again after the user took it out by hand.
@@ -163,11 +182,11 @@ export function ruleActionOnSave(
   rule: string | null,
   added: string | null,
 ): "add" | "remove" | null {
-  if (now) return was !== true || (rule !== null && added !== rule) ? "add" : null;
-  return was !== false ? "remove" : null;
+  if (now) return rule !== null && (was !== true || added !== rule) ? "add" : null;
+  return was !== false || added !== null ? "remove" : null;
 }
 
-/** The rule the app last added, from its record in `file`; null when none or unreadable. */
+/** The rule last added or pending removal; null when none or unreadable. */
 export function readAddedRule(file: string): string | null {
   try {
     const v = (JSON.parse(fs.readFileSync(file, "utf8")) as { added?: unknown }).added;
@@ -177,11 +196,11 @@ export function readAddedRule(file: string): string | null {
   }
 }
 
-/** Records the rule the app added (null: it took the rule out). Best effort. */
+/** Records the rule the app added or still needs to remove. Best effort. */
 export function writeAddedRule(file: string, rule: string | null): void {
   try {
     fs.writeFileSync(file, `${JSON.stringify({ added: rule })}\n`, { mode: 0o600 });
   } catch {
-    // A lost record only means one more add on the next Save.
+    // The caller still reports any failure to update Claude settings.
   }
 }

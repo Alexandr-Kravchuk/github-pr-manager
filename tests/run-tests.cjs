@@ -9854,15 +9854,65 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,\s*clone,\s*publisher: reviewPublisher,?\s*\}/);
       assert.match(src, /"claude:launch"[\s\S]{0,600}validateCloneConsent\)?\(rawClone\)/, "the clone yes is validated");
       assert.match(src, /"claude:launchGroup"[\s\S]{0,900}launchGroup\)?\([\s\S]{0,200}publisher: reviewPublisher/, "Review all gets the publish wrapper");
-      assert.match(src, /function publishAllowRuleSync\(change\) \{[\s\S]{0,120}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "main alone knows the rule");
+      assert.match(src, /function currentPublishAllowRule\(\) \{[\s\S]{0,120}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "main alone knows the rule");
       assert.match(src, /"claude:publishAllowRule", \(\) => publishAllowRuleSync\(\)\)/, "Settings reads the rule from main");
-      assert.match(src, /"claude:addPublishAllowRule", \(\) => publishAllowRuleSync\("add"\)\)/, "Add takes no argument from the renderer");
-      assert.match(src, /"settings:save"[\s\S]{0,1800}ruleActionOnSave\)?\(previousClaude && \(0, claude_launch_\d\.publishesReviews\)\(previousClaude\), publishing, publishAllowRuleSync\(\)\.rule, \(0, claude_allow_rule_1\.readAddedRule\)\(addedRuleRecord\(\)\)\);\s*if \(ruleAction\) \{\s*const rule = publishAllowRuleSync\(ruleAction\);/, "a Save decides through ruleActionOnSave and the record");
-      assert.match(src, /change === "add" && status\.state === "present"\)[\s\S]{0,80}writeAddedRule\)?\(addedRuleRecord\(\), status\.rule\)[\s\S]{0,200}change === "remove" && status\.state === "absent"\)[\s\S]{0,80}writeAddedRule\)?\(addedRuleRecord\(\), null\)/, "the record follows what landed");
+      assert.match(src, /"claude:addPublishAllowRule", \(\) => \{\s*if \(!\(0, claude_launch_\d\.canInstallPublishAllowRule\)\(\(0, settings_1\.loadSettings\)\(\)\.claude\)\)[\s\S]{0,300}return publishAllowRuleSync\("add"\)/, "Add checks saved consent in main");
+      assert.match(src, /"settings:save"[\s\S]{0,1800}ruleActionOnSave\)?\(previousClaude && \(0, claude_launch_\d\.canInstallPublishAllowRule\)\(previousClaude\), \(0, claude_launch_\d\.canInstallPublishAllowRule\)\(saved\.claude\), currentPublishAllowRule\(\), \(0, claude_allow_rule_1\.readAddedRule\)\(addedRuleRecord\(\)\)\)/, "a Save uses launch consent and the rule record");
+      assert.match(src, /change === "remove"\) \{[\s\S]{0,230}writeAddedRule\)?\(record, status\.state === "absent" \? null : recorded \?\? rule \?\? remove\[0\]\)/, "a failed removal keeps the record");
       assert.match(src, /prepareReviewPublisher\)?\(\{ execPath: process\.execPath, script: unpackedScript\("launch-publish\.js"\), settingsPath: \(0, settings_1\.settingsPath\)\(\) \}, prs, events\)/);
       const preload = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/preload.js"), "utf8");
       assert.match(preload, /getPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:publishAllowRule"\)/);
       assert.match(preload, /addPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:addPublishAllowRule"\)/);
+    });
+
+    test("claude allow rule: installation requires enabled Claude launches and a publication switch", () => {
+      const { DEFAULT_CLAUDE_SETTINGS, canInstallPublishAllowRule } = require("../dist/main/shared/claude-launch.js");
+      assert.strictEqual(canInstallPublishAllowRule(DEFAULT_CLAUDE_SETTINGS), false);
+      const enabled = { ...DEFAULT_CLAUDE_SETTINGS, enabled: true };
+      assert.strictEqual(canInstallPublishAllowRule(enabled), true);
+      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false }), false);
+      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false, autoCommentReviews: true }), true);
+    });
+
+    test("claude allow rule: failed removal stays pending across Settings saves", () => {
+      const { ruleActionOnSave } = require("../dist/main/main/claude-allow-rule.js");
+      const rule = "Bash(/private/pr-review-publish.sh *)";
+      assert.strictEqual(ruleActionOnSave(true, false, rule, null), "remove");
+      assert.strictEqual(ruleActionOnSave(false, false, rule, rule), "remove");
+      assert.strictEqual(ruleActionOnSave(false, false, rule, null), null);
+    });
+
+    test("claude allow rule: a concurrent settings edit is preserved and reported", () => {
+      const fs = require("node:fs");
+      const { syncPublishAllowRule } = require("../dist/main/main/claude-allow-rule.js");
+      const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "prd-allow-conflict-")));
+      const file = path.join(dir, "settings.json");
+      const latest = '{"model":"sonnet"}';
+      const write = fs.writeFileSync;
+      try {
+        write(file, '{"model":"opus"}');
+        fs.writeFileSync = (target, ...args) => {
+          write(target, ...args);
+          if (typeof target === "string" && target.startsWith(file + ".prd-")) write(file, latest);
+        };
+        const result = syncPublishAllowRule(file, "Bash(/private/pr-review-publish.sh *)", { add: true, remove: [] });
+        assert.strictEqual(fs.readFileSync(file, "utf8"), latest);
+        assert.strictEqual(result.state, "invalid");
+        assert.match(result.error, /changed while/i);
+        assert.strictEqual(fs.readdirSync(dir).join(","), "settings.json");
+      } finally {
+        fs.writeFileSync = write;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("claude allow rule: empty, whitespace-only and BOM-only settings are invalid", () => {
+      const { editAllowRule } = require("../dist/main/main/claude-allow-rule.js");
+      for (const text of ["", " \t\r\n", "\uFEFF"]) {
+        const result = editAllowRule(text, "Bash(/private/pr-review-publish.sh *)", []);
+        assert.strictEqual(result.ok, false);
+        assert.strictEqual(result.error, "not valid JSON");
+      }
     });
 
     test("claude allow rule: added to and removed from the user's Claude settings, nothing else touched", () => {
@@ -9979,6 +10029,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         // No folder for the wrapper: no rule, nothing read or written.
         assert.deepStrictEqual(ar.syncPublishAllowRule(path.join(dir, "none.json"), null, { add: true, remove: both }), { rule: null, file: path.join(dir, "none.json"), state: "unavailable" });
         assert.ok(!fs.existsSync(path.join(dir, "none.json")));
+        fs.writeFileSync(file, JSON.stringify({ permissions: { allow: [old] } }));
+        assert.strictEqual(ar.syncPublishAllowRule(file, null, { add: false, remove: both }).state, "absent");
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")).permissions.allow, []);
         assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")), [], "no temporary file left");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

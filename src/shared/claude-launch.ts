@@ -197,6 +197,11 @@ export function publishesReviews(consent: ReviewPublicationConsent): boolean {
   return consent.autoApproveReviews || consent.autoRequestChangesReviews || consent.autoCommentReviews;
 }
 
+/** The global Bash rule is for review sessions launched through Claude. */
+export function canInstallPublishAllowRule(claude: ClaudeSettings): boolean {
+  return claude.enabled && publishesReviews(claude);
+}
+
 /**
  * The review events a launch's switches allow the session to post — and so
  * the only ones the publish wrapper takes for its PRs. A COMMENT needs the

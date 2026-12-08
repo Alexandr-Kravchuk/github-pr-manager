@@ -64,7 +64,7 @@ import {
   type UpsourceSource,
 } from "./upsource";
 import { githubOnly } from "../shared/upsource";
-import { publishAllowRule, publishesReviews } from "../shared/claude-launch";
+import { canInstallPublishAllowRule, publishAllowRule } from "../shared/claude-launch";
 import { closeStale, staleJiraTask, type StaleCloseDeps } from "./stale-close";
 import { getTwgStatus, openTwgLogin } from "./twg";
 import { createTwgStatusCache } from "../shared/jira-twg";
@@ -622,9 +622,14 @@ let claudeSessionsOn = false;
 let claudeSessions: ClaudeSessionInfo[] = [];
 let claudeSessionsJson = "[]";
 
-/** Where the app records the allow rule it added (`readAddedRule`). */
+/** Where the app records the allow rule it added or still needs to remove. */
 function addedRuleRecord(): string {
   return path.join(app.getPath("userData"), "claude-allow-rule.json");
+}
+
+function currentPublishAllowRule(): string | null {
+  const wrapper = reviewPublishWrapperPath();
+  return wrapper ? publishAllowRule(wrapper) : null;
 }
 
 /**
@@ -633,18 +638,20 @@ function addedRuleRecord(): string {
  * live in, so one written for a folder it has since moved from goes too.
  */
 function publishAllowRuleSync(change?: "add" | "remove"): PublishAllowRuleStatus {
-  const wrapper = reviewPublishWrapperPath();
-  const rule = wrapper ? publishAllowRule(wrapper) : null;
+  const rule = currentPublishAllowRule();
   const file = path.join(claudeConfigDir(), "settings.json");
-  const status = syncPublishAllowRule(
-    file,
-    rule,
-    change && { add: change === "add", remove: reviewPublishRoots().map((root) => publishAllowRule(path.join(root, "bin", "pr-review-publish.sh"))) },
-  );
-  if (change) {
-    diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
-    if (change === "add" && status.state === "present") writeAddedRule(addedRuleRecord(), status.rule);
-    if (change === "remove" && status.state === "absent") writeAddedRule(addedRuleRecord(), null);
+  if (!change) return syncPublishAllowRule(file, rule);
+
+  const record = addedRuleRecord();
+  const recorded = readAddedRule(record);
+  const remove = reviewPublishRoots().map((root) => publishAllowRule(path.join(root, "bin", "pr-review-publish.sh")));
+  if (recorded) remove.push(recorded);
+  const status = syncPublishAllowRule(file, rule, { add: change === "add", remove });
+  diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
+  if (change === "add" && status.state === "present") writeAddedRule(record, status.rule);
+  if (change === "remove") {
+    // Keep a record even for a manually added rule so the next Save retries cleanup.
+    writeAddedRule(record, status.state === "absent" ? null : recorded ?? rule ?? remove[0]);
   }
   return status;
 }
@@ -996,7 +1003,12 @@ function registerIpc(): void {
 
   // The allow rule Settings shows for Claude Desktop launches: main alone knows the wrapper's path.
   ipcMain.handle("claude:publishAllowRule", (): PublishAllowRuleStatus => publishAllowRuleSync());
-  ipcMain.handle("claude:addPublishAllowRule", (): PublishAllowRuleStatus => publishAllowRuleSync("add"));
+  ipcMain.handle("claude:addPublishAllowRule", (): PublishAllowRuleStatus => {
+    if (!canInstallPublishAllowRule(loadSettings().claude)) {
+      throw new Error("Save Settings with Claude launches and a publication switch enabled before adding this rule.");
+    }
+    return publishAllowRuleSync("add");
+  });
 
   ipcMain.handle("claude:sessions", async (): Promise<ClaudeSessionInfo[]> => refreshClaudeSessions());
 
@@ -1053,16 +1065,13 @@ function registerIpc(): void {
         previousJira = undefined;
       }
       const saved = persistSettings(raw);
-      // A Save with automatic publication on adds the wrapper's allow rule to
-      // the user's Claude Code settings once (`ruleActionOnSave`), and turning
-      // all of it off takes the rule out. A rule the user removed by hand
-      // while it stays on is theirs to add back (Settings offers the button).
-      const publishing = publishesReviews(saved.claude);
+      // Install once while Claude launches and publication are on. Keep a failed
+      // removal pending even after the Dashboard settings have been saved.
       let ruleWarning: string | undefined;
       const ruleAction = ruleActionOnSave(
-        previousClaude && publishesReviews(previousClaude),
-        publishing,
-        publishAllowRuleSync().rule,
+        previousClaude && canInstallPublishAllowRule(previousClaude),
+        canInstallPublishAllowRule(saved.claude),
+        currentPublishAllowRule(),
         readAddedRule(addedRuleRecord()),
       );
       if (ruleAction) {
@@ -1089,8 +1098,8 @@ function registerIpc(): void {
       // PRs changed — switching the agent on must not wait for a PR to move.
       // It plans on the snapshot it has; the fresh poll's lands as usual.
       agent?.refresh();
-      // The tray preference is the one preference that can fail to take
-      // effect (no usable icon, or the platform refused a tray). Saying
+      // The tray preference can fail to take effect (no usable icon, or
+      // the platform refused a tray). Saying
       // "saved" while close actually quits would strand the user believing
       // the app watches in the background — surface it.
       if (saved.closeToTray && !trayController.hidesToTray()) {
