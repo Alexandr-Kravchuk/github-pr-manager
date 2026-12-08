@@ -9855,10 +9855,188 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.match(src, /"claude:launch"[\s\S]{0,400}validateInTerminal\)?\(rawInTerminal\)[\s\S]{0,800}inTerminal,\s*clone,\s*publisher: reviewPublisher,?\s*\}/);
       assert.match(src, /"claude:launch"[\s\S]{0,600}validateCloneConsent\)?\(rawClone\)/, "the clone yes is validated");
       assert.match(src, /"claude:launchGroup"[\s\S]{0,900}launchGroup\)?\([\s\S]{0,200}publisher: reviewPublisher/, "Review all gets the publish wrapper");
-      assert.match(src, /"claude:publishAllowRule"[\s\S]{0,200}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "Settings reads the rule from main");
+      assert.match(src, /function currentPublishAllowRule\(\) \{[\s\S]{0,120}reviewPublishWrapperPath\)?\(\)[\s\S]{0,120}publishAllowRule\)?\(wrapper\)/, "main alone knows the rule");
+      assert.match(src, /"claude:publishAllowRule", \(\) => publishAllowRuleSync\(\)\)/, "Settings reads the rule from main");
+      assert.match(src, /"claude:addPublishAllowRule", \(\) => \{\s*if \(!\(0, claude_launch_\d\.canInstallPublishAllowRule\)\(\(0, settings_1\.loadSettings\)\(\)\.claude\)\)[\s\S]{0,300}return publishAllowRuleSync\("add"\)/, "Add checks saved consent in main");
+      assert.match(src, /"settings:save"[\s\S]{0,1800}ruleActionOnSave\)?\(previousClaude && \(0, claude_launch_\d\.canInstallPublishAllowRule\)\(previousClaude\), \(0, claude_launch_\d\.canInstallPublishAllowRule\)\(saved\.claude\), currentPublishAllowRule\(\), \(0, claude_allow_rule_1\.readAddedRule\)\(addedRuleRecord\(\)\)\)/, "a Save uses launch consent and the rule record");
+      assert.match(src, /change === "remove"\) \{[\s\S]{0,230}writeAddedRule\)?\(record, status\.state === "absent" \? null : recorded \?\? rule \?\? remove\[0\]\)/, "a failed removal keeps the record");
       assert.match(src, /prepareReviewPublisher\)?\(\{ execPath: process\.execPath, script: unpackedScript\("launch-publish\.js"\), settingsPath: \(0, settings_1\.settingsPath\)\(\) \}, prs, events\)/);
       const preload = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/preload.js"), "utf8");
       assert.match(preload, /getPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:publishAllowRule"\)/);
+      assert.match(preload, /addPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:addPublishAllowRule"\)/);
+    });
+
+    test("claude allow rule: installation requires enabled Claude launches and a publication switch", () => {
+      const { DEFAULT_CLAUDE_SETTINGS, canInstallPublishAllowRule } = require("../dist/main/shared/claude-launch.js");
+      assert.strictEqual(canInstallPublishAllowRule(DEFAULT_CLAUDE_SETTINGS), false);
+      const enabled = { ...DEFAULT_CLAUDE_SETTINGS, enabled: true };
+      assert.strictEqual(canInstallPublishAllowRule(enabled), true);
+      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false }), false);
+      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false, autoCommentReviews: true }), true);
+    });
+
+    test("claude allow rule: failed removal stays pending across Settings saves", () => {
+      const { ruleActionOnSave } = require("../dist/main/main/claude-allow-rule.js");
+      const rule = "Bash(/private/pr-review-publish.sh *)";
+      assert.strictEqual(ruleActionOnSave(true, false, rule, null), "remove");
+      assert.strictEqual(ruleActionOnSave(false, false, rule, rule), "remove");
+      assert.strictEqual(ruleActionOnSave(false, false, rule, null), null);
+    });
+
+    test("claude allow rule: a concurrent settings edit is preserved and reported", () => {
+      const fs = require("node:fs");
+      const { syncPublishAllowRule } = require("../dist/main/main/claude-allow-rule.js");
+      const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "prd-allow-conflict-")));
+      const file = path.join(dir, "settings.json");
+      const latest = '{"model":"sonnet"}';
+      const write = fs.writeFileSync;
+      try {
+        write(file, '{"model":"opus"}');
+        fs.writeFileSync = (target, ...args) => {
+          write(target, ...args);
+          if (typeof target === "string" && target.startsWith(file + ".prd-")) write(file, latest);
+        };
+        const result = syncPublishAllowRule(file, "Bash(/private/pr-review-publish.sh *)", { add: true, remove: [] });
+        assert.strictEqual(fs.readFileSync(file, "utf8"), latest);
+        assert.strictEqual(result.state, "invalid");
+        assert.match(result.error, /changed while/i);
+        assert.strictEqual(fs.readdirSync(dir).join(","), "settings.json");
+      } finally {
+        fs.writeFileSync = write;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("claude allow rule: empty, whitespace-only and BOM-only settings are invalid", () => {
+      const { editAllowRule } = require("../dist/main/main/claude-allow-rule.js");
+      for (const text of ["", " \t\r\n", "\uFEFF"]) {
+        const result = editAllowRule(text, "Bash(/private/pr-review-publish.sh *)", []);
+        assert.strictEqual(result.ok, false);
+        assert.strictEqual(result.error, "not valid JSON");
+      }
+    });
+
+    test("claude allow rule: added to and removed from the user's Claude settings, nothing else touched", () => {
+      const fs = require("node:fs");
+      const ar = require(path.join(__dirname, "../dist/main/main/claude-allow-rule.js"));
+      const rule = "Bash(/c/Users/me/.prd-dashboard/review-publish/bin/pr-review-publish.sh *)";
+      const old = "Bash(/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh *)";
+      const both = [rule, old];
+      const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-allow-")));
+      try {
+        const file = path.join(dir, "settings.json");
+
+        // No file: reading writes nothing; adding creates permissions.allow.
+        assert.deepStrictEqual(ar.syncPublishAllowRule(file, rule), { rule, file, state: "absent" });
+        assert.ok(!fs.existsSync(file), "a read creates nothing");
+        assert.strictEqual(ar.syncPublishAllowRule(file, rule, { add: true, remove: both }).state, "present");
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), { permissions: { allow: [rule] } });
+
+        // Other keys, their order, the indentation, CRLF and the final newline stay; an old folder's rule goes.
+        const text = [
+          "{",
+          '    "model": "opus",',
+          '    "permissions": {',
+          '        "allow": [',
+          '            "Bash(git status)",',
+          `            "${old}"`,
+          "        ],",
+          '        "deny": []',
+          "    },",
+          '    "hooks": {}',
+          "}",
+          "",
+        ].join("\r\n");
+        fs.writeFileSync(file, text);
+        assert.strictEqual(ar.syncPublishAllowRule(file, rule, { add: true, remove: both }).state, "present");
+        const added = fs.readFileSync(file, "utf8");
+        assert.strictEqual(added, text.replace(old, rule), "the rule takes the old folder's place, the rest byte for byte");
+        assert.deepStrictEqual(Object.keys(JSON.parse(added)), ["model", "permissions", "hooks"]);
+
+        // Idempotent: adding again does not write, and never duplicates.
+        fs.utimesSync(file, new Date(0), new Date(0));
+        assert.strictEqual(ar.syncPublishAllowRule(file, rule, { add: true, remove: both }).state, "present");
+        assert.strictEqual(fs.statSync(file).mtimeMs, 0, "nothing to change, nothing written");
+        assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).permissions.allow.filter((r) => r === rule).length, 1);
+
+        // Remove takes out the wrapper's rules only.
+        assert.strictEqual(ar.syncPublishAllowRule(file, rule, { add: false, remove: both }).state, "absent");
+        const removed = JSON.parse(fs.readFileSync(file, "utf8"));
+        assert.deepStrictEqual(removed, { model: "opus", permissions: { allow: ["Bash(git status)"], deny: [] }, hooks: {} });
+        assert.ok(fs.readFileSync(file, "utf8").startsWith('{\r\n    "model"'), "the file keeps its four-space CRLF layout");
+        // Removing again: no change.
+        assert.strictEqual(ar.syncPublishAllowRule(file, rule, { add: false, remove: both }).state, "absent");
+
+        // Invalid JSON or another shape: reported, never written.
+        for (const bad of ['{ "permissions": { // a comment\n } }', "[]", '{"permissions": []}', '{"permissions": {"allow": "Bash(*)"}}']) {
+          fs.writeFileSync(file, bad);
+          const res = ar.syncPublishAllowRule(file, rule, { add: true, remove: both });
+          assert.strictEqual(res.state, "invalid", bad);
+          assert.match(res.error, /left it as it is/, bad);
+          assert.strictEqual(fs.readFileSync(file, "utf8"), bad, "untouched: " + bad);
+          assert.strictEqual(ar.syncPublishAllowRule(file, rule).state, "invalid", "a read reports it too");
+        }
+        // The parser's message quotes the file; the error, logged and shown, must not.
+        fs.writeFileSync(file, '{"env": {"TOKEN": "ghp_SECRET123"}, oops}');
+        assert.doesNotMatch(ar.syncPublishAllowRule(file, rule, { add: true, remove: both }).error, /SECRET|oops/);
+
+        // A byte-order mark and a file with no final newline keep both.
+        fs.writeFileSync(file, '﻿{"a": 1}');
+        ar.syncPublishAllowRule(file, rule, { add: true, remove: both });
+        const bom = fs.readFileSync(file, "utf8");
+        assert.ok(bom.startsWith('﻿{\n  "a": 1,'), bom);
+        assert.ok(bom.endsWith("}"), "no newline added");
+
+        // A settings file kept behind a link is written where it really is.
+        if (process.platform !== "win32") {
+          const real = path.join(dir, "real.json");
+          fs.writeFileSync(real, "{}\n");
+          const link = path.join(dir, "linked.json");
+          fs.symlinkSync(real, link);
+          ar.syncPublishAllowRule(link, rule, { add: true, remove: both });
+          assert.ok(fs.lstatSync(link).isSymbolicLink(), "the link stays");
+          assert.deepStrictEqual(JSON.parse(fs.readFileSync(real, "utf8")), { permissions: { allow: [rule] } });
+        }
+
+        // A remove with no settings file creates none; a folder in its place is reported, nothing written.
+        const gone = path.join(dir, "gone.json");
+        assert.strictEqual(ar.syncPublishAllowRule(gone, rule, { add: false, remove: both }).state, "absent");
+        assert.ok(!fs.existsSync(gone));
+        const asDir = path.join(dir, "folder.json");
+        fs.mkdirSync(asDir);
+        const dirRes = ar.syncPublishAllowRule(asDir, rule, { add: true, remove: both });
+        assert.strictEqual(dirRes.state, "invalid");
+        assert.match(dirRes.error, /^Couldn't read /);
+
+        // What a Save does: add when publication turns on, once while it stays on, never after a hand removal.
+        assert.strictEqual(ar.ruleActionOnSave(false, true, rule, null), "add");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, null), "add", "on by default before this release: added on the first Save");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, old), "add", "the wrapper moved: the new rule");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, rule, rule), null, "added once: a rule taken out by hand stays out");
+        assert.strictEqual(ar.ruleActionOnSave(true, true, null, null), null, "no wrapper folder, no rule");
+        assert.strictEqual(ar.ruleActionOnSave(undefined, true, rule, rule), "add", "unknown before: make sure");
+        assert.strictEqual(ar.ruleActionOnSave(true, false, rule, rule), "remove");
+        assert.strictEqual(ar.ruleActionOnSave(undefined, false, rule, null), "remove");
+        assert.strictEqual(ar.ruleActionOnSave(false, false, rule, null), null);
+        const record = path.join(dir, "record.json");
+        assert.strictEqual(ar.readAddedRule(record), null, "no record");
+        ar.writeAddedRule(record, rule);
+        assert.strictEqual(ar.readAddedRule(record), rule);
+        ar.writeAddedRule(record, null);
+        assert.strictEqual(ar.readAddedRule(record), null);
+        fs.writeFileSync(record, "not json");
+        assert.strictEqual(ar.readAddedRule(record), null, "a broken record reads as none");
+
+        // No folder for the wrapper: no rule, nothing read or written.
+        assert.deepStrictEqual(ar.syncPublishAllowRule(path.join(dir, "none.json"), null, { add: true, remove: both }), { rule: null, file: path.join(dir, "none.json"), state: "unavailable" });
+        assert.ok(!fs.existsSync(path.join(dir, "none.json")));
+        fs.writeFileSync(file, JSON.stringify({ permissions: { allow: [old] } }));
+        assert.strictEqual(ar.syncPublishAllowRule(file, null, { add: false, remove: both }).state, "absent");
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")).permissions.allow, []);
+        assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")), [], "no temporary file left");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     // "Review in terminal": for Claude Desktop users only — with a terminal
@@ -9979,6 +10157,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.ok(posix.includes("/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file"), posix);
         assert.ok(posix.includes("Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current."), "the rules are unchanged");
         assert.ok(posix.includes("If Claude Code refuses to run the wrapper, do not post another way: report the verdict in chat"), "a missing rule stops at chat, not at gh api");
+        assert.ok(posix.includes("with the Write tool to a file in your scratchpad folder"), "the JSON is written by the Write tool");
+        assert.ok(posix.includes("as the only command of that Bash call: no cd before it, no inline python or node script"), "the wrapper runs alone, so its rule matches");
         const win = terminals[0].command.windows;
         assert.deepStrictEqual(win.slice(win.indexOf("claude"), -1), ["claude", "--brief", `--allowedTools="${rule}"`]);
 

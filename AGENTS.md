@@ -252,8 +252,23 @@ Three layers:
   any number of values, so with a space the prompt after it was read as a
   second rule and the session started without one); a Claude Desktop link carries no
   permissions, so Review all and Desktop launches need it in the user's
-  `permissions.allow`, which Settings › Claude shows under the switches
-  (`claude:publishAllowRule`, the same root a launch writes to).
+  `permissions.allow`. A Save with Claude launches and a publication switch on writes it into
+  `<Claude config dir>/settings.json` (`main/claude-allow-rule.ts`) once —
+  `ruleActionOnSave` reads the rule the app last added from
+  `userData/claude-allow-rule.json`, so Approve being on by default still gets
+  it on the first Save, and a rule the user took out by hand stays out — and
+  one that turns Claude launches or all publication switches off takes it out:
+  that rule only, at every root the
+  wrapper may live in, other keys and the file's layout kept, a file that is
+  not a JSON object left alone and reported (never with the parser's message,
+  which quotes the file). Before each rename attempt the writer checks that the
+  settings target and contents still match what it read. A failed removal
+  stays pending for the next Save, and a warning keeps Settings open.
+  Settings › Claude shows whether it is there, with "Add it now" once the
+  launch and publication preferences are saved, and the rule to copy by hand (`claude:publishAllowRule`,
+  `claude:addPublishAllowRule`, the same root a launch writes to). The brief
+  tells the session to write the JSON with the Write tool and run the wrapper
+  as the only command of its Bash call, since the rule matches it alone.
   Codex launches are unchanged. The PR agent reads the approval
   and change-request switches: in On, a
   review's APPROVE or REQUEST_CHANGES without its opt-in goes out as a COMMENT

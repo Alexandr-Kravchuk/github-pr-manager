@@ -5,9 +5,9 @@
 // launch allows the wrapper alone with one rule (`publishAllowRule`). The
 // wrapper's checks are `agent/launch-publish.ts`.
 //
-// The wrapper sits at one stable path, so an allow rule the user adds once to
-// Claude Code's settings (a Claude Desktop launch carries no permissions)
-// keeps matching. Each launch writes it again (the app's exe moves with an
+// The wrapper sits at one stable path, so the allow rule in Claude Code's
+// settings (a Claude Desktop launch carries no permissions; the app writes it,
+// `claude-allow-rule.ts`) keeps matching. Each launch writes it again (the app's exe moves with an
 // update) and adds its PRs to `launches.json`, with the events the launch's
 // switches allowed: the wrapper posts to those PRs only, on their own host,
 // for a day.

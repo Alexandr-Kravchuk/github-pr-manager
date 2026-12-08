@@ -38,13 +38,15 @@ import type {
   Settings,
   WeatherLocateResult,
   WeatherStatus,
+  PublishAllowRuleStatus,
 } from "../shared/types";
 import { loadAppIcon } from "./app-icon";
 import { createAgent, type Agent, type AgentNotice } from "./agent";
 import { hasCommand } from "./command-path";
 import { findCheckout, launchClaude, launchGroup, resumeClaudeSession, type ReviewPublisher } from "./claude-launch";
-import { prepareReviewPublisher, reviewPublishWrapperPath } from "./review-publish";
-import { createClaudeSessionScanner } from "./claude-sessions";
+import { prepareReviewPublisher, reviewPublishRoots, reviewPublishWrapperPath } from "./review-publish";
+import { claudeConfigDir, createClaudeSessionScanner } from "./claude-sessions";
+import { readAddedRule, ruleActionOnSave, syncPublishAllowRule, writeAddedRule } from "./claude-allow-rule";
 import { ensureCliPath } from "./cli-path";
 import { devUserDataDir, isInstalledBuild, seedDevUserData } from "./dev-user-data";
 import { findDataCopies } from "./data-copy";
@@ -62,7 +64,7 @@ import {
   type UpsourceSource,
 } from "./upsource";
 import { githubOnly } from "../shared/upsource";
-import { publishAllowRule } from "../shared/claude-launch";
+import { canInstallPublishAllowRule, publishAllowRule } from "../shared/claude-launch";
 import { closeStale, staleJiraTask, type StaleCloseDeps } from "./stale-close";
 import { getTwgStatus, openTwgLogin } from "./twg";
 import { createTwgStatusCache } from "../shared/jira-twg";
@@ -620,6 +622,40 @@ let claudeSessionsOn = false;
 let claudeSessions: ClaudeSessionInfo[] = [];
 let claudeSessionsJson = "[]";
 
+/** Where the app records the allow rule it added or still needs to remove. */
+function addedRuleRecord(): string {
+  return path.join(app.getPath("userData"), "claude-allow-rule.json");
+}
+
+function currentPublishAllowRule(): string | null {
+  const wrapper = reviewPublishWrapperPath();
+  return wrapper ? publishAllowRule(wrapper) : null;
+}
+
+/**
+ * The publish wrapper's allow rule in the user's Claude Code settings: read,
+ * added, or taken out. Removal takes the rule of every folder the wrapper may
+ * live in, so one written for a folder it has since moved from goes too.
+ */
+function publishAllowRuleSync(change?: "add" | "remove"): PublishAllowRuleStatus {
+  const rule = currentPublishAllowRule();
+  const file = path.join(claudeConfigDir(), "settings.json");
+  if (!change) return syncPublishAllowRule(file, rule);
+
+  const record = addedRuleRecord();
+  const recorded = readAddedRule(record);
+  const remove = reviewPublishRoots().map((root) => publishAllowRule(path.join(root, "bin", "pr-review-publish.sh")));
+  if (recorded) remove.push(recorded);
+  const status = syncPublishAllowRule(file, rule, { add: change === "add", remove });
+  diag(`claude allow rule ${change}: ${status.state}${status.error ? ` (${status.error})` : ""}`);
+  if (change === "add" && status.state === "present") writeAddedRule(record, status.rule);
+  if (change === "remove") {
+    // Keep a record even for a manually added rule so the next Save retries cleanup.
+    writeAddedRule(record, status.state === "absent" ? null : recorded ?? rule ?? remove[0]);
+  }
+  return status;
+}
+
 /** Scans again and pushes the list when it changed. Empty while the integration is off. */
 async function refreshClaudeSessions(): Promise<ClaudeSessionInfo[]> {
   let next: ClaudeSessionInfo[] = [];
@@ -966,9 +1002,12 @@ function registerIpc(): void {
   );
 
   // The allow rule Settings shows for Claude Desktop launches: main alone knows the wrapper's path.
-  ipcMain.handle("claude:publishAllowRule", (): string | null => {
-    const wrapper = reviewPublishWrapperPath();
-    return wrapper ? publishAllowRule(wrapper) : null;
+  ipcMain.handle("claude:publishAllowRule", (): PublishAllowRuleStatus => publishAllowRuleSync());
+  ipcMain.handle("claude:addPublishAllowRule", (): PublishAllowRuleStatus => {
+    if (!canInstallPublishAllowRule(loadSettings().claude)) {
+      throw new Error("Save Settings with Claude launches and a publication switch enabled before adding this rule.");
+    }
+    return publishAllowRuleSync("add");
   });
 
   ipcMain.handle("claude:sessions", async (): Promise<ClaudeSessionInfo[]> => refreshClaudeSessions());
@@ -1017,12 +1056,28 @@ function registerIpc(): void {
   ipcMain.handle("settings:save", async (_event, raw: unknown): Promise<SaveSettingsResult> => {
     try {
       let previousJira: Settings["jira"];
+      let previousClaude: Settings["claude"] | undefined;
       try {
-        previousJira = loadSettings().jira;
+        const previous = loadSettings();
+        previousJira = previous.jira;
+        previousClaude = previous.claude;
       } catch {
         previousJira = undefined;
       }
       const saved = persistSettings(raw);
+      // Install once while Claude launches and publication are on. Keep a failed
+      // removal pending even after the Dashboard settings have been saved.
+      let ruleWarning: string | undefined;
+      const ruleAction = ruleActionOnSave(
+        previousClaude && canInstallPublishAllowRule(previousClaude),
+        canInstallPublishAllowRule(saved.claude),
+        currentPublishAllowRule(),
+        readAddedRule(addedRuleRecord()),
+      );
+      if (ruleAction) {
+        const rule = publishAllowRuleSync(ruleAction);
+        if (rule.state === "invalid") ruleWarning = rule.error;
+      }
       // The site URL / account identify what the Jira caches describe: the
       // parent cache is keyed by issue key alone, so entries resolved against
       // the old site would otherwise be served for the new one for up to its
@@ -1043,18 +1098,19 @@ function registerIpc(): void {
       // PRs changed — switching the agent on must not wait for a PR to move.
       // It plans on the snapshot it has; the fresh poll's lands as usual.
       agent?.refresh();
-      // The tray preference is the one preference that can fail to take
-      // effect (no usable icon, or the platform refused a tray). Saying
+      // The tray preference can fail to take effect (no usable icon, or
+      // the platform refused a tray). Saying
       // "saved" while close actually quits would strand the user believing
       // the app watches in the background — surface it.
       if (saved.closeToTray && !trayController.hidesToTray()) {
         return {
           ok: true,
           warning:
-            "Close to tray couldn't be enabled — no tray icon could be created on this system, so the close button will quit the app.",
+            "Close to tray couldn't be enabled — no tray icon could be created on this system, so the close button will quit the app." +
+            (ruleWarning ? ` ${ruleWarning}` : ""),
         };
       }
-      return { ok: true };
+      return ruleWarning ? { ok: true, warning: ruleWarning } : { ok: true };
     } catch (e) {
       if (e instanceof ConfigError) return { ok: false, error: e.message };
       return { ok: false, error: (e as Error).message };

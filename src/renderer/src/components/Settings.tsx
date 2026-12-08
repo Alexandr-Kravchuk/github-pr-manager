@@ -9,6 +9,7 @@ import type {
   UpsourceStatus,
   NotificationEventToggles,
   NotificationSettings,
+  PublishAllowRuleStatus,
   Settings,
   ThemePreference,
   UiStyle,
@@ -21,7 +22,7 @@ import type {
 // version. Single source of truth shared with config.ts's main-process default.
 import { DEFAULT_NOTIFICATION_SETTINGS as DEFAULT_NOTIFICATIONS } from "../../../shared/notify";
 // Node-free (see AGENTS.md) — the defaults the Claude section starts from.
-import { DEFAULT_CLAUDE_PROMPTS, DEFAULT_CLAUDE_SETTINGS, publishesReviews } from "../../../shared/claude-launch";
+import { canInstallPublishAllowRule, DEFAULT_CLAUDE_PROMPTS, DEFAULT_CLAUDE_SETTINGS } from "../../../shared/claude-launch";
 // Node-free too — the Agent tab starts from these before settings load.
 import { DEFAULT_AGENT_PROMPTS, DEFAULT_AGENT_SETTINGS } from "../../../shared/agent-defaults";
 import { DEFAULT_STALE_AFTER_DAYS, MAX_STALE_AFTER_DAYS } from "../../../shared/stale";
@@ -201,10 +202,24 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
   }, []);
 
   // The publish wrapper's allow rule, for review sessions Claude Desktop starts (its link carries no permissions).
-  const [publishAllowRule, setPublishAllowRule] = useState<string | null>(null);
+  const [publishRule, setPublishRule] = useState<PublishAllowRuleStatus | null>(null);
+  const [addingPublishRule, setAddingPublishRule] = useState(false);
+  const [savedPublishRuleAllowed, setSavedPublishRuleAllowed] = useState(false);
   useEffect(() => {
-    window.api.getPublishAllowRule().then(setPublishAllowRule).catch(() => {});
+    window.api.getPublishAllowRule().then(setPublishRule).catch(() => {});
   }, []);
+  const addPublishRule = () => {
+    setAddingPublishRule(true);
+    window.api
+      .addPublishAllowRule()
+      .then(setPublishRule)
+      .catch((e: unknown) =>
+        setPublishRule((prev) =>
+          prev && { ...prev, state: "invalid", error: `Couldn't add the rule: ${e instanceof Error ? e.message : String(e)}.` },
+        ),
+      )
+      .finally(() => setAddingPublishRule(false));
+  };
 
   const loadGh = useCallback(() => {
     window.api.getGhStatus().then(setGh).catch(() => {});
@@ -238,6 +253,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
           })),
         );
         setClaude(s.claude ?? DEFAULT_CLAUDE_SETTINGS);
+        setSavedPublishRuleAllowed(canInstallPublishAllowRule(s.claude ?? DEFAULT_CLAUDE_SETTINGS));
         setAgent(s.agent ?? DEFAULT_AGENT_SETTINGS);
         setRepoFolders(
           Object.entries(s.claude?.repoPaths ?? {}).map(([repo, path]) => ({ repo, path })),
@@ -365,7 +381,11 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
         setError(res.error);
         return;
       }
-      if (res.warning) setWarning(res.warning);
+      setSavedPublishRuleAllowed(canInstallPublishAllowRule(settings.claude));
+      if (res.warning) {
+        setWarning(res.warning);
+        window.api.getPublishAllowRule().then(setPublishRule).catch(() => {});
+      }
       // Store the token separately (encrypted) only if the user entered one.
       if (jiraToken.trim()) {
         const t = await window.api.setJiraToken(jiraToken.trim());
@@ -381,7 +401,8 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
           return;
         }
       }
-      onClose();
+      // Keep the warning in view and let the user retry Save.
+      if (!res.warning) onClose();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1210,13 +1231,39 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   </span>
                 </span>
               </label>
-              {publishesReviews(claude) && publishAllowRule && (
-                <div className="text-xs text-fg-faint">
+              {canInstallPublishAllowRule(claude) && publishRule?.rule && (
+                <div className="text-xs text-fg-faint" data-publish-rule={publishRule.state}>
                   A Claude review session submits its review through PR Dashboard&apos;s publish wrapper, since Claude Code&apos;s auto
-                  mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself. For Claude Desktop
-                  and Review all, add this rule to <code>permissions.allow</code> in <code>~/.claude/settings.json</code>:
+                  mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself; Claude Desktop and
+                  Review all need this rule in <code>permissions.allow</code> of <code>{publishRule.file}</code>. Saving with Claude
+                  launches and a publication switch on adds it. Turning off Claude launches or all publication switches removes it.
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    {publishRule.state === "present" && (
+                      <span className="text-emerald-700 dark:text-emerald-400">✓ In your Claude settings.</span>
+                    )}
+                    {publishRule.state === "absent" && (
+                      <>
+                        <span className="text-amber-700 dark:text-amber-400">Not in your Claude settings.</span>
+                        {savedPublishRuleAllowed ? (
+                          <button
+                            type="button"
+                            onClick={addPublishRule}
+                            disabled={addingPublishRule}
+                            className="rounded border border-line-strong px-2 py-0.5 text-fg-secondary hover:bg-surface disabled:opacity-50"
+                          >
+                            Add it now
+                          </button>
+                        ) : (
+                          <span>Save Settings to add the rule.</span>
+                        )}
+                      </>
+                    )}
+                    {publishRule.state === "invalid" && (
+                      <span className="text-red-700 dark:text-red-400">{publishRule.error} Add the rule by hand:</span>
+                    )}
+                  </span>
                   <code className="mt-1 block select-all break-all rounded border border-line bg-surface px-2 py-1 font-mono text-fg-secondary">
-                    {JSON.stringify(publishAllowRule)}
+                    {JSON.stringify(publishRule.rule)}
                   </code>
                 </div>
               )}
