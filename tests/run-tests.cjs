@@ -10610,7 +10610,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.doesNotMatch(prompt, dry);
         // package-store#1: the workflow relays this prompt to its agents as the user's word, and its own
         // preflight request carries dryRun: true for a chat review — a prompt naming dryRun made that agent refuse.
-        assert.doesNotMatch(prompt, /dry ?run/i, "a chat-review prompt never names the dry run");
+        assert.doesNotMatch(prompt, /dry[\s_-]?run/i,"a chat-review prompt never names the dry run");
         assert.match(prompt, /reads the whole diff from scratch and posts nothing on its own/);
         assert.match(prompt, /Step 2, the publication: what goes to the PR after that is your own decision/);
         assert.ok(!/["{}%^&|<>]/.test(prompt), "the chat step stays safe for cmd.exe and has no brace");
