@@ -40,6 +40,10 @@ and any PR you don't care about can be **ignored** and tucked behind an
 "Ignored" filter. Light / dark / system **theme** follows the OS or can be
 pinned in Settings.
 
+With filters active, the role switch shows the matching count followed by the
+default count in parentheses for each role. The default counts exclude drafts
+and ignored PRs. When both counts are zero, the switch shows `(0)`.
+
 The header carries a **display switch** (the three icons next to Refresh) with
 three variants of the same list:
 

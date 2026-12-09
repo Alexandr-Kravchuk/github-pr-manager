@@ -4725,6 +4725,19 @@ test("roleFacetCounts: each segment promises the rows it would leave", () =>
     reviewer: 2,
     reviewed: 1,
   }));
+test("roleFacetCounts: default totals exclude drafts and ignored PRs", () => {
+  const prs = [
+    ...BY_ROLE,
+    mkPr({ roles: ["author"], isDraft: true }),
+    mkPr({ roles: ["reviewed"], isIgnored: true }),
+  ];
+  assert.deepStrictEqual(prFilter.roleFacetCounts(prs), {
+    all: 4, author: 1, reviewer: 2, reviewed: 1,
+  });
+  assert.deepStrictEqual(prFilter.roleFacetCounts(prs, st({ role: "author", showDrafts: true })), {
+    all: 5, author: 2, reviewer: 2, reviewed: 1,
+  });
+});
 // The badge invariant, checked against the pipeline itself: the helper counts in
 // one pass over the `role: "all"` result, so this is a real comparison of two
 // implementations and it proves the pass doesn't drop the other filters.

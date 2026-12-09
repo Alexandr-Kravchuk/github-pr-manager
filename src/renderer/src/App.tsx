@@ -912,9 +912,9 @@ export function App() {
     [allPrs, filterState],
   );
 
-  // The role switch's four badges: how many rows each segment would leave, with
-  // everything else still applied. One pass over the list, not four.
+  // Each segment compares the current filters with the default workload.
   const roleCounts = useMemo(() => roleFacetCounts(allPrs, filterState), [allPrs, filterState]);
+  const baselineRoleCounts = useMemo(() => roleFacetCounts(allPrs), [allPrs]);
 
   // Ordering applies to the flat list and within each group alike.
   const sorted = useMemo(() => {
@@ -1022,6 +1022,7 @@ export function App() {
   // (see `activeFilterCount`). It also decides which empty-state story we tell,
   // so it lives in `shared` where both promises are unit-tested.
   const activeFilters = useMemo(() => activeFilterCount(filterState), [filterState]);
+  const showRoleTotals = activeFilters > 0 || showDrafts || showIgnored;
   // Same rule `activeFilterCount` applies: whitespace alone filters nothing.
   const searchActive = search.trim() !== "";
 
@@ -1262,6 +1263,10 @@ export function App() {
                 {ROLE_FILTERS.map((key) => {
                   const active = role === key;
                   const count = roleCounts[key];
+                  const total = baselineRoleCounts[key];
+                  const countLabel = showRoleTotals
+                    ? `${count} with current filters, ${total} without filters`
+                    : `${total} without filters`;
                   return (
                     <button
                       key={key}
@@ -1269,11 +1274,11 @@ export function App() {
                       // Clicking the active segment goes back to `all`, so the
                       // switch is never a choice you can't undo from itself.
                       onClick={() => setRole(active && key !== "all" ? "all" : key)}
-                      title={ROLE_FILTER_TITLES[key]}
-                      aria-label={ROLE_FILTER_TITLES[key]}
+                      title={`${ROLE_FILTER_TITLES[key]} · ${countLabel}`}
+                      aria-label={`${ROLE_FILTER_LABELS[key]}, ${countLabel}`}
                       aria-pressed={active}
                       className={cn(
-                        "rounded-md px-2.5 py-1 text-sm transition-colors",
+                        "rounded-md px-2.5 py-1 text-sm whitespace-nowrap transition-colors",
                         active
                           ? "bg-surface font-medium text-fg shadow-sm"
                           : cn(count === 0 ? "text-fg-faint" : "text-fg-muted", "hover:bg-surface hover:text-fg-secondary"),
@@ -1281,7 +1286,8 @@ export function App() {
                     >
                       {ROLE_FILTER_LABELS[key]}{" "}
                       <span className={active ? "text-fg-muted" : "text-fg-faint"}>
-                        {count}
+                        {(!showRoleTotals || count !== 0 || total !== 0) && count}
+                        {showRoleTotals && <span className="text-fg-faint">({total})</span>}
                       </span>
                     </button>
                   );

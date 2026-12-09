@@ -370,7 +370,8 @@ export function sourceFacetCount(
 
 /**
  * Badges for the role switch: how many rows each of its four buttons would
- * leave, with every other filter still applied. A plain count, not a delta like
+ * leave, with every other filter still applied. Without a state, count the
+ * baseline workload for each role. A plain count, not a delta like
  * `revealDelta`, because the role buttons are one exclusive choice — a click
  * REPLACES the role rather than adding to it, so "what you'd be left with" is
  * exactly what the button promises.
@@ -384,9 +385,9 @@ export function sourceFacetCount(
  */
 export function roleFacetCounts(
   prs: readonly FilterablePr[],
-  state: FilterState,
+  state?: FilterState,
 ): Record<RoleFilter, number> {
-  const base = filterPrs(prs, { ...state, role: "all" });
+  const base = state ? filterPrs(prs, { ...state, role: "all" }) : prs.filter(isBaselinePr);
   const counts: Record<RoleFilter, number> = {
     all: base.length,
     author: 0,
