@@ -4658,7 +4658,8 @@ test("filterPrs(role): 'author' is unaffected by the new role", () =>
   assert.deepStrictEqual(titlesFor("author"), ["mine"]));
 
 // `To review` is a review asked of you: the `reviewer` role, or your change
-// request after the author acted (`myReReviewDue`), drafts excluded. A PR that
+// request after the author acted (`myReReviewDue`); a draft asked of you only
+// behind the Drafts chip, as in every segment. A PR that
 // came back to you only through new comments or a push (`returnedToMe`) is not
 // asked of you: it stays under `Reviewed` — the 2026-11-03 case where two PRs
 // with the user's verdict sat in `To review` because someone else commented.
@@ -4675,8 +4676,18 @@ const reviewTitles = (over = {}) =>
   prFilter.filterPrs(REVIEW_DUE, st({ role: "reviewer", ...over })).map((pr) => pr.title);
 test("filterPrs(role): 'reviewer' is a request — re-review due included, back-to-me left out", () =>
   assert.deepStrictEqual(reviewTitles(), ["asked of me", "re-review due"]));
-test("filterPrs(role): 'reviewer' keeps drafts out even with the Drafts chip on", () =>
-  assert.deepStrictEqual(reviewTitles({ showDrafts: true }), ["asked of me", "re-review due"]));
+test("filterPrs(role): the Drafts chip shows a draft asked of you in 'To review'", () => {
+  assert.deepStrictEqual(reviewTitles({ showDrafts: true }), ["asked of me", "re-review due", "draft asked of me"]);
+  assert.deepStrictEqual(reviewTitles({ revealOnly: "drafts" }), ["draft asked of me"]);
+  // The Board, the agent and the group launches still leave drafts alone.
+  const draft = REVIEW_DUE.find((pr) => pr.title === "draft asked of me");
+  assert.strictEqual(prFilter.isReviewDue(draft), false);
+});
+test("revealDelta / isRevealChipShown: 'To review' offers the Drafts chip for a draft asked of you", () => {
+  assert.strictEqual(prFilter.revealDelta(REVIEW_DUE, st({ role: "reviewer" }), "drafts"), 1);
+  assert.strictEqual(prFilter.isRevealChipShown(REVIEW_DUE, st({ role: "reviewer" }), "drafts"), true);
+  assert.strictEqual(prFilter.revealOnlyCount(REVIEW_DUE, st({ role: "reviewer" }), "drafts"), 1);
+});
 test("filterPrs(role): a returned PR keeps its violet accent outside 'To review'", () => {
   // The accent and the routine still read `myReview`; only the segment narrowed.
   const back = REVIEW_DUE.find((pr) => pr.title === "back to me");
@@ -4692,7 +4703,7 @@ test("roleFacetCounts: the 'reviewer' badge counts requests, not the role or the
   assert.deepStrictEqual(prFilter.roleFacetCounts(REVIEW_DUE, st({ showDrafts: true })), {
     all: 7,
     author: 1,
-    reviewer: 2,
+    reviewer: 3,
     reviewed: 3,
   }));
 test("filterPrs: Hide my approvals hides an approved PR that came back through comments", () => {
@@ -4741,13 +4752,13 @@ test("filterPrs(role): 'reviewer' and 'reviewed' never share a PR", () => {
   const shared = prFilter.filterPrs(ROLE_MIXED, { ...state, role: "reviewed" }).filter((pr) => asked.has(pr));
   assert.deepStrictEqual(shared.map((pr) => pr.title), []);
 });
-test("filterPrs(role): a draft asked of you is in neither review segment", () => {
+test("filterPrs(role): a draft asked of you is in 'To review' behind the Drafts chip, never in 'Reviewed'", () => {
   const drafts = ROLE_MIXED.filter((pr) => pr.isDraft && (pr.roles.includes("reviewer") || pr.myReReviewDue));
+  assert.ok(drafts.length > 0);
+  assert.deepStrictEqual(prFilter.filterPrs(drafts, st({ role: "reviewer" })), []);
   const state = st({ showDrafts: true });
-  for (const role of ["reviewer", "reviewed"]) {
-    assert.deepStrictEqual(prFilter.filterPrs(drafts, { ...state, role }), []);
-  }
-  assert.strictEqual(prFilter.filterPrs(drafts, state).length, drafts.length);
+  assert.strictEqual(prFilter.filterPrs(drafts, { ...state, role: "reviewer" }).length, drafts.length);
+  assert.deepStrictEqual(prFilter.filterPrs(drafts, { ...state, role: "reviewed" }), []);
 });
 // Hide my approvals never takes a row out of To review, over every fixture.
 test("isFinishedApproval: never true for a PR in 'To review'", () => {

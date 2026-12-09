@@ -236,6 +236,9 @@ const FIXTURES: Record<string, PullRequest[]> = {
       repo: "acme/dashboard",
       number: 473,
       isDraft: true,
+      // Asked of you, so `To review` offers the Drafts chip for it.
+      roles: ["reviewer"],
+      author: { login: "teammate", avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4" },
     }),
     // Approved by a teammate, but branch protection still wants the code
     // owners: GitHub reports REVIEW_REQUIRED + BLOCKED, so it is not ready.
