@@ -278,9 +278,10 @@ function matchesSearch(pr: FilterablePr, search: string): boolean {
 }
 
 /**
- * Whether the PR waits for your review — the `To review` segment: a review is
- * asked of you (`isAskedOfMe`), drafts excluded. A draft stays out even with the
- * `Drafts` chip on; it is then listed under `All` only.
+ * Whether the PR waits for your review: a review is asked of you
+ * (`isAskedOfMe`), drafts excluded — what the Board, the agent and the group
+ * launches act on. The `To review` segment lists a draft asked of you too, but
+ * only behind the `Drafts` chip, like every other segment (`matchesRole`).
  *
  * Not the `myReview` signal, which the routine `review-purple-prs` takes: that
  * one also counts a PR that came back to you through new comments or a push
@@ -293,8 +294,11 @@ export function isReviewDue(pr: Pick<PullRequest, "isDraft" | "roles" | "myReRev
 }
 
 /**
- * Whether the PR belongs to a role segment. `reviewer` is `isReviewDue`, not
- * the role itself, and `reviewed` is `isPassiveReviewed` minus `isAskedOfMe`:
+ * Whether the PR belongs to a role segment. `reviewer` is `isAskedOfMe`, not
+ * the role itself — drafts included, so the reveal gate decides about them as
+ * in every other segment: the `Drafts` chip shows a draft asked of you here,
+ * where `isReviewDue` alone left it under `All` only. `reviewed` is
+ * `isPassiveReviewed` minus `isAskedOfMe`:
  * a PR you reviewed and were asked about again waits on you, so it belongs to
  * `To review` alone — `reviewed-by:@me` matches it for its whole open life, and
  * in both segments it read as already done. Your own PR stays out too:
@@ -305,7 +309,7 @@ export function isReviewDue(pr: Pick<PullRequest, "isDraft" | "roles" | "myReRev
  */
 function matchesRole(pr: FilterablePr, role: RoleFilter): boolean {
   if (role === "all") return true;
-  if (role === "reviewer") return isReviewDue(pr);
+  if (role === "reviewer") return isAskedOfMe(pr);
   if (role === "reviewed") return isPassiveReviewed(pr) && !isAskedOfMe(pr);
   return pr.roles.includes(role);
 }
@@ -375,8 +379,8 @@ export function sourceFacetCount(
  * plain AND, so a PR is visible under `role: X` exactly when it is visible under
  * `role: "all"` and matches X (`matchesRole`). `To review` and `Reviewed` are
  * disjoint — a PR asked of you is in `To review` only — but neither covers
- * every PR: a draft asked of you is in `All` alone, so the role badges need not
- * add up to `All`.
+ * every PR (someone else's PR you never reviewed is in `All` alone), so the
+ * role badges need not add up to `All`.
  */
 export function roleFacetCounts(
   prs: readonly FilterablePr[],
