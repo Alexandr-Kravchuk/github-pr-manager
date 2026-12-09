@@ -86,6 +86,7 @@ fragment PrFields on PullRequest {
   deletions
   changedFiles
   isCrossRepository
+  headRepository { nameWithOwner }
   __STACK__
   author { login avatarUrl }
   repository {
@@ -349,6 +350,7 @@ interface RawPr {
   deletions?: number;
   changedFiles?: number;
   isCrossRepository?: boolean;
+  headRepository?: { nameWithOwner: string } | null;
   author: { login: string; avatarUrl: string } | null;
   repository: {
     nameWithOwner: string;
@@ -864,6 +866,7 @@ export function mapPr(
     deletions: pr.deletions ?? 0,
     changedFiles: pr.changedFiles ?? 0,
     isCrossRepository: pr.isCrossRepository === true,
+    headRepository: pr.isCrossRepository ? pr.headRepository?.nameWithOwner : undefined,
     authorRepliedAt,
     reviewerRepliedAt,
     reviewRequestedAt: pr.timelineItems?.nodes[pr.timelineItems.nodes.length - 1]?.createdAt ?? null,

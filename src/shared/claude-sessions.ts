@@ -1,4 +1,5 @@
 import { GROUP_MARKER_PREFIX, appleScriptString, groupMarkerOf, prRemoteKey, type GroupLaunchKind } from "./claude-launch";
+import { ISSUE_KEY_PATTERN } from "./issue-key";
 import type { ClaudeSessionInfo, PullRequest } from "./types";
 
 // Which running Claude Code session works on which PR, and what the card says
@@ -142,34 +143,50 @@ export function agentTraffic(line: string): { launched: Array<{ id: string; prKe
 }
 
 const STATUS_RANK: Record<ClaudeSessionInfo["status"], number> = { waiting: 0, busy: 1, idle: 2, paused: 3 };
+const TITLE_ISSUE_KEY_RE = new RegExp(`\\b${ISSUE_KEY_PATTERN}\\b`, "i");
+const TEST_CASE_KEY_RE = /\bRND-T\d+\b/i;
 
 /**
  * The sessions working on `pr`, the one that most needs the user first: asked
  * a question, then working, then idle, then paused; a session with a window
- * before one without; the latest of several paused ones first. A session
- * counts when the user sent it the PR's link or Claude Desktop bound the PR to
- * it, or when its folder is a checkout of the PR's repository on the PR's head
- * branch — the last catches a session started from a Jira key that later
- * opened the PR. A group session never counts by its branch: it runs in a
- * shared checkout that may well sit on one of its PRs' branches, and it works
- * on none of them.
+ * before one without; the latest of several paused ones first. A known checkout
+ * must belong to the PR's repository or its head fork. An exact head branch
+ * there or an explicit PR link identifies a session.
+ * The title's issue or test case key disambiguates multiple links in that
+ * repository, and can match a session in the repository before it has a link.
+ * Groups and routines use only their explicit PR associations.
  */
 export function sessionsForPr(
-  pr: Pick<PullRequest, "url" | "repo" | "headRefName">,
+  pr: Pick<PullRequest, "url" | "repo" | "headRefName" | "headRepository" | "issueKey" | "title">,
   sessions: readonly ClaudeSessionInfo[],
 ): ClaudeSessionInfo[] {
   const key = prUrlKey(pr.url);
   const repo = prRemoteKey(pr);
+  const fork = pr.headRepository ? prRemoteKey({ url: pr.url, repo: pr.headRepository }) : null;
+  const repoPrefix = repo === null ? null : `${repo}/pull/`;
+  const testCase = (pr.title.match(TEST_CASE_KEY_RE) ?? pr.headRefName.match(TEST_CASE_KEY_RE))?.[0].toUpperCase();
+  const issueKey = pr.issueKey?.toUpperCase();
   return sessions
-    .filter(
-      (s) =>
-        (key !== null && s.prKeys.includes(key)) ||
-        (repo !== null &&
-          !s.groups?.length &&
-          s.branch !== null &&
-          s.branch === pr.headRefName &&
-          s.repoKeys.includes(repo)),
-    )
+    .filter((session) => {
+      const linked = key !== null && session.prKeys.includes(key);
+      if (session.groups?.length || session.routine) return linked;
+
+      const sameRepo = (repo !== null && session.repoKeys.includes(repo)) ||
+        (fork !== null && session.repoKeys.includes(fork));
+      if (repo !== null && session.repoKeys.length > 0 && !sameRepo) return false;
+      if (sameRepo && session.branch === pr.headRefName) return true;
+
+      const namedTestCase = session.name.match(TEST_CASE_KEY_RE)?.[0].toUpperCase();
+      const namedIssue = session.name.match(TITLE_ISSUE_KEY_RE)?.[0].toUpperCase();
+      const titleMatches = testCase && namedTestCase
+        ? testCase === namedTestCase
+        : issueKey && namedIssue
+          ? issueKey === namedIssue
+          : undefined;
+      const linksInRepo = repoPrefix === null ? [] : session.prKeys.filter((link) => link.startsWith(repoPrefix));
+      if (linked) return titleMatches !== false || linksInRepo.length < 2;
+      return sameRepo && titleMatches === true && linksInRepo.length === 0;
+    })
     .sort(bySessionNeed);
 }
 

@@ -1289,7 +1289,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const own = new Set(store.data.items.filter((i) => i.state === "working" && i.sessionId).map((i) => i.sessionId!));
     return deps.getSessions().filter((x) => !own.has(x.id));
   }
-  function yourSessionOn(pr: Pick<PullRequest, "url" | "repo" | "headRefName">): ClaudeSessionInfo | null {
+  function yourSessionOn(pr: PullRequest): ClaudeSessionInfo | null {
     return sessionsForPr(pr, yourSessions())[0] ?? null;
   }
   const sessionOnItError = (x: ClaudeSessionInfo): string =>

@@ -11064,7 +11064,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.deepStrictEqual(cs.sessionsForGroup("ENG-3", list), []);
       assert.strictEqual(cs.groupKindOf(list[0], "ENG-1"), "explain");
       const onBranch = { id: "g", name: "g", status: "busy", where: "desktop", prKeys: [], repoKeys: ["github.com/acme/widgets"], branch: "feature/x" };
-      const pr = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", headRefName: "feature/x" };
+      const pr = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", headRefName: "feature/x", issueKey: "ENG-1", title: "ENG-1 · Widgets" };
       assert.deepStrictEqual(cs.sessionsForPr(pr, [onBranch]).map((x) => x.id), ["g"], "a plain session on the PR's branch holds it");
       assert.deepStrictEqual(
         cs.sessionsForPr(pr, [{ ...onBranch, groups: [{ kind: "review", key: "ENG-1" }] }]),
@@ -11106,7 +11106,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const session = (patch) => ({
       id: SID, name: "s", status: "idle", where: "terminal", prKeys: [], repoKeys: [], branch: null, ...patch,
     });
-    const prOf = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", headRefName: "feature/x" };
+    const prOf = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", headRefName: "feature/x", issueKey: null, title: "Widgets" };
 
     test("claude sessions: matched by the PR link or by the PR's branch in its repository", () => {
       const byLink = session({ id: "a", prKeys: ["github.com/acme/widgets/pull/7"] });
@@ -11116,6 +11116,55 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const noBranch = session({ id: "e", repoKeys: ["github.com/acme/widgets"], branch: null });
       const ids = cs.sessionsForPr(prOf, [byLink, byBranch, otherRepo, otherPr, noBranch]).map((x) => x.id);
       assert.deepStrictEqual(ids.sort(), ["a", "b"]);
+    });
+
+    test("claude sessions: a pasted PR link does not bind a checkout of an unrelated repository", () => {
+      const repo = "engineering/crt-monorepo-component-registry-generator";
+      const url = `https://creatio.ghe.com/${repo}/pull/78`;
+      const pr = { url, repo, headRefName: "feature/ENG-109283-request-catalog", issueKey: "ENG-109283", title: "Curate the request registry" };
+      const pastedLink = [cs.prUrlKey(url)];
+      const otherCheckout = session({ name: "creatio-ui-e7", branch: "master", repoKeys: ["creatio.ghe.com/engineering/creatio-ui"], prKeys: pastedLink });
+      const correct = session({ name: "crt-monorepo-component-registry-generator", branch: pr.headRefName, repoKeys: [`creatio.ghe.com/${repo}`], prKeys: pastedLink });
+      assert.deepStrictEqual(cs.sessionsForPr(pr, [otherCheckout, correct]), [correct]);
+
+      const fork = { ...pr, headRepository: "contributor/crt-monorepo-component-registry-generator" };
+      const headCheckout = { ...correct, repoKeys: [`creatio.ghe.com/${fork.headRepository}`], prKeys: [] };
+      const sameRepoOnAnotherHost = { ...correct, repoKeys: [`github.com/${repo}`] };
+      assert.deepStrictEqual(cs.sessionsForPr(fork, [otherCheckout, sameRepoOnAnotherHost, headCheckout]), [headCheckout]);
+      assert.deepStrictEqual(cs.sessionsForPr(pr, [headCheckout]), []);
+    });
+
+    test("claude sessions: title keys distinguish sibling test PRs mentioned in one session", () => {
+      const repo = "engineering/creatio-playwright-tests";
+      const repoKey = `creatio.ghe.com/${repo}`;
+      const url = `https://${repoKey}/pull/6389`;
+      const otherUrl = `https://${repoKey}/pull/6395`;
+      const first = {
+        url, repo, headRefName: "claude/eng-108643-summaries-e2e", issueKey: "ENG-108643",
+        title: "test(summaries): RND-T20153 keeps the required data source",
+      };
+      const second = {
+        url: otherUrl, repo, headRefName: "claude/rnd-t20152-delete-wait", issueKey: "ENG-109546",
+        title: "test(summaries): make summary delete wait for RND-T20152",
+      };
+      const correct = session({
+        id: "correct", where: "desktop", name: "🐟 ENG-108643 · Update E2E RND-T20153", repoKeys: [repoKey],
+        prKeys: [cs.prUrlKey(url)],
+      });
+      const mentionsBoth = session({
+        id: "both", where: "desktop", name: "🐟 RND-T20152 · fragile summary delete wait", repoKeys: [repoKey],
+        prKeys: [cs.prUrlKey(url), cs.prUrlKey(otherUrl)],
+      });
+      assert.deepStrictEqual(cs.sessionsForPr(first, [correct, mentionsBoth]), [correct]);
+      assert.deepStrictEqual(cs.sessionsForPr(second, [correct, mentionsBoth]), [mentionsBoth]);
+
+      const byTitle = { ...correct, name: "🐟 eng-108643 · Summaries", prKeys: [] };
+      const sameNameElsewhere = { ...byTitle, repoKeys: ["github.com/elsewhere/widgets"] };
+      const partialKey = { ...byTitle, name: "ENG-1086430" };
+      const group = { ...byTitle, groups: [{ kind: "review", key: first.issueKey }] };
+      assert.deepStrictEqual(cs.sessionsForPr(first, [byTitle, sameNameElsewhere, partialKey, group]), [byTitle]);
+      const exactBranch = { ...mentionsBoth, branch: first.headRefName };
+      assert.deepStrictEqual(cs.sessionsForPr(first, [exactBranch]), [exactBranch]);
     });
 
     test("claude sessions: the one that needs the user comes first, a windowless one last", () => {
@@ -11274,6 +11323,60 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         assert.deepStrictEqual(opened, ["claude://claude.ai/epitaxy/local_abc"]);
         const linux = await sc.focus(SID, { openUrl, platform: "linux" });
         assert.ok(!linux.ok && /macOS only/.test(linux.error), JSON.stringify(linux));
+        assert.deepStrictEqual(await sc.focus(SID, {
+          openUrl, platform: "darwin",
+          exec: async (command, args) => {
+            if (command === "ps") return "ttys004";
+            assert.equal(command, "osascript", "a directly matched tab needs no tmux lookup");
+            assert.ok(args.some((line) => line.includes('"/dev/ttys004"')));
+            return "ok";
+          },
+        }), { ok: true });
+
+        const calls = [];
+        const exec = async (command, args) => {
+          calls.push([command, args]);
+          if (command === "ps") return "ttys004";
+          if (command === "osascript") return args.some((line) => line.includes('"/dev/ttys002"')) ? "ok" : "missing";
+          if (args[0] === "list-panes") return "/dev/ttys040 %4 $2\n/dev/ttys004 %1 $1";
+          if (args[0] === "list-clients") {
+            return "/dev/ttys006 $2 0 300\n/dev/ttys008 $1 1 400\n/dev/ttys003 $1 0 100\n/dev/ttys002 $1 0 200";
+          }
+          assert.equal(args[0], "switch-client");
+          return "";
+        };
+        assert.deepStrictEqual(await sc.focus(SID, { openUrl, platform: "darwin", exec }), { ok: true });
+        assert.deepStrictEqual(calls.map(([cmd, args]) => cmd === "tmux" ? args[0] : cmd), [
+          "ps", "osascript", "osascript", "list-panes", "list-clients", "osascript", "switch-client",
+        ]);
+        assert.deepStrictEqual(calls.at(-1), ["tmux", ["switch-client", "-E", "-Z", "-c", "/dev/ttys002", "-t", "$1:.%1"]]);
+
+        calls.length = 0;
+        const terminalLaunches = [];
+        const detachedDeps = {
+          openUrl, platform: "darwin",
+          terminal: () => "desktop",
+          exec: async (command, args) => {
+            if (args[0] === "list-clients") return "/dev/ttys006 $2 0 300";
+            if (args[0] === "display-message") {
+              assert.deepStrictEqual(args, ["display-message", "-p", "-t", "$1:.%1", "#{socket_path}"]);
+              return "/private/tmp/tmux socket";
+            }
+            return exec(command, args);
+          },
+          openTerminal: async (command, options) => { terminalLaunches.push([command, options]); },
+        };
+        assert.deepStrictEqual(await sc.focus(SID, detachedDeps), { ok: true });
+        assert.deepStrictEqual(terminalLaunches, [[
+          { posix: "command tmux -N -S '/private/tmp/tmux socket' attach-session -t '$1:.%1'", windows: [] },
+          { terminal: "auto" },
+        ]]);
+        const failedAttach = await sc.focus(SID, {
+          ...detachedDeps,
+          openTerminal: async () => { throw new Error("Automation denied"); },
+        });
+        assert.match(failedAttach.error, /Could not open a terminal.*Automation denied/);
+        assert.ok(!calls.some(([, args]) => args[0] === "switch-client"));
         const gone = await sc.focus("11111111-2222-4333-8444-555555555555", { openUrl });
         assert.ok(!gone.ok && /no longer running/.test(gone.error));
         reg(105, "22222222-2222-4333-8444-555555555555", repo, { entrypoint: "sdk-cli" });
@@ -11380,7 +11483,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           { prKeys: ["github.com/acme/widgets/pull/7"], status: "busy", routine: true },
           "idle itself, busy for the PR its subagent drives",
         );
-        assert.deepStrictEqual(cs.sessionsForPr({ url: pr7, repo: "acme/widgets", headRefName: "x" }, [r]).length, 1);
+        assert.deepStrictEqual(cs.sessionsForPr({ ...prOf, url: pr7, headRefName: "x" }, [r]).length, 1);
         nfs.appendFileSync(transcript, JSON.stringify({ type: "queue-operation", content: "<task-notification><tool-use-id>toolu_A</tool-use-id></task-notification>" }) + "\n");
         [r] = await sc.scan();
         assert.deepStrictEqual({ prKeys: r.prKeys, status: r.status }, { prKeys: [], status: "idle" }, "the subagent ended: the card is free");
@@ -17985,6 +18088,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const pr = github.mapPr(
         rawPr({
           isCrossRepository: true,
+          headRepository: { nameWithOwner: "contributor/widgets" },
           reviewThreads: {
             totalCount: 4,
             nodes: [thread("auth", "2026-07-08T00:00:00Z"), thread("auth", "2026-07-09T00:00:00Z"), thread("rev", "2026-07-10T00:00:00Z"), thread("rev", "2026-07-11T00:00:00Z", true)],
@@ -17997,6 +18101,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(pr.authorRepliedAt, "2026-07-09T00:00:00Z");
       assert.strictEqual(pr.reviewerRepliedAt, "2026-07-10T00:00:00Z", "a resolved thread asks nothing of the author");
       assert.strictEqual(pr.isCrossRepository, true);
+      assert.strictEqual(pr.headRepository, "contributor/widgets");
       assert.strictEqual(github.mapPr(rawPr(), "GH", ["author"], "me").isCrossRepository, false);
     });
 

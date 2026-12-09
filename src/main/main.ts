@@ -1043,12 +1043,15 @@ function registerIpc(): void {
     diagramChecks.get(requestId)?.(results);
   });
 
-  // Only the session id crosses over: what to open for it — the Desktop link or
-  // the terminal tab — comes from main's own scan of the registry.
+  // Only the session id crosses over. Main resolves the Desktop link or
+  // terminal target from its own scan of the registry.
   ipcMain.handle("claude:focusSession", async (_event, raw: unknown): Promise<FocusClaudeSessionResult> => {
     const id = validateClaudeSessionId(raw);
     if (!claudeSessionsOn) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
-    return claudeSessionScanner.focus(id, { openUrl: (url) => shell.openExternal(url) });
+    return claudeSessionScanner.focus(id, {
+      openUrl: (url) => shell.openExternal(url),
+      terminal: () => loadSettings().claude.terminal,
+    });
   });
 
   ipcMain.handle("settings:get", async (): Promise<Settings> => loadSettings());

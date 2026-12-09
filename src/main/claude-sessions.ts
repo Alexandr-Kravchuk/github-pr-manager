@@ -3,10 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { JIRA_KEY_RE, normalizeRemote, type GroupLaunchKind } from "../shared/claude-launch";
+import { JIRA_KEY_RE, normalizeRemote, shellQuote, type GroupLaunchKind } from "../shared/claude-launch";
 import { agentTraffic, claudeDesktopSessionUrl, focusTtyScript, promptLinks, prUrlKey } from "../shared/claude-sessions";
-import type { ClaudeSessionInfo, FocusClaudeSessionResult } from "../shared/types";
+import type { ClaudeSessionInfo, ClaudeTerminal, FocusClaudeSessionResult } from "../shared/types";
 import { expandHome, parseRemoteUrls } from "./claude-launch";
+import { openTerminalWith } from "./terminal";
 
 // The Claude Code sessions running on this machine, read from the files Claude
 // Code itself keeps: `<config>/sessions/<pid>.json` — one per live process,
@@ -387,6 +388,32 @@ function execText(cmd: string, args: string[]): Promise<string> {
   });
 }
 
+async function tmuxPane(tty: string, run: typeof execText) {
+  const panes = await run("tmux", ["list-panes", "-a", "-F", "#{pane_tty} #{pane_id} #{session_id}"]).catch(() => "");
+  const sessions = new Set<string>();
+  let target: { pane: string; session: string } | undefined;
+  for (const line of panes.split("\n")) {
+    const [device, id, session] = line.split(" ");
+    if (device !== tty || !/^%\d+$/.test(id) || !/^\$\d+$/.test(session)) continue;
+    target ??= { pane: id, session };
+    sessions.add(session);
+  }
+  if (!target) return null;
+
+  const clients = await run("tmux", [
+    "list-clients", "-F", "#{client_tty} #{session_id} #{client_control_mode} #{client_activity}",
+  ]).catch(() => null);
+  if (clients === null) return null;
+  const candidates = clients.split("\n").flatMap((line) => {
+    const [device, session, control, activity] = line.split(" ");
+    return /^\/dev\/[\w/.-]+$/.test(device) && control === "0" && sessions.has(session)
+      ? [{ device, session, activity: Number(activity) || 0 }]
+      : [];
+  });
+  candidates.sort((a, b) => b.activity - a.activity);
+  return { ...target, clients: candidates };
+}
+
 /**
  * Scans the running sessions; keeps how far each transcript was read, so a
  * scan reads only what the sessions wrote since the previous one.
@@ -600,7 +627,13 @@ export function createClaudeSessionScanner(
      */
     async focus(
       sessionId: string,
-      deps: { openUrl: (url: string) => Promise<void>; platform?: NodeJS.Platform },
+      deps: {
+        openUrl: (url: string) => Promise<void>;
+        terminal?: () => ClaudeTerminal;
+        platform?: NodeJS.Platform;
+        exec?: typeof execText;
+        openTerminal?: typeof openTerminalWith;
+      },
     ): Promise<FocusClaudeSessionResult> {
       const entry = entries.get(sessionId);
       // Desktop opens its session whether or not a process runs it — opening
@@ -622,9 +655,10 @@ export function createClaudeSessionScanner(
       if ((deps.platform ?? process.platform) !== "darwin") {
         return { ok: false, error: `Switching to a terminal is supported on macOS only. The session runs in ${entry.cwd}.` };
       }
+      const run = deps.exec ?? execText;
       let tty: string;
       try {
-        tty = await execText("ps", ["-o", "tty=", "-p", String(entry.pid)]);
+        tty = await run("ps", ["-o", "tty=", "-p", String(entry.pid)]);
       } catch (e) {
         return { ok: false, error: `Could not look the session's terminal up: ${(e as Error).message}` };
       }
@@ -633,14 +667,48 @@ export function createClaudeSessionScanner(
       }
       const device = tty.startsWith("/dev/") ? tty : `/dev/${tty}`;
       let denied = false;
-      for (const app of ["iterm", "terminal"] as const) {
-        try {
-          const out = await execText("osascript", focusTtyScript(app, device).flatMap((l) => ["-e", l]));
-          if (out === "ok") return { ok: true };
-        } catch (e) {
-          // Not installed (the script does not compile), or Automation access
-          // denied (-1743) — try the other one either way.
-          if (/-1743/.test((e as Error).message)) denied = true;
+      const focusTerminal = async (target: string): Promise<boolean> => {
+        for (const app of ["iterm", "terminal"] as const) {
+          try {
+            const out = await run("osascript", focusTtyScript(app, target).flatMap((l) => ["-e", l]));
+            if (out === "ok") return true;
+          } catch (e) {
+            // An uninstalled app or denied Automation access can leave the other usable.
+            if (/-1743/.test((e as Error).message)) denied = true;
+          }
+        }
+        return false;
+      };
+      if (await focusTerminal(device)) return { ok: true };
+
+      // The pane has its own pty. iTerm2 and Terminal see the attached client's
+      // tty, which is also the client tmux must switch to the exact pane.
+      const target = await tmuxPane(device, run);
+      if (target) {
+        for (const client of target.clients) {
+          if (!(await focusTerminal(client.device))) continue;
+          try {
+            // A window can be linked into several sessions. Keep this client in its own.
+            await run("tmux", ["switch-client", "-E", "-Z", "-c", client.device, "-t", `${client.session}:.${target.pane}`]);
+            return { ok: true };
+          } catch {
+            return { ok: false, error: `Could not select the tmux pane of “${entry.name}” (${device}).` };
+          }
+        }
+        if (!denied || target.clients.length === 0) {
+          const pane = `${target.session}:.${target.pane}`;
+          const socket = await run("tmux", ["display-message", "-p", "-t", pane, "#{socket_path}"]).catch(() => "");
+          if (!path.isAbsolute(socket) || /[\x00-\x1f\x7f]/.test(socket)) {
+            return { ok: false, error: `Could not find the tmux server for “${entry.name}”.` };
+          }
+          try {
+            const terminal = deps.terminal?.() ?? "auto";
+            const posix = `command tmux -N -S ${shellQuote(socket)} attach-session -t ${shellQuote(pane)}`;
+            await (deps.openTerminal ?? openTerminalWith)({ posix, windows: [] }, { terminal: terminal === "desktop" ? "auto" : terminal });
+            return { ok: true };
+          } catch (e) {
+            return { ok: false, error: `Could not open a terminal for the tmux session of “${entry.name}”: ${(e as Error).message}` };
+          }
         }
       }
       return {

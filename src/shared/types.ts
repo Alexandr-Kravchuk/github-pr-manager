@@ -760,6 +760,8 @@ export interface PullRequest {
   mergeMethods: { suggested: MergeMethod | null; allowed: MergeMethod[] };
   /** The head branch lives in a fork: the PR agent never pushes to it. */
   isCrossRepository: boolean;
+  /** Repository (owner/name) that owns the head branch of a fork PR, when visible to GitHub. */
+  headRepository?: string;
   /** The latest thread comment by the PR's author, when a thread ends with one (any thread). */
   authorRepliedAt: string | null;
   /** The latest comment by someone else that ends an unresolved thread. */

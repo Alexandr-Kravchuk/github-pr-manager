@@ -306,8 +306,13 @@ Three layers:
   `claude-sessions.ts` (which running Claude Code session works on which PR:
   a session counts when the user sent it the PR's link — only human prompts,
   never tool results, peer messages or task notifications, which quote PRs the
-  session was never asked about — or when its folder is a checkout of the PR's
-  repo on the PR's head branch; `main/claude-sessions.ts` reads Claude Code's
+  session was never asked about — or when its folder is a checkout on the PR's
+  head branch. A known checkout must match the PR's repository or the fork
+  that owns its head. When several links point into the same repo,
+  the title's exact Jira key or RND test case can distinguish a PR from a
+  related one quoted in the session. A matching title key in the same repo
+  can also find a session before it has a PR link there.
+  `main/claude-sessions.ts` reads Claude Code's
   own live registry `~/.claude/sessions/<pid>.json` (skipping `spare` processes
   started ahead of the next session; a `kind: "bg"` session runs in the
   daemon's pty, so no terminal tab has its tty) plus each session's transcript
@@ -323,10 +328,14 @@ Three layers:
   says "Routine". Those records are re-listed every 60 s and only
   the last 14 days are read — thousands pile up. While a session holds a PR, the Claude button's main part
   switches to it — Desktop through `claude://claude.ai/epitaxy/<hostSessionId>`,
-  a CLI session through the iTerm2/Terminal tab on its tty (with two or more
-  sessions on the PR or group the main part opens the menu that lists them
+  a CLI session through the iTerm2/Terminal tab on its tty. For a CLI inside
+  tmux, the scanner matches the pane's tty to an attached client of that
+  session, focuses the client's tab, then selects the pane through tmux. If
+  there is no local tab to focus, it opens the configured terminal (Auto when
+  Claude Desktop is selected) and attaches to that exact pane on its server.
+  With two or more sessions on the PR or group the main part opens the menu that lists them
   instead, since its status can't say which one a click means; the menu is
-  anchored on the whole split button) — and launching a
+  anchored on the whole split button — and launching a
   second one moves to the menu, since two sessions on one PR edit the same
   branch; for the same reason the PR agent starts nothing on such a PR — not
   its plan, not a run you ask for or answer, not one that waited in its queue
