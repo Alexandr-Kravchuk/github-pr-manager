@@ -214,7 +214,11 @@ Three layers:
   rules never let approve (clio-knowledge#388 spent a whole round on one), so
   Step 1 is a chat review instead (`REVIEW_STEP_CHAT`: only `pr` and
   `strictApprove: true`, no dryRun, no publish), which reads the whole diff
-  from scratch and also posts nothing. Review all puts each PR's Step 1 on its
+  from scratch and also posts nothing. Its wording names the two arguments
+  and never dryRun: the workflow relays the prompt to its agents as the
+  user's word, and its preflight request carries `dryRun: true` for a chat
+  review, so "neither dryRun nor publish" made that agent refuse
+  (package-store#1). Review all puts each PR's Step 1 on its
   own prompt in `{prompts}` and only Step 2 in `{permission}`; a custom
   template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before

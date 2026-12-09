@@ -10596,7 +10596,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       const consent = { autoApproveReviews: true, autoRequestChangesReviews: true, autoCommentReviews: false };
       const url = "https://github.com/a/b/pull/1";
       const dry = /Step 1, the review: run the review workflow with dryRun: true\./;
-      const chat = /Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review: pass only pr and strictApprove: true, with neither dryRun nor publish/;
+      const chat = /Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review with exactly two arguments, pr and strictApprove: true\./;
       const fresh = { url, roles: ["reviewer"], viewerHasReviewed: false };
       const opinionated = { url, roles: ["reviewer"], viewerHasReviewed: true };
       const commented = { url, roles: ["reviewed"], viewerHasReviewed: false };
@@ -10608,6 +10608,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         const prompt = cl.renderClaudePrompt({}, "review", pr, consent);
         assert.match(prompt, chat);
         assert.doesNotMatch(prompt, dry);
+        // package-store#1: the workflow relays this prompt to its agents as the user's word, and its own
+        // preflight request carries dryRun: true for a chat review — a prompt naming dryRun made that agent refuse.
+        assert.doesNotMatch(prompt, /dry ?run/i, "a chat-review prompt never names the dry run");
         assert.match(prompt, /reads the whole diff from scratch and posts nothing on its own/);
         assert.match(prompt, /Step 2, the publication: what goes to the PR after that is your own decision/);
         assert.ok(!/["{}%^&|<>]/.test(prompt), "the chat step stays safe for cmd.exe and has no brace");
