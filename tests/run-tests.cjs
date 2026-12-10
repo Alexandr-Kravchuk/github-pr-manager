@@ -15542,7 +15542,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       ]);
     });
 
-    test("agent board words: a review waiting for the PR to settle is a countdown and Review now — nothing else", () => {
+    test("agent board words: a review waiting for the PR to settle is the agent's move — a row with its time and Review now, never Your turn", () => {
       const at = new Date(sNow + 12 * 60_000).toISOString();
       const clock = new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
       const why = `${view.SETTLING_WHY} — no push, reply or review request for 15 min; the agent starts at ${clock}`;
@@ -15550,24 +15550,24 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       // As the Board calls it: main's idle reasons go in as the stage's context too.
       const one = (o) => ex.explainBoard([asked], [asked], xState([], o), { today: sToday, idle: o.idle }).entries[0];
       const e = one({ idle: { P: why }, settling: { P: at } });
-      assert.strictEqual(e.owner, "you");
+      assert.deepStrictEqual([e.owner, e.stage.column, e.stage.action], ["agent", "agent", null]);
       assert.strictEqual(e.autoAt, at);
-      assert.strictEqual(e.now, `Your review is requested — the agent reviews it by itself at ${clock}.`);
-      assert.deepStrictEqual([e.ask, e.next], [null, ""]);
-      assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act ?? c.url, Boolean(c.primary)]), [
-        ["Review now", { type: "enqueue", prId: "P" }, true],
-        ["Review on GitHub", "https://github.com/a/b/pull/1", false],
-      ]);
-      // No time from main, a reason that is no longer the settling one, or a clone it would need first: the full card, as before.
-      for (const [what, o] of [
-        ["no time", { idle: { P: why } }],
-        ["another reason", { idle: { P: "Nothing for the agent" }, settling: { P: at } }],
-        ["no checkout", { idle: { P: why }, settling: { P: at }, noCheckout: ["P"] }],
-      ]) {
-        const full = one(o);
-        assert.strictEqual(full.autoAt, null, what);
-        assert.notStrictEqual(full.choices[0].label, "Review now", what);
-      }
+      assert.strictEqual(e.now, `The agent reviews it by itself at ${clock}, once the PR has been quiet for a while.`);
+      assert.strictEqual(e.ask, null);
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act ?? c.url]), [["Review now", { type: "enqueue", prId: "P" }]]);
+      // Not counted as ready for you.
+      assert.strictEqual(ex.explainBoard([asked], [asked], xState([], { idle: { P: why }, settling: { P: at } }), { today: sToday, idle: { P: why } }).entries.filter((x) => x.owner === "you").length, 0);
+      // No time from main: still the agent's, with no time to name.
+      const noTime = one({ idle: { P: why } });
+      assert.deepStrictEqual([noTime.owner, noTime.autoAt, noTime.now], ["agent", null, "The agent reviews it by itself, once the PR has been quiet for a while."]);
+      // A clone it would need first: the button says so.
+      assert.deepStrictEqual(one({ idle: { P: why }, settling: { P: at }, noCheckout: ["P"] }).choices.map((c) => [c.label, c.act]), [["Clone and review now", { type: "enqueue", prId: "P", clone: true }]]);
+      // The agent off: no button that starts it.
+      assert.deepStrictEqual(one({ idle: { P: why }, settling: { P: at }, enabled: false }).choices, []);
+      // Another reason: your move, as before.
+      const other = one({ idle: { P: "Nothing for the agent" }, settling: { P: at } });
+      assert.deepStrictEqual([other.owner, other.autoAt], ["you", null]);
+      assert.notStrictEqual(other.choices[0].label, "Review now");
       // The countdown's words, rounded up, and when they next change.
       const t0 = Date.parse(at);
       assert.deepStrictEqual(ex.autoStartIn(at, t0 - 12 * 60_000), { text: "in 12 min", nextInMs: 60_000 });

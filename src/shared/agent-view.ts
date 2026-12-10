@@ -877,6 +877,11 @@ export function boardStage(pr: PullRequest | null, items: readonly AgentItem[], 
     const again = pr.viewerHasReviewed || pr.myReReviewDue;
     // The agent's review of this very head carries the card whatever day it ran: what it found, and the Approve that rests on it.
     const review = approvableRun(items, pr) ?? heldVerdictRun(items, pr);
+    // Waiting for the PR to settle: the agent starts the review by itself, so
+    // it is the agent's move, not yours — a countdown with "Review now" in its
+    // row, never a Your-turn card asking for nothing.
+    const idle = ctx.idle?.[pr.id];
+    if (!review && idle?.startsWith(SETTLING_WHY)) return card("agent", pr.updatedAt, null, { why: idle });
     return card("you", pr.updatedAt, { kind: again ? "rereview" : "review", label: "Open on GitHub" }, review ? { item: review, note: review.headline } : {});
   }
   if (pr.viewerApproved) {

@@ -207,10 +207,12 @@ function Overview({
   const sum = agentSummary(state);
   const working = agent.filter((e) => e.item?.state === "working").length;
   const inLine = agent.filter((e) => e.item?.state === "queued").length;
-  const sdlc = agent.length - working - inLine;
+  const settling = agent.filter((e) => e.item?.state !== "working" && e.item?.state !== "queued" && e.autoAt).length;
+  const sdlc = agent.length - working - inLine - settling;
   const rest = [
     working > 0 && `the agent is working on ${working}`,
     inLine > 0 && `${inLine} in line`,
+    settling > 0 && `${settling} ${settling === 1 ? "starts" : "start"} by itself soon`,
     sdlc > 0 && `${sdlc} with an SDLC run`,
     others > 0 && `${others} ${others === 1 ? "waits" : "wait"} on others`,
     (done > 0 || earlier > 0) && `${done} done today`,
@@ -766,7 +768,9 @@ function StatusRow({ e, state, first, run, onOpen }: { e: BoardEntry; state: Age
           ? "The agent"
           : e.stage.sdlc
             ? "SDLC run"
-            : "The agent"
+            : e.autoAt
+              ? "Starts soon"
+              : "The agent"
       : e.owner === "others"
         ? (e.waitingOn ?? "Others")
         : "Done";

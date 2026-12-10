@@ -264,6 +264,20 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     if (stage.sdlc && !(item && (item.state === "working" || item.state === "queued"))) {
       now = `An SDLC run drives it (${stage.sdlc.key}${stage.sdlc.stage ? ` — ${stage.sdlc.stage}` : ""}): it reviews, fixes and answers on its own.`;
       next = "It comes to you once it is ready to merge.";
+    } else if (stage.why?.startsWith(SETTLING_WHY) && !(item && (item.state === "working" || item.state === "queued"))) {
+      // Waiting for the PR to settle: the agent starts the review by itself —
+      // a time and a way to skip the wait, nothing asked of you.
+      const settlesAt = state.settling?.[prId];
+      const again = pr ? pr.viewerHasReviewed || pr.myReReviewDue : false;
+      const at = settlesAt ? new Date(settlesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null;
+      autoAt = settlesAt ?? null;
+      now = `The agent ${again ? "re-reviews" : "reviews"} it by itself${at ? ` at ${at}` : ""}, once the PR has been quiet for a while.`;
+      choices = !canStart
+        ? []
+        : cloneFirst
+          ? [{ label: "Clone and review now", does: `${cloned} — then reviews it now; its draft comes to Your turn. Nothing is posted until you send it.`, act: { type: "enqueue", prId, clone: true } }]
+          : [{ label: "Review now", does: `The agent starts now${at ? ` instead of at ${at}` : ""}; its draft comes to Your turn. Nothing is posted until you send it.`, act: { type: "enqueue", prId } }];
+      next = "Its draft comes to Your turn. Nothing is posted on GitHub until you send it.";
     } else if (item?.state === "queued") {
       const n = place.get(item.runId) ?? 0;
       now = `The agent starts ${doing(item)} ${n === 1 ? "next" : n > 1 ? `after ${plural(n - 1, "other")}` : "soon"}.`;
@@ -607,20 +621,6 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
             open(),
           ];
           next = "The author can merge once the other reviewers and CI allow it. If they push again, the agent reviews the new commits.";
-          break;
-        }
-        // Waiting for the PR to settle: the agent starts it by itself, so the card is a countdown and a way to skip it.
-        const settlesAt = state.settling?.[prId];
-        if (canStart && !cloneFirst && settlesAt && stage.why?.startsWith(SETTLING_WHY)) {
-          autoAt = settlesAt;
-          const at = new Date(settlesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-          now = `${who} — the agent ${again ? "re-reviews" : "reviews"} it by itself at ${at}.`;
-          ask = null;
-          choices = [
-            { label: "Review now", primary: true, does: `The agent starts now instead of at ${at}; its draft comes back here. Nothing is posted until you send it.`, act: { type: "enqueue", prId } },
-            { ...open("Review on GitHub"), primary: false },
-          ];
-          next = "";
           break;
         }
         const why = stage.why ? ` — the agent didn't ${again ? "re-review" : "review"} it: ${lower(stage.why)}` : "";
