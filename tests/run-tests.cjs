@@ -6234,6 +6234,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
     const sent = {};
     global.fetch = async (url, init) => {
+      if (url.includes("/members")) return { ok: true, status: 200, statusText: "OK", json: async () => [] };
       if (url.includes("/user/teams")) {
         const teams = (searches.teams ?? []).map((slug) => ({
           slug: slug.split("/")[1],
@@ -6272,6 +6273,97 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     }, remembered);
     return { sent, result };
   }
+
+  // A stub host for the dropped-request search: `members` per team, the
+  // `teammateReviewed` answer per login, every other search empty.
+  async function fetchDropped({ teams, members, reviewedBy = {}, pool = [] }, remembered = {}, graphqlUrl) {
+    graphqlUrl = graphqlUrl ?? `https://api.stub${++hostSeq}.test/graphql`;
+    const searched = [];
+    global.fetch = async (url, init) => {
+      if (url.includes("/user/teams")) {
+        const list = teams.map((slug) => ({ slug: slug.split("/")[1], organization: { login: slug.split("/")[0] } }));
+        return { ok: true, status: 200, statusText: "OK", json: async () => list };
+      }
+      const m = /\/orgs\/([^/]+)\/teams\/([^/]+)\/members/.exec(url);
+      if (m) {
+        const list = (members[`${m[1]}/${m[2]}`] ?? []).map((login) => ({ login }));
+        return { ok: true, status: 200, statusText: "OK", json: async () => list };
+      }
+      const body = JSON.parse(init.body);
+      if (isHydrate(body)) return hydrateResponse(body, pool);
+      const alias = /\n  (\w+): search\(/.exec(body.query)[1];
+      let nodes = [];
+      if (alias === "teammateReviewed") {
+        const login = / reviewed-by:(\S+)/.exec(body.variables.q)[1];
+        searched.push(login);
+        nodes = reviewedBy[login] ?? [];
+      }
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({ data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, viewer: { login: "me" }, [alias]: { nodes } } }),
+      };
+    };
+    const result = await github.fetchHost({ label: "H", graphqlUrl, repos: ["a/b"], token: "t" }, remembered);
+    return { result, searched, graphqlUrl };
+  }
+  const reviewedOnBehalf = (id, author, ...teams) => ({
+    id,
+    author: { login: author },
+    latestReviews: { nodes: [{ onBehalfOf: { nodes: teams.map((combinedSlug) => ({ combinedSlug })) } }] },
+  });
+
+  await atest("fetchHost: a team request GitHub dropped before any poll is found through the teammate's review", async () => {
+    const { result, searched } = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["me", "mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_17", "someone", "a/t1"), reviewedOnBehalf("PR_x", "someone")] },
+      pool: [rawPr({ id: "PR_17", state: "OPEN" }), rawPr({ id: "PR_x", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(searched, ["mate"], "a search per teammate, never for you");
+    assert.deepStrictEqual(result.pullRequests.map((p) => [p.id, p.teamRequests]), [["PR_17", ["a/t1"]]]);
+    assert.deepStrictEqual(Object.keys(result.teamRequests), ["PR_17"]);
+  });
+
+  await atest("fetchHost: a dropped-request review of another team or on your own PR is not remembered", async () => {
+    const { result } = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_other", "someone", "a/other"), reviewedOnBehalf("PR_mine", "me", "a/t1")] },
+      pool: [rawPr({ id: "PR_other", state: "OPEN" }), rawPr({ id: "PR_mine", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(result.teamRequests, {});
+    assert.deepStrictEqual(result.pullRequests, []);
+  });
+
+  await atest("fetchHost: an org-wide team is not searched member by member", async () => {
+    const crowd = Array.from({ length: github.MAX_DROPPED_TEAM_SIZE + 1 }, (_, i) => `u${i}`);
+    const { searched } = await fetchDropped({ teams: ["a/everyone", "a/t1"], members: { "a/everyone": crowd, "a/t1": ["mate"] } });
+    assert.deepStrictEqual(searched, ["mate"]);
+  });
+
+  await atest("fetchHost: teammates' reviews are searched once per DROPPED_TEAM_SEARCH_MS, the memory listed between", async () => {
+    const setup = {
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_17", "someone", "a/t1")] },
+      pool: [rawPr({ id: "PR_17", state: "OPEN" })],
+    };
+    const first = await fetchDropped(setup);
+    const again = await fetchDropped(setup, first.result.teamRequests, first.graphqlUrl);
+    assert.deepStrictEqual(again.searched, []);
+    assert.deepStrictEqual(again.result.pullRequests.map((p) => p.id), ["PR_17"]);
+  });
+
+  test("teamsReviewedFor: only your teams, each once, by slug in any case", () => {
+    const reviews = { nodes: [
+      { onBehalfOf: { nodes: [{ combinedSlug: "A/T1" }, { combinedSlug: "a/other" }] } },
+      { onBehalfOf: { nodes: [{ combinedSlug: "a/t1" }] } },
+      null,
+      { onBehalfOf: null },
+    ] };
+    assert.deepStrictEqual(github.teamsReviewedFor(reviews, ["a/t1", "a/t2"]), ["a/t1"]);
+    assert.deepStrictEqual(github.teamsReviewedFor(undefined, ["a/t1"]), []);
+  });
 
   await atest("fetchHost: a listed host filters every search by repo, 25 per page", async () => {
     const { sent } = await runFetchHost({ teams: ["a/t1"] });
@@ -6395,6 +6487,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
     const reads = [];
     global.fetch = async (url, init) => {
+      if (url.includes("/members")) return { ok: true, status: 200, statusText: "OK", json: async () => [] };
       if (url.includes("/user/teams")) {
         if (teams === null) return { ok: false, status: 500, statusText: "Server Error", json: async () => ({}) };
         const list = teams.map((slug) => ({ slug: slug.split("/")[1], organization: { login: slug.split("/")[0] } }));

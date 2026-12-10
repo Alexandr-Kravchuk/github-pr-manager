@@ -1398,7 +1398,7 @@ export async function fetchHost(
   // reads (minus teams you are no longer in, when the team list was read). Your
   // own PR is never remembered: a team asked of it is no review of yours. A
   // failed team search finds nothing, and its remembered PRs stay.
-  const teamMemory = rememberTeamRequests(
+  let teamMemory = rememberTeamRequests(
     teamsKnown ? keepTeams(rememberedTeams, new Set(teamSlugs)) : rememberedTeams,
     specs.flatMap((spec) =>
       spec.team === undefined
@@ -1410,6 +1410,20 @@ export async function fetchHost(
     ),
     new Date().toISOString(),
   );
+
+  // A team request GitHub dropped before any poll saw it (a teammate reviewed
+  // while the dashboard was closed) is found through that teammate's review.
+  if (teamsKnown && teamSlugs.length > 0 && viewerLogin !== null) {
+    try {
+      const dropped = await findDroppedTeamRequests(host, repos, teamSlugs, viewerLogin);
+      dropped.budgets.forEach(readBudget);
+      if (dropped.found.length > 0) {
+        teamMemory = rememberTeamRequests(teamMemory, dropped.found, new Date().toISOString());
+      }
+    } catch (e) {
+      console.warn(`[github] finding dropped team requests failed for "${host.label}": ${(e as Error).message}`);
+    }
+  }
 
   const fullById = new Map<string, RawPr>();
   const chunksOf = (list: string[]) => {
@@ -1595,6 +1609,135 @@ export async function readRememberedTeamPrs(
     }),
   );
   return { unread, refused };
+}
+
+/** How often a host is searched for team requests GitHub already dropped. */
+export const DROPPED_TEAM_SEARCH_MS = 10 * 60 * 1000;
+const droppedSearchAt = new Map<string, number>();
+/** A team bigger than this is an org-wide group, not a review team. */
+export const MAX_DROPPED_TEAM_SIZE = 30;
+/** At most this many `reviewed-by:` searches per round. */
+export const MAX_DROPPED_SEARCHES = 30;
+
+/**
+ * Members of a team (`org/slug`), by REST: the first page only (100), which
+ * already says whether the team is past `MAX_DROPPED_TEAM_SIZE`. Cached like
+ * the viewer's teams.
+ */
+const teamMemberCache = new Map<string, { logins: string[]; fetchedAt: number }>();
+async function fetchTeamMembers(host: HostConfig, slug: string): Promise<string[]> {
+  const key = `${host.graphqlUrl}|${slug}`;
+  const cached = teamMemberCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < TEAM_CACHE_TTL_MS) return cached.logins;
+  const [org, team] = slug.split("/");
+  const res = await fetch(
+    `${restBaseUrl(host.graphqlUrl)}/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members?per_page=100`,
+    {
+      headers: {
+        Authorization: `Bearer ${host.token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "github-pr-manager",
+      },
+      cache: "no-store",
+    },
+  );
+  if (!res.ok) throw new Error(`team members of ${slug}: HTTP ${res.status} ${res.statusText}`);
+  const members = (await res.json()) as Array<{ login?: string }>;
+  const logins = Array.isArray(members)
+    ? members.flatMap((m) => (typeof m?.login === "string" ? [m.login] : []))
+    : [];
+  teamMemberCache.set(key, { logins, fetchedAt: Date.now() });
+  return logins;
+}
+
+/** Logins GitHub accepts in a search qualifier; anything else is skipped. */
+const SEARCHABLE_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
+
+interface RawOnBehalfReviews {
+  nodes?: Array<{ onBehalfOf?: { nodes?: Array<{ combinedSlug?: string } | null> } | null } | null>;
+}
+
+/** The teams of `mine` a PR's latest reviews were made on behalf of. Pure. */
+export function teamsReviewedFor(reviews: RawOnBehalfReviews | null | undefined, mine: ReadonlyArray<string>): string[] {
+  const byLower = new Map(mine.map((t) => [t.toLowerCase(), t]));
+  const out = new Set<string>();
+  for (const review of reviews?.nodes ?? []) {
+    for (const t of review?.onBehalfOf?.nodes ?? []) {
+      const team = t?.combinedSlug ? byLower.get(t.combinedSlug.toLowerCase()) : undefined;
+      if (team) out.add(team);
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * Team requests GitHub dropped before the dashboard saw them. GitHub takes a
+ * team's request away the moment any member reviews, and no search finds a
+ * request that is gone — but the member's review stays, and it says which
+ * team it was made for (`onBehalfOf`, what GitHub's Reviewers box nests the
+ * reviewer under). So: a `reviewed-by:<login>` search per teammate, each PR
+ * with its latest reviews' teams. Your own PRs are left
+ * out, as in the team searches. At most once per `DROPPED_TEAM_SEARCH_MS` per
+ * host, whether it worked or not.
+ */
+async function findDroppedTeamRequests(
+  host: HostConfig,
+  repos: string[],
+  teams: string[],
+  viewerLogin: string,
+): Promise<{ found: Array<{ id: string; team: string }>; budgets: Array<NonNullable<RawResponse["data"]>> }> {
+  const last = droppedSearchAt.get(host.graphqlUrl);
+  if (last !== undefined && Date.now() - last < DROPPED_TEAM_SEARCH_MS) return { found: [], budgets: [] };
+  droppedSearchAt.set(host.graphqlUrl, Date.now());
+
+  // An org-wide group you are in (all GitHub users, all Copilot users) is no
+  // review team, and a search per member of it would be hundreds of requests:
+  // teams over MAX_DROPPED_TEAM_SIZE are skipped, and so is a team whose
+  // members can't be read.
+  const members = new Set<string>();
+  for (const team of teams) {
+    let logins: string[];
+    try {
+      logins = await fetchTeamMembers(host, team);
+    } catch (e) {
+      console.warn(`[github] ${(e as Error).message} on "${host.label}"`);
+      continue;
+    }
+    if (logins.length > MAX_DROPPED_TEAM_SIZE) continue;
+    for (const login of logins) {
+      if (login.toLowerCase() !== viewerLogin.toLowerCase() && SEARCHABLE_LOGIN.test(login)) members.add(login);
+    }
+  }
+  if (members.size === 0) return { found: [], budgets: [] };
+
+  // One request per teammate, like the main searches: GHE answered several
+  // `reviewed-by:` searches aliased into one request with a 502.
+  const QUERY = `query DroppedTeamRequests($q: String!) {
+  rateLimit { remaining cost resetAt limit }
+  teammateReviewed: search(query: $q, type: ISSUE, first: 25) {
+    nodes { ... on PullRequest { id author { login } latestReviews(first: 10) { nodes { onBehalfOf(first: 3) { nodes { combinedSlug } } } } } }
+  }
+}`;
+  const logins = [...members].sort().slice(0, MAX_DROPPED_SEARCHES);
+  const settled = await Promise.allSettled(
+    logins.map((login) => postSearch(host, QUERY, { q: buildSearchQuery(repos, `reviewed-by:${login} sort:updated-desc`) })),
+  );
+  const found: Array<{ id: string; team: string }> = [];
+  const budgets: Array<NonNullable<RawResponse["data"]>> = [];
+  settled.forEach((result, i) => {
+    if (result.status === "rejected") {
+      console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
+      return;
+    }
+    budgets.push(result.value);
+    const nodes =
+      (result.value.teammateReviewed as { nodes?: Array<{ id?: string; author?: { login?: string } | null; latestReviews?: RawOnBehalfReviews } | null> } | undefined)?.nodes ?? [];
+    for (const n of nodes) {
+      if (typeof n?.id !== "string" || n.author?.login?.toLowerCase() === viewerLogin.toLowerCase()) continue;
+      for (const team of teamsReviewedFor(n.latestReviews, teams)) found.push({ id: n.id, team });
+    }
+  });
+  return { found, budgets };
 }
 
 /** `memory` with only the teams in `teams`; a PR left with none is dropped. Pure. */

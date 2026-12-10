@@ -92,7 +92,16 @@ Three layers:
   closes, turns out yours or leaves the host's repos; a team you left goes
   once the team list was read (`keepTeams`). The poller keeps that memory per
   host in `userData/team-requests.json` (`main/team-requests.ts`), rewritten
-  only when its PRs or teams change (`sameTeamRequests`), not for `seenAt`),
+  only when its PRs or teams change (`sameTeamRequests`), not for `seenAt`.
+  A request GitHub dropped before any poll saw it (a teammate reviewed while
+  the app was closed) is found through the teammate's review, which keeps the
+  team it was made for (`onBehalfOf`, what GitHub's Reviewers box nests the
+  reviewer under): once per `DROPPED_TEAM_SEARCH_MS` (10 min) per host,
+  `findDroppedTeamRequests` runs a `reviewed-by:<login>` search per member of
+  your teams, one request each — GHE answered them aliased into one request
+  with a 502 — skipping teams over `MAX_DROPPED_TEAM_SIZE` (an org-wide group
+  like all GitHub users: a search per member of it hit GHE's secondary rate
+  limit)),
   `issue-key.ts` (the Jira issue-link builder used by `PrCard.tsx`),
   `hotkeys.ts` (the F5 refresh
   decision and the forced-refresh cooldown shared with CmdOrCtrl+R and the
