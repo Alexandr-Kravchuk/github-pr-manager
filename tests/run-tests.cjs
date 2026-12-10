@@ -14140,15 +14140,21 @@ test("settings search: every section is on a real tab, every tab has a section",
       const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wmi-"));
       const procDir = path.join(d, "O'Neil", "proc");
       const seen = [];
+      let answer;
       try {
         const h = detached.launchDetached(spec({ cwd: d }), procDir, () => {}, {
           platform: "win32",
           pollMs: 1e9,
           command: { file: "C:\\claude.exe", args: [] },
-          wmiCreate: (line, cwd, env) => (seen.push({ line, cwd, env }), { pid: 4242 }),
+          wmiCreate: (line, cwd, env) => (seen.push({ line, cwd, env }), new Promise((r) => (answer = r))),
           spawn: () => assert.fail("no child of the app on Windows"),
         });
         assert.strictEqual(seen.length, 1);
+        // The handle came back before WMI answered: the app's main thread never waits on it.
+        assert.ok(!nfsA.existsSync(path.join(procDir, "supervisor.json")), "no pid yet");
+        assert.strictEqual(detached.hasDetachedRun(procDir), false);
+        answer({ pid: 4242 });
+        await until(() => nfsA.existsSync(path.join(procDir, "supervisor.json")));
         assert.ok(seen[0].line.includes("O''Neil"), "the run's folder is on its command line: a restarted app knows it by it");
         assert.match(seen[0].line, /powershell\.exe"? -NoLogo -NoProfile -NonInteractive -Command "& /);
         assert.strictEqual(seen[0].cwd, d);
@@ -14164,6 +14170,42 @@ test("settings search: every section is on a real tab, every tab has a section",
         nfsA.rmSync(d, { recursive: true, force: true });
       }
     });
+    await atest("detached run: a Windows launch WMI refuses ends the run as one that never started; the pid that comes later is followed — its supervisor gone, the run is lost — and written down even once the app let go", async () => {
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wmi-"));
+      const base = { platform: "win32", pollMs: 2, command: { file: "C:\\claude.exe", args: [] } };
+      try {
+        const failed = detached.launchDetached(spec({ cwd: d }), path.join(d, "a"), () => {}, { ...base, wmiCreate: async () => ({ error: "WMI refused to start the supervisor (Win32_Process.Create returned 9)" }) });
+        const o = await failed.done;
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [null, null, undefined]);
+        assert.match(o.stderr, /returned 9/);
+        assert.ok(!nfsA.existsSync(path.join(d, "a", "supervisor.json")));
+        // A seam that throws is a failed launch too.
+        const threw = detached.launchDetached(spec({ cwd: d }), path.join(d, "t"), () => {}, { ...base, wmiCreate: () => Promise.reject(new Error("no WMI")) });
+        assert.match((await threw.done).stderr, /no WMI/);
+
+        let up = true;
+        let answer;
+        const late = detached.launchDetached(spec({ cwd: d }), path.join(d, "b"), () => {}, { ...base, alive: () => up, wmiCreate: () => new Promise((r) => (answer = r)) });
+        up = false;
+        await new Promise((r) => setTimeout(r, 30));
+        let settled = false;
+        late.done.then(() => (settled = true));
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(settled, false, "no pid yet: nothing to call lost");
+        answer({ pid: 77 });
+        assert.strictEqual((await late.done).lost, true, "its pid known, and gone");
+
+        let answer2;
+        const kept = detached.launchDetached(spec({ cwd: d }), path.join(d, "c"), () => {}, { ...base, pollMs: 1e9, wmiCreate: () => new Promise((r) => (answer2 = r)) });
+        kept.detach();
+        answer2({ pid: 88 });
+        await until(() => detached.hasDetachedRun(path.join(d, "c")));
+        assert.strictEqual(detached.readSupervisor(path.join(d, "c")).pid, 88);
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+
     test("detached run: claude is found on PATH by its full path — never in a relative entry, never a .cmd", () => {
       // POSIX paths and modes: on Windows `:` is a drive letter and there is no X_OK.
       if (process.platform === "win32") return;
@@ -21778,6 +21820,39 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         } finally {
           g.agent.stop();
         }
+      }
+    });
+
+    await atest("agent: a Windows run still waiting on WMI at an update's quit is cut, not kept — its kill request written; a start that finds a working run with no supervisor.json asks it to end too", async () => {
+      const w = fakeSupervisor();
+      let answer;
+      const winOpts = { ...w.opts, platform: "win32", wmiCreate: (line) => (w.procs.push(/'([^']*proc)'/.exec(line.replace(/''/g, "\u0000"))[1].replace(/\u0000/g, "'")), new Promise((r) => (answer = r))) };
+      const f = agentFixture({ detached: winOpts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => w.procs.length === 1 && f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["needsYou", true], "no supervisor.json yet: nothing to take up after the restart");
+      assert.ok(w.inbox().includes("kill"), "a supervisor WMI starts after all ends its claude at once");
+      assert.match(logText(f), /"event":"stop".*"keepRuns":true,"kept":0/);
+      answer({ pid: 5001 });
+
+      // The app ended before WMI answered (it took the helper with it): the next start finds no supervisor.json.
+      const v = fakeSupervisor();
+      const g = agentFixture({ detached: v.opts });
+      g.agent.onSnapshot(g.snapshot);
+      await until(() => g.agent.getState().running.length === 1);
+      const second = only(g)[0].runId;
+      g.agent.stop({ keepRuns: true });
+      nfsA.rmSync(path.join(v.proc(), "supervisor.json"));
+      const k = agentFixture({ home: g.dir, detached: v.opts });
+      try {
+        const item = only(k).find((i) => i.runId === second);
+        assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+        assert.ok(v.inbox().includes("kill"));
+      } finally {
+        k.agent.stop();
       }
     });
 

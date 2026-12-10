@@ -834,7 +834,13 @@ export function createAgent(deps: AgentDeps): Agent {
   const toAttach: AgentItemRecord[] = [];
   for (const item of store.data.items) {
     if (item.state === "working" && detachedRuns && hasDetachedRun(procDirOf(item.runId))) toAttach.push(item);
-    else if (item.state === "working") markInterrupted(item, now().toISOString());
+    else if (item.state === "working") {
+      // No supervisor.json: the app ended while a Windows launch waited on WMI, and the
+      // supervisor may have started after all. Asked to end its claude: it reads inbox/kill on
+      // its first look, and the resume ends a claude in claude.pid first (`endOrphan`).
+      if (detachedRuns) requestRun(procDirOf(item.runId), "kill");
+      markInterrupted(item, now().toISOString());
+    }
     // A drive's result from before this start: its push and its answer are
     // checked against what the app took in memory before the session
     // (`pushTo`), and that is gone. Marked to run again until
@@ -4262,7 +4268,8 @@ export function createAgent(deps: AgentDeps): Agent {
       if (opts.keepRuns && detachedRuns) {
         for (const item of working) {
           const r = running.get(item.runId);
-          if (r ? Boolean(r.handle.detach) : attaching.has(item.runId) || hasDetachedRun(procDirOf(item.runId))) kept.add(item.runId);
+          // Only with a supervisor.json: a Windows launch still waiting on WMI has none yet, and is cut.
+          if (r ? Boolean(r.handle.detach) && hasDetachedRun(procDirOf(item.runId)) : attaching.has(item.runId) || hasDetachedRun(procDirOf(item.runId))) kept.add(item.runId);
         }
       }
       // What runs now is interrupted by the app's closing, not stopped by you:

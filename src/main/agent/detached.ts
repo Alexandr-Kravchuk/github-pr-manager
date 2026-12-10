@@ -1,4 +1,4 @@
-import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -272,20 +272,22 @@ export function parseWmiCreate(out: string): { pid: number } | { error: string }
 /** Plain .NET through [wmiclass], no cmdlet: a PowerShell 7 PSModulePath can't break it. The line comes in the environment. */
 const WMI_CREATE = `$si = ([wmiclass]'Win32_ProcessStartup').CreateInstance(); $si.ShowWindow = 0; $r = ([wmiclass]'Win32_Process').Create($env:PRD_LINE, $env:PRD_CWD, $si); [Console]::Out.Write([string]$r.ReturnValue + ' ' + [string]$r.ProcessId)`;
 
-function wmiCreate(line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string): { pid: number } | { error: string } {
-  const r = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WMI_CREATE], {
-    env: { ...env, PRD_LINE: line, PRD_CWD: cwd },
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
+/** Asynchronous: WMI can take seconds to answer, and the app's main thread must not wait for it. */
+function wmiCreate(line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string): Promise<WmiResult> {
+  return new Promise((resolve) => {
+    execFile(
+      powershell,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WMI_CREATE],
+      { env: { ...env, PRD_LINE: line, PRD_CWD: cwd }, encoding: "utf8", windowsHide: true, timeout: 30_000 },
+      (err, out) => resolve(err && !String(out ?? "").trim() ? { error: err.message } : parseWmiCreate(String(out ?? ""))),
+    );
   });
-  if (r.error) return { error: r.error.message };
-  return parseWmiCreate(r.stdout ?? "");
 }
+type WmiResult = { pid: number } | { error: string };
 
 export interface DetachedOptions {
   /** Windows: starts the supervisor's command line through WMI; a test stands in. */
-  wmiCreate?: (line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string) => { pid: number } | { error: string };
+  wmiCreate?: (line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string) => Promise<{ pid: number } | { error: string }>;
   platform?: NodeJS.Platform;
   /** The POSIX shell the supervisor runs in; `/bin/sh` by default (a test runs it under dash too). */
   shell?: string;
@@ -510,7 +512,10 @@ function tailOf(file: string, max = 8_000): string {
 
 interface FollowInit {
   procDir: string;
+  /** The supervisor's pid; null while a Windows launch is still under way (`launch`), or when unknown. */
   pid: number | null;
+  /** A Windows launch through WMI still under way: its pid when it comes, or why it failed. */
+  launch?: Promise<WmiResult>;
   timeoutMs: number;
   awakeMs: number;
   /** Read the output written so far without telling: a run taken up again after a restart. */
@@ -529,6 +534,7 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
   const platform = opts.platform ?? process.platform;
   const alive = opts.alive ?? defaultAlive;
   const { procDir } = init;
+  let pid = init.pid;
   const outFile = path.join(procDir, F.out);
   let progress = initialProgress();
   let offset = 0;
@@ -631,7 +637,7 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
       return finish(exitCode, signal);
     }
     // Every few seconds: the supervisor is still there.
-    if (init.pid !== null && polls % Math.max(1, Math.round(4_000 / pollMs)) === 0 && !alive(init.pid)) {
+    if (pid !== null && polls % Math.max(1, Math.round(4_000 / pollMs)) === 0 && !alive(pid)) {
       if (readNew()) onProgress(progress);
       const late = readExit(procDir);
       if (late) {
@@ -645,6 +651,12 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
   const poll = setInterval(check, pollMs);
   if (init.spawnError) setImmediate(() => finish(null, null, { stderr: init.spawnError }));
   else setImmediate(check);
+  // The supervisor's pid, once WMI gives it: from then on its being gone is the run's loss. A
+  // launch that failed ends the run as one that never started — unless the app let go meanwhile.
+  void init.launch?.then((got) => {
+    if ("pid" in got) pid = got.pid;
+    else if (!detached) finish(null, null, { stderr: got.error });
+  });
 
   return {
     progress: () => progress,
@@ -704,17 +716,38 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
     file = opts.shell ?? "/bin/sh";
     supArgs = [path.join(procDir, "supervisor.sh"), procDir, String(Math.ceil(capMs / 1000)), claude.file, ...args];
   }
-  let pid: number | null = null;
-  let spawnError: string | undefined;
+  const record = (pid: number) => {
+    const rec: SupervisorRecord = { pid, platform, startedAt: new Date((opts.now ?? Date.now)()).toISOString(), timeoutMs: spec.timeoutMs };
+    try {
+      writeAtomic(path.join(procDir, F.supervisor), JSON.stringify(rec));
+    } catch {
+      // The run's folder is gone: so is the run.
+    }
+  };
   if (platform === "win32") {
     // Not a child of the app: Node puts its children on Windows in a job that ends them with
     // the app, and a detached one (no console) leaves Windows PowerShell doing nothing at all
-    // (checked on Windows 11, PowerShell 5.1). WMI starts it outside both, hidden.
+    // (checked on Windows 11, PowerShell 5.1). WMI starts it outside both, hidden — and takes
+    // its time, so the handle comes back at once and the pid follows. supervisor.json is
+    // written the moment it is known, followed or not (a restart meanwhile still finds the run).
+    // Until then there is none: the app's own stop cuts such a run (`hasDetachedRun` is false)
+    // and writes inbox/kill, which a supervisor that starts after all reads on its first look.
     const line = [file, ...supArgs].map(quoteWindowsArg).join(" ");
-    const got = (opts.wmiCreate ?? wmiCreate)(line, spec.cwd, supEnv, file);
-    if ("pid" in got) pid = got.pid;
-    else spawnError = got.error;
-  } else try {
+    let launch: Promise<WmiResult>;
+    try {
+      launch = (opts.wmiCreate ?? wmiCreate)(line, spec.cwd, supEnv, file).catch((e: Error) => ({ error: e.message }));
+    } catch (e) {
+      launch = Promise.resolve({ error: (e as Error).message });
+    }
+    const recorded = launch.then((got) => {
+      if ("pid" in got) record(got.pid);
+      return got;
+    });
+    return follow({ procDir, pid: null, timeoutMs: spec.timeoutMs, awakeMs: 0, replay: false, launch: recorded }, onProgress, opts);
+  }
+  let pid: number | null = null;
+  let spawnError: string | undefined;
+  try {
     const child = doSpawn(file, supArgs, { cwd: spec.cwd, env: supEnv, detached: true, stdio: "ignore", windowsHide: true });
     child.on("error", () => {
       // Reported by the follower: no supervisor, no exit.json, no pid alive.
@@ -725,10 +758,7 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
   } catch (e) {
     spawnError = (e as Error).message;
   }
-  if (pid !== null) {
-    const rec: SupervisorRecord = { pid, platform, startedAt: new Date((opts.now ?? Date.now)()).toISOString(), timeoutMs: spec.timeoutMs };
-    writeAtomic(path.join(procDir, F.supervisor), JSON.stringify(rec));
-  }
+  if (pid !== null) record(pid);
   return follow({ procDir, pid, timeoutMs: spec.timeoutMs, awakeMs: 0, replay: false, ...(spawnError ? { spawnError } : {}) }, onProgress, opts);
 }
 
