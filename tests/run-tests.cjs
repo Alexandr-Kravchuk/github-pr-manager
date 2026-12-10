@@ -21565,6 +21565,40 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: a detached run that ended while the app was away spends its cost once — a start that reads its end again (diagrams still drawing at the restart) doesn't spend it again", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        assert.strictEqual(g.agent.getState().costToday, 1.25);
+      } finally {
+        g.agent.stop();
+      }
+      // The app restarted while the run's end was still being read: the item is "working" on disk again.
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      const item = state.items.find((i) => i.runId === runId);
+      item.state = "working";
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const h = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        h.agent.onSnapshot(h.snapshot);
+        await until(() => only(h).find((i) => i.runId === runId).state !== "working");
+        assert.strictEqual(h.agent.getState().costToday, 1.25, "counted once (the proc folder's `counted` mark)");
+      } finally {
+        h.agent.stop();
+      }
+    });
+
     await atest("agent: a lost run's claude whose command line names another session — a reused pid — is never killed; the kill request is still written", async () => {
       const w = fakeSupervisor();
       const f = agentFixture({ detached: w.opts });
