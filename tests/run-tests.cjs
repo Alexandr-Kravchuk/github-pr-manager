@@ -13870,6 +13870,20 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.ok(done && awake.awakeMs() >= 30);
     });
 
+    await atest("agent runner: a run's time limit carries the awake time it had used — it expires after the limit minus that, not before", async () => {
+      for (const elapsedMs of [0, 60]) {
+        // Each step finds the clock 10 ms on: awake time and the clock agree.
+        let t = 0;
+        let firedAt = null;
+        const d = runner.awakeDeadline(100, () => (firedAt = t), { stepMs: 10, now: () => (t += 10), elapsedMs });
+        const t0 = t;
+        for (let i = 0; i < 200 && firedAt === null; i++) await new Promise((r) => setTimeout(r, 5));
+        d.stop();
+        assert.strictEqual(firedAt - t0, 100 - elapsedMs, `elapsed ${elapsedMs}: fires once ${100 - elapsedMs} ms are left, not before`);
+        assert.strictEqual(d.awakeMs(), 100);
+      }
+    });
+
     test("keep awake: one blocker while a run works on mains power with the setting on — released when any of the three stops; the setting read sparingly", () => {
       const ka = require(path.join(__dirname, "../dist/main/main/keep-awake.js"));
       let t = 0;
@@ -14256,17 +14270,20 @@ test("settings search: every section is on a real tab, every tab has a section",
         // The app is away; the session goes on.
         f.out({ type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
         const seen = [];
-        const a = await detached.attachDetached(f.procDir, (p) => seen.push(p), f.opts);
+        // A step of 25 ms (of the 60 s limit): the awake time carried over leaves 10 ms, so the first step or two run it out.
+        const a = await detached.attachDetached(f.procDir, (p) => seen.push(p), { ...f.opts, stepMs: 25 });
         assert.strictEqual(a.state, "live");
         assert.strictEqual(a.handle.progress().sessionId, "sess-1", "the backlog is read");
-        await new Promise((r) => setTimeout(r, 40));
+        assert.ok(!f.inbox().includes("kill"), "not before a step");
+        // Without the carried 59,990 ms this would be 60 s away: the kill landing proves the carry-over.
+        await until(() => f.inbox().includes("kill"), 2000);
+        // The follower polled meanwhile (every 10 ms, a step is 25): still nothing told.
         assert.strictEqual(seen.length, 0, "…without telling: an old usage reading must not bring a hold back");
         f.out({ type: "result", subtype: "success", is_error: false, result: "finished while the app was away" });
         await until(() => seen.length > 0);
-        // 10 ms of the 60 s limit was left: it runs out on the first step.
-        await until(() => f.inbox().includes("kill"), 2000).catch(() => {});
-        f.exit(0);
+        f.exit(143, true);
         const o = await a.handle.done;
+        assert.strictEqual(o.timedOut, true, "the limit, not you, ended it");
         assert.strictEqual(o.progress.result.text, "finished while the app was away");
         assert.strictEqual(settled, false, "the detached handle never settles");
       } finally {
