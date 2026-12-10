@@ -234,6 +234,8 @@ export function windowsSupervisorArgs(procDir: string, capMs: number): string[] 
 
 export interface DetachedOptions {
   platform?: NodeJS.Platform;
+  /** The POSIX shell the supervisor runs in; `/bin/sh` by default (a test runs it under dash too). */
+  shell?: string;
   /** Starts the supervisor; a test stands in. */
   spawn?: (file: string, args: string[], opts: SpawnOptions) => ChildProcess;
   /** The session's program: claude found on PATH by default; a test's stand-in (a node script). */
@@ -274,7 +276,7 @@ export function readCommandLine(pid: number, platform: NodeJS.Platform = process
         (err, out) => done(err, String(out)),
       );
     } else {
-      execFile("/bin/ps", ["-o", "command=", "-p", String(pid)], { timeout: 10_000 }, (err, out) => done(err, String(out)));
+      execFile("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }, (err, out) => done(err, String(out)));
     }
   });
 }
@@ -557,7 +559,7 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
     }
   } else {
     fs.writeFileSync(path.join(procDir, "supervisor.sh"), POSIX_SUPERVISOR);
-    file = "/bin/sh";
+    file = opts.shell ?? "/bin/sh";
     supArgs = [path.join(procDir, "supervisor.sh"), procDir, String(Math.ceil(capMs / 1000)), claude.file, ...args];
   }
   let pid: number | null = null;

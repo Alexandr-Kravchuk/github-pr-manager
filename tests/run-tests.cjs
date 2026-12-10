@@ -14030,6 +14030,8 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.ok(!detached.WINDOWS_SUPERVISOR.match(/\b(Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content)\b/), "no cmdlet: a PSModulePath from PowerShell 7 breaks module loading");
     });
     test("detached run: claude is found on PATH by its full path — never in a relative entry, never a .cmd", () => {
+      // POSIX paths and modes: on Windows `:` is a drive letter and there is no X_OK.
+      if (process.platform === "win32") return;
       const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-path-"));
       try {
         const bin = path.join(d, "bin");
@@ -14039,10 +14041,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(detached.findOnPath("claude", { PATH: `relative:${bin}` }, "darwin"), path.join(bin, "claude"));
         assert.strictEqual(detached.findOnPath("claude", { PATH: "relative" }, "darwin"), null);
         assert.strictEqual(detached.findOnPath("notexec", { PATH: bin }, "linux"), null, "not executable");
-        if (process.platform !== "win32") {
-          nfsA.writeFileSync(path.join(bin, "claude.cmd"), "@echo off");
-          assert.strictEqual(detached.findOnPath("claude", { Path: bin }, "win32"), null, "a .cmd isn't taken");
-        }
+        nfsA.writeFileSync(path.join(bin, "claude.cmd"), "@echo off");
+        assert.strictEqual(detached.findOnPath("claude", { Path: bin }, "win32"), null, "a .cmd isn't taken");
       } finally {
         nfsA.rmSync(d, { recursive: true, force: true });
       }
@@ -14228,8 +14228,13 @@ test("settings search: every section is on a real tab, every tab has a section",
 
     // The real supervisor, a real process standing in for claude: the app's side
     // is dropped mid-run and taken up again from the files alone.
-    await atest("detached run: the real supervisor keeps a session through the app's restart — re-attached from its output, the note lands, the result is read, the exit recorded", async () => {
-      const d = nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-real-")));
+    // In a folder named like userData ("Application Support/PR Dashboard"), with a quote too;
+    // under /bin/sh, and under dash where there is one (Ubuntu's /bin/sh, the CI's).
+    const realShells = process.platform === "win32" ? [undefined] : ["/bin/sh", ...["/bin/dash", "/usr/bin/dash"].filter((x) => nfsA.existsSync(x)).slice(0, 1)];
+    for (const shell of realShells)
+    await atest(`detached run: the real supervisor${shell ? ` (${shell})` : ""} keeps a session through the app's restart — re-attached from its output, the note lands, the result is read, the exit recorded`, async () => {
+      const d = path.join(nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-real-"))), "App Support", "O'Neil PR");
+      nfsA.mkdirSync(d, { recursive: true });
       const procDir = path.join(d, "proc");
       const fake = path.join(d, "fake-claude.js");
       nfsA.writeFileSync(
@@ -14244,7 +14249,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 }).on("close", () => process.exit(0));
 `,
       );
-      const opts = { pollMs: 20, command: { file: process.execPath, args: [fake] } };
+      const opts = { pollMs: 20, command: { file: process.execPath, args: [fake] }, ...(shell ? { shell } : {}) };
       let h = null;
       try {
         h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
@@ -14262,11 +14267,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       } finally {
         detached.requestRun(procDir, "kill");
         await new Promise((r) => setTimeout(r, 300));
-        nfsA.rmSync(d, { recursive: true, force: true });
+        nfsA.rmSync(path.dirname(path.dirname(d)), { recursive: true, force: true });
       }
     });
 
-    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts } = {}) => {
+    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const co = path.join(dir, "checkout");
@@ -14285,6 +14290,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         scenarios: overScenarios({ ...SHADOW_SCENARIOS, reapprove: { mode: "off", askReviewers: true } }, over.scenarios),
       });
       let settings = cfg.validateSettings({ hosts: [], claude: claudeOver, agent: quiet({ enabled, ...agentOver }) });
+      let broken = settingsBroken;
       const agent = agentCore.createAgent({
         onChange,
         openResume,
@@ -14296,7 +14302,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         // Not your real ~/.claude/skills: what a test mounts must not depend on the machine.
         userSkillsDir: path.join(dir, "no-skills"),
         dir: path.join(dir, "agent"),
-        loadSettings: () => settings,
+        // `settingsBroken`: the file can't be read (a scan, an installer holding it).
+        loadSettings: () => {
+          if (broken) throw new Error("EBUSY: settings.json is held");
+          return settings;
+        },
         getSnapshot: () => snapshot,
         // Your live Claude sessions; a test changes the array in place.
         getSessions: () => sessions,
@@ -14332,7 +14342,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         claudeOver = over;
         settings = cfg.validateSettings({ hosts: [], claude: over, agent: settings.agent });
       };
-      return { agent, snapshot, gitCalls, rawGitCalls, children, dir, setAgent, setClaude };
+      return { agent, snapshot, gitCalls, rawGitCalls, children, dir, setAgent, setClaude, setBroken: (on) => (broken = on) };
     };
 
     const captureJs = path.join(__dirname, "../dist/main/main/agent/capture.js");
@@ -21437,6 +21447,79 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(only(k)[0].state, "working", "going on in its session");
       } finally {
         k.agent.stop();
+      }
+    });
+
+    await atest("agent: settings unreadable right after the restart don't give up a live detached run — no second session starts beside it", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        await new Promise((r) => setTimeout(r, 80));
+        assert.strictEqual(w.procs.length, 1, "no second launch");
+        assert.ok(!w.inbox().includes("kill"));
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+        g.setBroken(false);
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+        w.exit(0);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state === "done");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a drive taken up after an update gets its push place rebuilt at its end — recovered, so On holds the push for your click; one whose place can't be rebuilt starts over", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const on = { scenarios: { driveCi: { mode: "on", maxAttempts: 2 } } };
+      for (const listed of [true, false]) {
+        const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+        nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+        const state = { commits: [] };
+        const w = fakeSupervisor();
+        const f = agentFixture({ pr: mine, detached: w.opts, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const first = only(f)[0];
+        assert.strictEqual(first.scenario, "drive");
+        f.agent.stop({ keepRuns: true });
+        nfsA.mkdirSync(first.worktree, { recursive: true });
+        // Listed: the clone vouches for the worktree. Not listed: nothing vouches for where it pushes.
+        if (listed) listWorktree(commonDir, first.worktree);
+        const g = agentFixture({ home: f.dir, pr: mine, detached: w.opts, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
+        try {
+          await until(() => g.agent.getState().running.length === 1);
+          state.commits = fourCommits;
+          state.ahead = 4;
+          w.out({ type: "system", subtype: "init", session_id: "s" });
+          w.out({ type: "result", subtype: "success", is_error: false, result: block({ summary: "Fixed the build.", asks: [], findings: [] }) });
+          w.exit(0);
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g).find((i) => i.runId === first.runId).state !== "working");
+          const ended = only(g).find((i) => i.runId === first.runId);
+          if (listed) {
+            assert.strictEqual(ended.state, "needsYou");
+            assert.strictEqual(ended.pushTo.recovered, true);
+            assert.ok(!ended.pushed, "On, yet not pushed by itself");
+            assert.strictEqual(ended.drive.commits.length, 4);
+            assert.match(ended.headline, /held: the app restarted since the run started, push it yourself$/);
+            assert.ok(!g.gitCalls.some((a) => a[0] === "push"), "no push");
+          } else {
+            assert.strictEqual(ended.state, "done");
+            assert.ok(ended.headline.startsWith(view.AGENT_CLOSED.rerun), ended.headline);
+            assert.ok(only(g).some((i) => i.runId !== first.runId && i.scenario === "drive"), "a new run");
+            assert.ok(!g.gitCalls.some((a) => a[0] === "push"), "no push");
+          }
+        } finally {
+          g.agent.stop();
+          f.agent.stop();
+        }
       }
     });
 

@@ -2384,6 +2384,9 @@ export function createAgent(deps: AgentDeps): Agent {
       return;
     }
     attaching.delete(item.runId);
+    // Given up on — or lost: its supervisor gone, or a live pid it couldn't be sure of — the
+    // session is asked to end first, so the resume that follows is never a second one beside it.
+    if (!attached || attached.state === "lost" || item.state !== "working" || !item.sessionId) requestRun(procDirOf(item.runId), "kill");
     if (!attached || item.state !== "working" || !item.sessionId) {
       attached?.handle.detach?.();
       if (item.state === "working") {
@@ -2405,19 +2408,11 @@ export function createAgent(deps: AgentDeps): Agent {
     changed();
     const runDir = path.join(deps.dir, "runs", item.runId);
     const folder: RunFolder | null = item.runFolder && fs.existsSync(item.runFolder) ? { runDir: item.runFolder, outDir: path.join(item.runFolder, "out"), wrapperPath: path.join(item.runFolder, "bin", "pr-review-publish.sh") } : null;
-    const all = loadAll();
-    if (!all) {
-      // Read again at its end; nothing to go by now.
-      entry.handle.detach?.();
-      running.delete(item.runId);
-      markInterrupted(item, stamp(), "the settings couldn't be read after the restart");
-      void store.save();
-      changed();
-      return;
-    }
+    // The PR and the settings are read at its end (`finishRun`): right after an update the
+    // settings file may be unreadable for a moment, and the session needs neither meanwhile.
     await finishRun(item, entry, {
-      pr: snapshotPr(item.prId),
-      all,
+      pr: null,
+      all: null,
       folder,
       dir: item.worktree ?? path.join(runDir, "cwd"),
       sessionId: item.sessionId,
@@ -2486,7 +2481,7 @@ export function createAgent(deps: AgentDeps): Agent {
   async function finishRun(
     item: AgentItemRecord,
     entry: Running,
-    ctx: { pr: PullRequest | null; all: Settings; folder: RunFolder | null; dir: string; sessionId: string; reattached?: boolean },
+    ctx: { pr: PullRequest | null; all: Settings | null; folder: RunFolder | null; dir: string; sessionId: string; reattached?: boolean },
   ): Promise<void> {
     const { folder, dir, sessionId } = ctx;
     let { pr, all } = ctx;
@@ -2502,8 +2497,14 @@ export function createAgent(deps: AgentDeps): Agent {
       await snapshotSeen;
       if (stopped) return;
       pr = snapshotPr(item.prId);
-      const now = loadAll();
-      if (now) all = now;
+      all = loadAll() ?? all;
+    }
+    if (!all) {
+      // Its session has ended: going on in it later is safe.
+      markInterrupted(item, stamp(), "the settings couldn't be read after the restart");
+      void store.save();
+      changed();
+      return;
     }
     const s = all.agent;
     const result = outcome.progress.result;

@@ -1559,11 +1559,26 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
     afresh.) A re-attached drive's `pushTo` is memory-only and gone: it is
     rebuilt at the drive's end with `recoverPushTo`, `recovered` (pushed only
     on your click), or the drive starts over (`startDriveOver`, shared with
-    the resume path).
+    the resume path). `out.jsonl` and `exit.json` are files at rest: a
+    restricted session can't reach `proc`, but a full-context drive writes
+    anywhere and could forge its own stream there (a result, a cost, a usage
+    reading) — no more than its stdout could say, and its push still goes
+    through `recoverPushTo` and your click.
+  - **Giving up never leaves a second session.** Every path that calls a
+    taken-up run interrupted or lost writes `inbox/kill` first, and the
+    settings and the PR are read at the run's end, not at the attach — right
+    after an installer they may be unreadable for a moment.
+  - **Version skew.** After an update the new build's `hook.js` and
+    `capture.js` judge the old run's `guard.json` and `run.json`: keep those
+    formats readable by the next build (a field added is fine, one renamed
+    must be read both ways).
   - **During the update** the guard hook and the publish wrapper, which run
     the app's binary, can't start. `hookCommand` ends in `|| exit 2`, so a
     hook that fails or can't start refuses the call; Claude Code would
-    otherwise let any exit status but 2 through.
+    otherwise let any exit status but 2 through (checked through `sh -c`: a
+    missing binary and a crash give 2, an allow stays 0). Not checked: which
+    shell runs hooks on Windows — `||` and `exit 2` parse in Git Bash and in
+    cmd alike.
   - **Downgrading while runs live is unsafe.** A build without this feature
     marks the `working` items interrupted and resumes their sessions beside
     the live ones, two sessions in one worktree. Quit first, which ends them.
