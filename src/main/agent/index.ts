@@ -31,6 +31,7 @@ import {
   boardStage,
   budgetSpent,
   cardKey,
+  cleanSelfReview,
   isFeedbackOnly,
   keyHead,
   NO_CHECKOUT_WHY,
@@ -2393,6 +2394,8 @@ export function createAgent(deps: AgentDeps): Agent {
             item.planHash = planHash(planText);
             item.headline = `Would post: ${describePlan(item.plan)}`;
             publishNow = item.mode === "on" && (item.result?.asks.length ?? 0) === 0;
+          } else if (cleanSelfReview(item)) {
+            item.headline = "Self-reviewed — nothing to fix";
           } else {
             item.headline = "No commits — see what it found";
           }

@@ -15804,6 +15804,17 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(view.agentNoticeTitle("needsYou", checked, null), "Approval feedback checked, nothing to change: #1");
       // A CI drive with nothing to push still couldn't do it.
       assert.strictEqual(view.resultAction({ ...checked, reasons: ["ci"] }, "mine", null).kind, "fix");
+      // A clean self-review with nothing to commit is an answer too, not "couldn't finish" (creatio-playwright-tests#6491).
+      const selfClean = { ...checked, reasons: ["self"], result: { summary: "0 findings, approve.", asks: [], findings: [{ severity: "note", text: "not reproduced", where: "" }], authorQuestions: [], structured: true, findingsChecked: true } };
+      assert.strictEqual(view.resultAction(selfClean, "mine", null), null);
+      assert.strictEqual(view.agentNoticeTitle("needsYou", selfClean, null), "Self-review found nothing to fix: #1");
+      // A Major it didn't fix, a question, an unread findings list, or more than a self-review: still yours.
+      assert.strictEqual(view.resultAction({ ...selfClean, result: { ...selfClean.result, findings: [{ severity: "major", text: "m", where: "" }] } }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...selfClean, result: { ...selfClean.result, findingsChecked: false } }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...selfClean, result: { ...selfClean.result, structured: false } }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...selfClean, reasons: ["self", "ci"] }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...selfClean, result: { ...selfClean.result, asks: [{ question: "q", options: [] }] } }, "mine", null).kind, "decide");
+      assert.strictEqual(view.resultAction({ ...selfClean, drive: drive(1) }, "mine", null).kind, "push");
       // Red CI comes first; its card names the feedback too.
       const red = { ...pr, ciState: "failure", failingChecks: [] };
       assert.deepStrictEqual(where(stage(red)), ["mine", "you", "fixYourself", "Open on GitHub", false]);
@@ -22186,6 +22197,14 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(reconcile.nothingForYou(r({ result: card({ findings: [{ severity: "major", text: "t", where: "" }] }) })), false, "a major finding");
       assert.strictEqual(reconcile.nothingForYou(r({ result: card({ findings: [{ severity: "minor", text: "t", where: "" }] }) })), true);
       assert.strictEqual(reconcile.nothingForYou(r({ scenario: "drive" })), false, "a drive with no commits: CI is still red");
+      const selfCard = card({ findingsChecked: true });
+      const selfRun = (o) => r({ scenario: "drive", reasons: ["self"], drive: { commits: [] }, result: selfCard, ...o });
+      assert.strictEqual(reconcile.nothingForYou(selfRun({})), true, "a clean self-review with no commits is done");
+      assert.strictEqual(reconcile.nothingForYou(selfRun({ drive: { commits: [{ sha: "a", subject: "s" }] } })), false, "commits to push");
+      assert.strictEqual(reconcile.nothingForYou(selfRun({ plan: { replies: [] } })), false, "something to send");
+      assert.strictEqual(reconcile.nothingForYou(selfRun({ reasons: ["ci"] })), false, "a CI drive");
+      assert.strictEqual(reconcile.nothingForYou(selfRun({ result: card({ findingsChecked: true, findings: [{ severity: "blocker", text: "t", where: "" }] }) })), false, "a blocker");
+      assert.strictEqual(reconcile.nothingForYou(selfRun({ result: card({}) })), false, "a findings list it couldn't read in full");
       assert.strictEqual(reconcile.nothingForYou(r({ runFolder: undefined })), false, "a plain dry run's text is yours to post");
       assert.strictEqual(reconcile.nothingForYou(r({ result: undefined })), false);
     });

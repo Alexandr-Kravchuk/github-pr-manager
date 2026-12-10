@@ -527,6 +527,8 @@ export function resultAction(item: AgentItem, lane: BoardLane, headOid: string |
       // An approval's feedback checked and nothing in it held: an answer, not a failure — the
       // feedback card (GitHub's say-so) comes back with the run's words, and Mark as read on it.
       if (n === 0 && isFeedbackOnly(item.reasons)) return null;
+      // A self-review that found nothing to fix: an answer, not a failure — GitHub places the card.
+      if (n === 0 && replies === 0 && cleanSelfReview(item)) return null;
       // It ran to the end and has nothing to push: it couldn't do it.
       return item.drive ? fix() : null;
     }
@@ -981,6 +983,23 @@ export function isFeedbackOnly(reasons: readonly string[] | undefined): boolean 
   return !!reasons && reasons.length > 0 && reasons.every((r) => r === "feedback");
 }
 
+/** A drive that is your PR's self-review and nothing else: no CI, no conflict, no comments. */
+export function isSelfReviewOnly(reasons: readonly string[] | undefined): boolean {
+  return !!reasons && reasons.length > 0 && reasons.every((r) => r === "self");
+}
+
+/**
+ * A self-review that ended clean: its own `prd-result` block, a findings list
+ * read in full, no question for you and no Blocker or Major. With no commits
+ * that is the answer "nothing to fix" — not "the agent couldn't finish".
+ */
+export function cleanSelfReview(item: Pick<AgentItem, "scenario" | "reasons" | "result">): boolean {
+  if (item.scenario !== "drive" || !isSelfReviewOnly(item.reasons)) return false;
+  const card = item.result;
+  if (!card?.structured || !card.findingsChecked || card.asks.length > 0) return false;
+  return !card.findings.some((f) => f.severity === "blocker" || f.severity === "major");
+}
+
 /** A drive on what reviewers wrote — thread comments, an approval's feedback — and nothing else: no CI, no conflict. */
 export function answersReviewers(reasons: readonly string[] | undefined): boolean {
   return !!reasons && reasons.length > 0 && reasons.every((r) => r === "comments" || r === "feedback");
@@ -1153,6 +1172,9 @@ export function agentNoticeTitle(kind: "needsYou" | "failed" | "finished", item:
   const action = resultAction(item, laneOfScenario(item.scenario), headOid);
   if (!action && item.scenario === "drive" && isFeedbackOnly(item.reasons)) {
     return `Approval feedback checked, nothing to change: ${pr}`;
+  }
+  if (!action && cleanSelfReview(item) && (item.drive?.commits.length ?? 0) === 0) {
+    return `Self-review found nothing to fix: ${pr}`;
   }
   switch (action?.kind) {
     case "send":
