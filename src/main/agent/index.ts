@@ -2017,6 +2017,16 @@ export function createAgent(deps: AgentDeps): Agent {
         await recoverPushTo(item);
       } catch (e) {
         item.resumeSession = undefined;
+        // Nothing vouches for where it would push: it starts over as a new run, as every
+        // drive did before (a clone whose config redirects a push is refused here each time).
+        logRun(item, "not-resumed", { detail: `its push place couldn't be rebuilt: ${(e as Error).message} — starts over` });
+        if (pr) {
+          const asked = item.key.endsWith("|asked") && !item.notAsked;
+          const reasons = askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false);
+          const from = carried(item, true);
+          await closeAs(item, AGENT_CLOSED.rerun);
+          if (enqueueAsked(pr, s, "drive", reasons, undefined, from, asked ? "asked" : "own").ok) return;
+        }
         return fail("Couldn't take the drive up again after the restart", (e as Error).message);
       }
     }

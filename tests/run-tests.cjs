@@ -20012,19 +20012,27 @@ test("settings search: every section is on a real tab, every tab has a section",
       const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
       nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
       const state = { commits: [] };
-      const f = agentFixture({ pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+      const on = { scenarios: { driveCi: { mode: "on", maxAttempts: 2 } } };
+      const f = agentFixture({ pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
       let again;
       try {
         f.agent.onSnapshot(f.snapshot);
         await until(() => f.children.length > 0 && only(f)[0]?.state === "working");
         const first = only(f)[0];
         assert.strictEqual(first.scenario, "drive");
+        assert.strictEqual(first.mode, "on");
         f.agent.stop();
         assert.ok(only(f)[0].interrupted, "cut short by the app's closing");
         listWorktree(commonDir, first.worktree);
         // The fake git makes no folder; a real worktree is one.
         nfsA.mkdirSync(first.worktree, { recursive: true });
-        again = agentFixture({ home: f.dir, pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+        // The session goes on, commits the fix and ends.
+        const finishes = (c) => {
+          state.commits = fourCommits;
+          state.ahead = 4;
+          succeed(block({ summary: "Fixed the build.", asks: [], findings: [] }))(c);
+        };
+        again = agentFixture({ home: f.dir, pr: mine, script: finishes, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
         again.agent.onSnapshot(again.snapshot);
         await until(() => again.children.length > 0);
         const args = again.children[0].args;
@@ -20034,13 +20042,18 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.ok(item, "the same run, not a new one");
         assert.strictEqual(item.pushTo.recovered, true, "rebuilt before the session went on: pushed only on your click");
         assert.ok(!only(again).some((i) => i.runId !== first.runId && i.scenario === "drive"), "no drive started over");
+        await until(() => only(again).find((i) => i.runId === first.runId).state === "needsYou");
+        const ended = only(again).find((i) => i.runId === first.runId);
+        assert.strictEqual(ended.drive.commits.length, 4, "the commits of both sessions");
+        assert.ok(!ended.pushed, "On, yet not pushed by itself");
+        assert.match(ended.headline, /held: the app restarted since the run started, push it yourself$/);
       } finally {
         f.agent.stop();
         again?.agent.stop();
       }
     });
 
-    await atest("agent restart: a cut-short drive whose push place can't be rebuilt doesn't go on — it fails with why, and no session runs", async () => {
+    await atest("agent restart: a cut-short drive whose push place can't be rebuilt doesn't go on — it starts over as a new run, as before", async () => {
       const A = "a".repeat(40);
       const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
       const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
@@ -20057,11 +20070,12 @@ test("settings search: every section is on a real tab, every tab has a section",
         nfsA.mkdirSync(first.worktree, { recursive: true });
         again = agentFixture({ home: f.dir, pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
         again.agent.onSnapshot(again.snapshot);
-        await until(() => only(again).find((i) => i.runId === first.runId)?.state === "error");
+        await until(() => again.children.length > 0);
         const item = only(again).find((i) => i.runId === first.runId);
-        assert.strictEqual(item.headline, "Couldn't take the drive up again after the restart");
-        assert.ok(!item.pushTo, "no push place");
+        assert.strictEqual(item.state, "done");
+        assert.ok(item.headline.startsWith(view.AGENT_CLOSED.rerun), item.headline);
         assert.ok(!again.children.some((c) => c.args.includes("--resume")), "its session didn't go on");
+        assert.ok(only(again).some((i) => i.runId !== first.runId && i.scenario === "drive" && i.key.endsWith("|asked") && i.notAsked), "a new run, not marked as your ask");
       } finally {
         f.agent.stop();
         again?.agent.stop();
@@ -21879,7 +21893,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
-    await atest("agent: an interrupted drive, or a run whose folder is gone, starts over as a new run", async () => {
+    await atest("agent: an interrupted drive with no checkout recorded, or a run whose folder is gone, starts over as a new run", async () => {
       const base = { prId: "PR_R", prNumber: 7, repo: "a/b", url: "https://github.com/a/b/pull/7", title: "t", hostLabel: "GH", mode: "shadow", state: "working", headline: "h", queuedAt: "2026-11-05T00:00:00Z" };
       for (const [scenario, folder] of [["drive", "here"], ["review", "gone"]]) {
         const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
