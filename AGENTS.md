@@ -362,7 +362,11 @@ Three layers:
   reads the same list and runs again whenever the list changes
   (`sessionsChanged`), or a PR whose session ended would keep its reason until
   the PR moved), and the Board offers no "Let the agent …" there
-  (`OWN_SESSION_WHY` in `shared/agent-view.ts`)),
+  (`OWN_SESSION_WHY` in `shared/agent-view.ts`); that reason is set only
+  where the plan held a run back, so main also lists every PR a session of
+  yours holds as `AgentState.ownSession` and the Board reads that — a green
+  PR of yours read "waiting for reviewers" and its approval-feedback card
+  offered the agent beside your session (creatio-ui#4729)),
   `settings-search.ts` (the Settings screen's tabs, which section sits on which,
   and the keywords its search box matches — every word of the query must hit a
   section's title or keywords; a setting whose label is missing there cannot be

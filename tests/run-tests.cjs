@@ -15186,6 +15186,25 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
+    await atest("agent: main lists the PRs your Claude session holds even when no run was held back — a green PR of yours reads 'waiting for reviewers' (creatio-ui#4729)", async () => {
+      const csm = require(path.join(__dirname, "../dist/main/shared/claude-sessions.js"));
+      const view = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+      const sessions = [];
+      const f = agentFixture({ pr: reviewPr({ role: "author", requestedOfMe: false }), script: keepWorking, sessions });
+      try {
+        const pr = f.snapshot.pullRequests[0];
+        sessions.push({ id: "yours", name: "PR 7 by hand", status: "idle", where: "desktop", prKeys: [csm.prUrlKey(pr.url)], repoKeys: [], branch: null });
+        f.agent.onSnapshot(f.snapshot);
+        assert.notStrictEqual(f.agent.getState().idle[pr.id], view.OWN_SESSION_WHY, "nothing to drive: the reason doesn't name the session");
+        assert.deepStrictEqual(f.agent.getState().ownSession, [pr.id], "the Board still learns of it");
+        sessions.length = 0;
+        f.agent.sessionsChanged();
+        assert.deepStrictEqual(f.agent.getState().ownSession, [], "the session ended");
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     const ipcAgent = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
     test("ipc: an agent action is a known type on a run id; a hint is trimmed and bounded", () => {
       const RID = "00000000-0000-4000-8000-000000000001";
@@ -15966,6 +15985,17 @@ test("settings search: every section is on a real tab, every tab has a section",
       });
       // The agent off: no button that starts it.
       assert.deepStrictEqual(xOne(pr, [], { enabled: false }).choices.map((c) => c.label), ["Mark as read 👀", "Read on GitHub"]);
+      // Your Claude session holds the PR (main's list — the idle reason only says "waiting for reviewers"):
+      // the way back to it comes first, and nothing starts the agent, which main would refuse (creatio-ui#4729).
+      const held = xOne(pr, [], { idle: { [pr.id]: "Yours — waiting for reviewers" }, ownSession: [pr.id] });
+      assert.deepStrictEqual(held.choices.map((c) => [c.label, c.control ?? c.act?.type ?? null, Boolean(c.primary)]), [
+        ["Open your Claude session", "session", true],
+        ["Mark as read 👀", "markFeedbackRead", false],
+        ["Read on GitHub", null, false],
+      ]);
+      assert.ok(!held.choices.some((c) => c.act?.type === "enqueue"));
+      assert.ok(held.feedback.notes.length === 1, "the quotes stay on the card");
+      assert.strictEqual(xOne(pr, [], { ownSession: ["other"] }).choices[0].label, "Mark as read 👀", "another PR's session changes nothing");
       // The agent checked it and nothing held: an answer, not a failure — the feedback card comes back with its words.
       const checked = sIt({ scenario: "drive", reasons: ["feedback"], state: "needsYou", drive: drive(0), result: { summary: "Neither point holds at this head.", asks: [], findings: [], authorQuestions: [], structured: true } });
       assert.deepStrictEqual(where(stage(pr, [checked])), ["mine", "you", "feedback", "Mark as read 👀", false]);

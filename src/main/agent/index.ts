@@ -925,6 +925,8 @@ export function createAgent(deps: AgentDeps): Agent {
   let sdlcBadges: Record<string, { key: string; stage: string | null }> = {};
   /** The last plan's PRs with no checkout the agent may work in (`AgentState.noCheckout`). */
   let noCheckoutIds: string[] = [];
+  /** The last plan's PRs a Claude session of yours holds (`AgentState.ownSession`). */
+  let ownSessionIds: string[] = [];
 
   /** A newer run on a PR replaces what waited there in its lane: an older review, an older drive. */
   function supersede(fresh: AgentItemRecord): void {
@@ -1729,6 +1731,7 @@ export function createAgent(deps: AgentDeps): Agent {
       settling = {};
       sdlcBadges = {};
       noCheckoutIds = [];
+      ownSessionIds = [];
       replanAt = null;
       stopRunsForOff();
       // Switched on again, the journal starts from where things stand then.
@@ -1808,6 +1811,9 @@ export function createAgent(deps: AgentDeps): Agent {
     // "Self-review again" were refused for it. Looked up only while the agent
     // may not clone by itself, once per repository (`cloneOf`).
     noCheckoutIds = s.cloneMissing ? [] : snapshot.pullRequests.filter((pr) => !cloneOf(pr)).map((pr) => pr.id);
+    // The plan names your session only where it would have started a run; the
+    // Board needs it on every card, or a green PR of yours offers the agent.
+    ownSessionIds = snapshot.pullRequests.filter((pr) => sessionsForPr(pr, sessions).length > 0).map((pr) => pr.id);
     idle = Object.fromEntries(plan.idle);
     settling = Object.fromEntries(plan.settling);
     sweepWorktrees();
@@ -3924,6 +3930,7 @@ export function createAgent(deps: AgentDeps): Agent {
         orchestrated: sdlcBadges,
         setAside: liveSetAside(),
         noCheckout: noCheckoutIds,
+        ownSession: ownSessionIds,
       };
     },
     ownSessionIds: () => new Set(store.data.items.filter((i) => i.state === "working" && i.sessionId).map((i) => i.sessionId!)),

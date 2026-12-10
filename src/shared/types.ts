@@ -1507,6 +1507,14 @@ export interface AgentState {
    * Empty while that setting is on.
    */
   noCheckout?: string[];
+  /**
+   * The PRs (by id) a Claude session of yours holds now (`sessionsForPr` over
+   * the plan's sessions), whatever their idle reason says: the plan names the
+   * session only where it would have started a run, so a green PR of yours
+   * read "waiting for reviewers" and its Board card offered the agent anyway.
+   * Empty while the agent is off.
+   */
+  ownSession?: string[];
 }
 
 /** What the renderer may ask of the agent. It names a run or a PR by id — never a path or a command. */

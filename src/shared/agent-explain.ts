@@ -231,7 +231,8 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
   // Starting a run only works while the agent is on, never on a PR an SDLC run
   // has, and never beside a Claude session of yours on it: the main process
   // refuses that too, since two sessions on one PR answer the same threads twice.
-  const sessionOnIt = isOwnSessionWhy(stage.why);
+  // Main's list first: the idle reason names the session only where a run was held back.
+  const sessionOnIt = Boolean(state.ownSession?.includes(prId)) || isOwnSessionWhy(stage.why);
   // Your PR from a fork: every run on it ends in a push the agent never makes
   // (main refuses the enqueue), so no button may offer one.
   const fork = lane === "mine" && pr?.isCrossRepository === true;
@@ -685,20 +686,26 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         };
         read.summary = fb.map((f) => (fb.length > 1 ? `${f.login}: ${f.excerpt}` : f.excerpt)).filter(Boolean).join("\n\n") || null;
         read.findings = points.map((p) => ({ severity: p.severity, text: p.text, where: p.where ?? "" }));
-        ask = canStart ? "Read it, then mark it read — or let the agent check each point first." : "Read it, then mark it read.";
+        ask = canStart
+          ? "Read it, then mark it read — or let the agent check each point first."
+          : sessionOnIt
+            ? "Carry on in your Claude session — then mark it read; the agent stays off this PR while it is open."
+            : "Read it, then mark it read.";
         const reviewUrl = fb.find((f) => f.url)?.url ?? url;
         // Always Shadow (main): what the agent makes of a reviewer's text waits for your Push.
         const letAgent: BoardChoice = cloneFirst
           ? { label: "Clone and address it", does: `${cloned} — then checks each point against the code and fixes the ones that hold; you see the commits before anything is pushed.`, act: { type: "enqueue", prId, clone: true, feedback: true } }
           : { label: "Let the agent address it", does: "The agent checks each point against the code and fixes the ones that hold, in a separate checkout; you see the commits before anything is pushed.", act: { type: "enqueue", prId, feedback: true } };
+        // Beside your session (often the one addressing it) the way back to it comes first.
         choices = [
+          ...(sessionOnIt ? [toSession] : []),
           {
             label: stage.action?.label ?? "Mark as read 👀",
-            primary: true,
+            primary: !sessionOnIt,
             does: `Puts 👀 on ${fb.length === 1 ? "the approval" : "each approval"} on GitHub under your name — the sign you read it. Nothing else is written, and no code changes.`,
             act: { type: "markFeedbackRead", prId },
           },
-          ...(canStart ? [letAgent] : sessionOnIt ? [{ ...toSession, primary: false }] : []),
+          ...(canStart ? [letAgent] : []),
           { label: "Read on GitHub", does: "Opens the approval in your browser.", url: reviewUrl },
         ];
         next = `Marked read, it goes to Merge once CI and the other reviewers allow it.${canStart ? " If the agent addresses it, its commits come back here to push first." : ""}`;
