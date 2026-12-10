@@ -284,6 +284,12 @@ export interface DetachedOptions {
   commandLine?: (pid: number) => Promise<string | null>;
   capMs?: number;
   now?: () => number;
+  /** The step of a run's awake-time limit (`awakeDeadline`); 30 s by default. */
+  stepMs?: number;
+  /** Ends an orphaned claude (`endOrphanedClaude`): SIGTERM then SIGKILL, or `taskkill /T /F` on Windows; a test stands in. */
+  kill?: (pid: number) => Promise<void>;
+  /** How long a SIGTERM gets before SIGKILL. */
+  killGraceMs?: number;
 }
 
 const defaultAlive = (pid: number): boolean => {
@@ -296,7 +302,24 @@ const defaultAlive = (pid: number): boolean => {
   }
 };
 
-/** A process's command line: `ps` on macOS and Linux, CIM on Windows. Null when it can't be read. */
+/**
+ * The Windows command-line read: [wmisearcher], no cmdlet — nothing to load
+ * from a PSModulePath. Its output is UTF-8: with stdout redirected, Windows
+ * PowerShell 5.1 writes in the OEM code page, which execFile would read as
+ * UTF-8, and a userData path with a letter outside ASCII would never match.
+ * The setter is tried only: with no console it may throw, and the read then
+ * goes on as before.
+ */
+export function windowsCommandLineScript(pid: number): string {
+  return `try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }; foreach ($p in ([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${Math.trunc(pid)}').Get()) { [Console]::Out.Write([string]$p.CommandLine) }`;
+}
+
+/**
+ * A process's command line — its identity, since pids are reused: `ps` on
+ * macOS and Linux; on Windows Win32_Process through [wmisearcher] in Windows
+ * PowerShell 5.1, its output UTF-8 (`windowsCommandLineScript`). Null when it
+ * can't be read.
+ */
 export function readCommandLine(pid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
   if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -305,17 +328,82 @@ export function readCommandLine(pid: number, platform: NodeJS.Platform = process
       const ps = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
       const env = { ...process.env };
       delete env.PSModulePath;
-      execFile(
-        ps,
-        // [wmisearcher], no cmdlet: nothing to load from a PSModulePath.
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `foreach ($p in ([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${pid}').Get()) { [Console]::Out.Write([string]$p.CommandLine) }`],
-        { env, windowsHide: true, timeout: 20_000 },
-        (err, out) => done(err, String(out)),
+      execFile(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsCommandLineScript(pid)], { env, windowsHide: true, timeout: 20_000, encoding: "utf8" }, (err, out) =>
+        done(err, String(out)),
       );
     } else {
       execFile("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }, (err, out) => done(err, String(out)));
     }
   });
+}
+
+/** Whether a claude command line is this session's: it names it with `--session-id <id>` or `--resume <id>`. */
+export function claudeNamesSession(cmd: string, sessionId: string): boolean {
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return false;
+  return new RegExp(`(?:^|\\s)"?--(?:session-id|resume)"?(?:\\s+|=)"?${sessionId}"?(?=\\s|$)`).test(cmd);
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function defaultKill(platform: NodeJS.Platform, alive: (pid: number) => boolean, graceMs: number): (pid: number) => Promise<void> {
+  if (platform === "win32") {
+    return (pid) =>
+      new Promise((resolve) => {
+        const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+        execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 20_000 }, () => resolve());
+      });
+  }
+  return async (pid) => {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      return;
+    }
+    for (let waited = 0; waited < graceMs; waited += 100) {
+      await sleep(100);
+      if (!alive(pid)) return;
+    }
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone meanwhile.
+    }
+  };
+}
+
+/**
+ * Ends the run's claude directly when its supervisor can't: a supervisor gone
+ * leaves claude behind — on POSIX the background subshell that runs it
+ * outlives the sh, on Windows claude.exe outlives PowerShell — and nothing
+ * then reads `inbox/kill`. The session is resumed in the same folder next, so
+ * a claude still working there would be a second session beside it.
+ *
+ * Only a process that is this run's claude: `claude.pid` alive and its
+ * command line naming the session (`claudeNamesSession`). A pid reused by
+ * another program, or a command line that can't be read, is left alone.
+ * True when it was ended.
+ */
+export async function endOrphanedClaude(procDir: string, sessionId: string | undefined, opts: DetachedOptions = {}): Promise<boolean> {
+  if (!sessionId) return false;
+  let pid: number;
+  try {
+    pid = Number(fs.readFileSync(path.join(procDir, "claude.pid"), "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const alive = opts.alive ?? defaultAlive;
+  if (!alive(pid)) return false;
+  const platform = opts.platform ?? process.platform;
+  let cmd: string | null;
+  try {
+    cmd = await (opts.commandLine ?? ((p: number) => readCommandLine(p, platform)))(pid);
+  } catch {
+    cmd = null;
+  }
+  if (cmd === null || !claudeNamesSession(cmd, sessionId)) return false;
+  await (opts.kill ?? defaultKill(platform, alive, opts.killGraceMs ?? 3_000))(pid);
+  return true;
 }
 
 function writeAtomic(file: string, text: string): void {
@@ -497,7 +585,7 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
       timedOut = true;
       requestRun(procDir, "kill");
     },
-    { elapsedMs: init.awakeMs },
+    { elapsedMs: init.awakeMs, ...(opts.stepMs ? { stepMs: opts.stepMs } : {}), ...(opts.now ? { now: opts.now } : {}) },
   );
 
   let resolveDone!: (o: RunOutcome) => void;

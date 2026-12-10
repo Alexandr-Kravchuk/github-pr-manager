@@ -315,7 +315,7 @@ const CUT_SIGNALS: ReadonlySet<string> = new Set(["SIGINT", "SIGTERM", "SIGHUP",
 export function cutShort(outcome: Pick<RunOutcome, "progress" | "exitCode" | "signal" | "lost">): string | null {
   const { result, backgroundTasks } = outcome.progress;
   if (result && result.subtype !== "error_during_execution" && backgroundTasks === 0) return null;
-  if (outcome.lost) return "its process was ended while the app was closed";
+  if (outcome.lost) return "its supervisor ended without saying how the session ended";
   if (outcome.exitCode === STATUS_CONTROL_C_EXIT) return "its process was ended (Ctrl+C, or Windows shutting down or signing out)";
   if (outcome.signal && CUT_SIGNALS.has(outcome.signal)) return `its process was ended (${outcome.signal})`;
   if (backgroundTasks > 0) return "its process ended while its workflow was still running";

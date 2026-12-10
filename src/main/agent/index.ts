@@ -85,7 +85,7 @@ import { execFileSync } from "node:child_process";
 import { launcherEnv } from "../../shared/claude-launch";
 import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
 import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type RunSpec, type Spawner } from "./runner";
-import { attachDetached, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
+import { attachDetached, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
 import { approveAgainRequest, approveRequest, checkBaseOnly, checkReapproval, markReadRequest, reapproveRequest, reaskRequest, unmarkReadRequest } from "./reapprove";
 import { STACK_REBASE_HINT, stackLayer, stackRules } from "../../shared/agent-stack";
@@ -747,6 +747,19 @@ export function createAgent(deps: AgentDeps): Agent {
   /** Sessions run detached (`detached.ts`), outliving a restart — always, but in a test that runs them as children. */
   const detachedRuns = deps.detached !== undefined || deps.spawner === undefined;
   const procDirOf = (runId: string) => path.join(deps.dir, "runs", runId, PROC_DIR);
+  /**
+   * Ends a run's claude its supervisor left behind (`endOrphanedClaude`): only
+   * one whose command line names the item's session. Awaited before the run
+   * can be resumed — the resume wipes the folder, `claude.pid` with it.
+   */
+  const endOrphan = async (item: AgentItemRecord): Promise<void> => {
+    if (!detachedRuns || !item.sessionId) return;
+    try {
+      if (await endOrphanedClaude(procDirOf(item.runId), item.sessionId, deps.detached)) logRun(item, "orphan-ended", { sessionId: item.sessionId });
+    } catch {
+      // Best effort: inbox/kill was written too.
+    }
+  };
   const launch = (spec: RunSpec, runDir: string, onProgress: (p: RunProgress) => void): RunHandle =>
     detachedRuns ? launchDetached(spec, path.join(runDir, PROC_DIR), onProgress, deps.detached) : startRun(spec, onProgress, deps.spawner);
   /** Runs a restart left running, being taken up again (`reattach`). */
@@ -2043,6 +2056,9 @@ export function createAgent(deps: AgentDeps): Agent {
       item.resumeSession = undefined;
       return fail("Can't resume — its folder is gone; run it again");
     }
+    // A session left behind by a supervisor that ended (a Quit while it was taken up, a crash):
+    // ended before the same session goes on in the same folder.
+    if (resume) await endOrphan(item);
     // A drive going on after a restart: where it pushes is rebuilt now, before its session
     // works again, from the clone the app finds for the PR — and pushed only on your click.
     if (resume && kind === "drive" && !item.pushTo) {
@@ -2389,6 +2405,8 @@ export function createAgent(deps: AgentDeps): Agent {
     if (!attached || attached.state === "lost" || item.state !== "working" || !item.sessionId) requestRun(procDirOf(item.runId), "kill");
     if (!attached || item.state !== "working" || !item.sessionId) {
       attached?.handle.detach?.();
+      // A supervisor that can't read inbox/kill leaves its claude running: ended here, before the run can resume.
+      await endOrphan(item);
       if (item.state === "working") {
         markInterrupted(item, stamp());
         logRun(item, "interrupted", { detail: "its session couldn't be taken up again after the restart" });
@@ -2490,6 +2508,11 @@ export function createAgent(deps: AgentDeps): Agent {
     const fail = (headline: string, error?: string) => failRun(item, headline, error, endStats);
     const outcome = await entry.handle.done;
     running.delete(item.runId);
+    // Its supervisor is gone with no word: its claude may live on, and nothing reads inbox/kill any more.
+    if (outcome.lost) {
+      requestRun(procDirOf(item.runId), "kill");
+      await endOrphan(item);
+    }
     // The app is closing: `stop` has marked the item interrupted and saved it — or left it running, for the next start.
     if (stopped) return;
     if (ctx.reattached) {

@@ -14088,10 +14088,71 @@ test("settings search: every section is on a real tab, every tab has a section",
     });
     test("agent runner: a run whose supervisor vanished with no word is cut short; one that finished first is not", () => {
       const p = runner.cutShort({ progress: { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress() }, exitCode: null, signal: null, lost: true });
-      assert.match(p, /while the app was closed/);
+      assert.match(p, /supervisor ended without saying how the session ended/);
       const finished = { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress(), result: { subtype: "success", isError: false, text: "x" }, backgroundTasks: 0 };
       assert.strictEqual(runner.cutShort({ progress: finished, exitCode: null, signal: null, lost: true }), null);
     });
+
+    test("detached run: a claude command line is this session's only when it names it after --session-id or --resume", () => {
+      const id = "0b5c3a52-6a1e-4d8e-9a43-1f2e3d4c5b6a";
+      assert.ok(detached.claudeNamesSession(`/usr/local/bin/claude -p --session-id ${id} --output-format stream-json`, id));
+      assert.ok(detached.claudeNamesSession(`"C:\\Users\\a\\.local\\bin\\claude.exe" --resume ${id}`, id));
+      assert.ok(detached.claudeNamesSession(`claude --resume=${id}`, id));
+      assert.ok(!detached.claudeNamesSession(`claude --session-id ${id}x`, id), "a longer id is another session");
+      assert.ok(!detached.claudeNamesSession(`vim ${id}`, id), "the id alone is not enough");
+      assert.ok(!detached.claudeNamesSession(`claude --session-id ${id}`, "a.*"), "an id is never a pattern");
+      assert.ok(!detached.claudeNamesSession("claude --session-id x", ""));
+    });
+
+    test("detached run: the Windows command-line read writes UTF-8 — Windows PowerShell's redirected stdout is the OEM code page otherwise — and stays a cmdlet-free [wmisearcher] query", () => {
+      const script = detached.windowsCommandLineScript(4242);
+      assert.match(script, /^try \{ \[Console\]::OutputEncoding = New-Object Text\.UTF8Encoding\(\$false\) \} catch \{ \}; /, "set first, before anything is written");
+      assert.match(script, /\[wmisearcher\]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=4242'/);
+      assert.ok(!/Get-CimInstance|Get-WmiObject/.test(script));
+    });
+
+    await atest("detached run: a claude its supervisor left behind is ended directly — only when alive and its command line names the session", async () => {
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-orphan-"));
+      try {
+        const kills = [];
+        let cmd = "/bin/claude --session-id sess-1";
+        let up = true;
+        const opts = { alive: (pid) => pid === 99 && up, commandLine: async () => cmd, kill: async (pid) => kills.push(pid) };
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "no claude.pid: nothing to end");
+        nfsA.writeFileSync(path.join(dir, "claude.pid"), "99\n");
+        assert.strictEqual(await detached.endOrphanedClaude(dir, undefined, opts), false, "no session to match");
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), true);
+        assert.deepStrictEqual(kills, [99]);
+        cmd = "/bin/claude --session-id sess-2";
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "another session: a reused pid");
+        cmd = null;
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "unreadable: left alone");
+        cmd = "/bin/claude --session-id sess-1";
+        up = false;
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "already gone");
+        assert.deepStrictEqual(kills, [99]);
+      } finally {
+        nfsA.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    if (process.platform !== "win32")
+      await atest("detached run: the default kill ends a real process that ignores SIGTERM with SIGKILL after the grace", async () => {
+        const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-orphan-"));
+        const c = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('up')", "--", "--session-id", "sess-real"], { stdio: ["ignore", "pipe", "ignore"] });
+        try {
+          await Promise.race([new Promise((r) => c.stdout.once("data", r)), new Promise((_, rej) => c.once("exit", () => rej(new Error("the stand-in exited at once"))))]);
+          nfsA.writeFileSync(path.join(dir, "claude.pid"), String(c.pid));
+          const exited = new Promise((r) => c.once("exit", (code, signal) => r(signal)));
+          assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-real", { killGraceMs: 300 }), true);
+          assert.strictEqual(await exited, "SIGKILL");
+        } finally {
+          try {
+            c.kill("SIGKILL");
+          } catch {}
+          nfsA.rmSync(dir, { recursive: true, force: true });
+        }
+      });
 
     // A supervisor stand-in: the files the real one writes, written by the test.
     const fakeProc = () => {
@@ -21382,8 +21443,21 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           c.unref = () => {};
           return c;
         },
-        alive: () => world.up,
-        commandLine: async () => `/bin/sh ${world.procs.map((p) => `${p}/supervisor.sh ${p}`).join(" ")}`,
+        // The run's claude, once a test starts one (`world.startClaude`): its own pid and command line.
+        alive: (pid) => (pid === world.claude.pid ? world.claude.up : world.up),
+        commandLine: (pid) =>
+          pid === world.claude.pid ? Promise.resolve(world.claude.cmd) : world.hold ?? Promise.resolve(`/bin/sh ${world.procs.map((p) => `${p}/supervisor.sh ${p}`).join(" ")}`),
+        // The direct kill of a claude its supervisor left behind (`endOrphanedClaude`).
+        kill: async (pid) => {
+          world.kills.push({ pid, launches: world.procs.length });
+          if (pid === world.claude.pid) world.claude.up = false;
+        },
+      };
+      world.claude = { pid: null, cmd: null, up: false };
+      world.kills = [];
+      world.startClaude = (cmd) => {
+        world.claude = { pid: 7777, cmd, up: true };
+        nfsA.writeFileSync(path.join(world.proc(), "claude.pid"), "7777\n");
       };
       world.proc = () => world.procs[world.procs.length - 1];
       world.out = (ev) => nfsA.appendFileSync(path.join(world.proc(), "out.jsonl"), `${JSON.stringify(ev)}\n`);
@@ -21464,21 +21538,107 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       await until(() => h.agent.getState().running.length === 1);
       const { worktree } = only(h)[0];
       w2.out({ type: "system", subtype: "init", session_id: "s2" });
+      // Its claude, which names its session the way the app started it.
+      w2.startClaude(`/usr/local/bin/claude -p --session-id ${only(h)[0].sessionId} --output-format stream-json`);
       h.agent.stop({ keepRuns: true });
-      // The computer shut down meanwhile: the supervisor is gone, and nothing says how the session ended.
+      // The computer's sign-out took the supervisor, and nothing says how the session ended — but its claude lives on.
       w2.up = false;
       nfsA.mkdirSync(worktree, { recursive: true });
       const k = agentFixture({ home: h.dir, detached: w2.opts });
       try {
         await until(() => only(k)[0].state !== "working");
         assert.deepStrictEqual([only(k)[0].state, only(k)[0].interrupted], ["needsYou", true]);
-        assert.match(only(k)[0].headline, /while the app was closed/);
+        assert.match(only(k)[0].headline, /supervisor ended without saying how the session ended/);
+        // Asked to end, and ended directly: nothing reads inbox/kill any more. Both before the resume, which wipes the folder.
+        assert.ok(w2.inbox().includes("kill"), "the kill request is written");
+        assert.deepStrictEqual(w2.kills, [{ pid: 7777, launches: 1 }], "its claude ended before any second launch");
+        assert.strictEqual(w2.procs.length, 1);
+        assert.match(logText(k), /"event":"orphan-ended"/);
         w2.up = true;
         k.agent.onSnapshot(k.snapshot);
         await until(() => w2.procs.length === 2);
         const resumed = nfsA.readFileSync(path.join(w2.proc(), "..", "settings.json"), "utf8");
         assert.ok(resumed.includes("PreToolUse"));
         assert.strictEqual(only(k)[0].state, "working", "going on in its session");
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: a lost run's claude whose command line names another session — a reused pid — is never killed; the kill request is still written", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      w.startClaude("/usr/bin/some-editor --resume 11111111-2222-3333-4444-555555555555");
+      f.agent.stop({ keepRuns: true });
+      w.up = false;
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => only(g)[0].state !== "working");
+        assert.ok(only(g)[0].interrupted);
+        assert.ok(w.inbox().includes("kill"));
+        assert.deepStrictEqual(w.kills, [], "not this session's: left alone");
+        // Unreadable command line: left alone too.
+        w.claude.cmd = null;
+        assert.strictEqual(await detached.endOrphanedClaude(w.proc(), only(g)[0].sessionId, w.opts), false);
+        assert.deepStrictEqual(w.kills, []);
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a working item with no session is given up at the start — the kill request written, nothing killed directly, no second launch", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.startClaude(`/usr/local/bin/claude --session-id ${only(f)[0].sessionId}`);
+      f.agent.stop({ keepRuns: true });
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      delete state.items.find((i) => i.runId === runId).sessionId;
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        assert.ok(only(g).find((i) => i.runId === runId).interrupted);
+        assert.ok(w.inbox().includes("kill"));
+        assert.deepStrictEqual(w.kills, [], "no session to match a command line against");
+        await new Promise((r) => setTimeout(r, 60));
+        assert.strictEqual(w.procs.length, 1, "no second launch");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a Quit while a detached run is still being taken up ends it — the kill request written, no second launch; the next start ends the claude left behind before it resumes", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId, sessionId, worktree } = only(f)[0];
+      w.startClaude(`/usr/local/bin/claude --session-id ${sessionId} -p`);
+      f.agent.stop({ keepRuns: true });
+      // The supervisor's command line never comes back: the attach is still pending at the Quit.
+      w.hold = new Promise(() => {});
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(g.agent.getState().running.length, 0, "still being taken up");
+      g.agent.stop();
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["needsYou", true]);
+      assert.ok(w.inbox().includes("kill"));
+      assert.strictEqual(w.procs.length, 1, "no second launch");
+      // Its supervisor died without reading the request; its claude lives on. The next start resumes the session — after ending that claude.
+      w.hold = undefined;
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const k = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        k.agent.onSnapshot(k.snapshot);
+        await until(() => w.procs.length === 2);
+        assert.deepStrictEqual(w.kills, [{ pid: 7777, launches: 1 }], "ended before the resume launched");
       } finally {
         k.agent.stop();
       }
