@@ -14182,6 +14182,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         // A seam that throws is a failed launch too.
         const threw = detached.launchDetached(spec({ cwd: d }), path.join(d, "t"), () => {}, { ...base, wmiCreate: () => Promise.reject(new Error("no WMI")) });
         assert.match((await threw.done).stderr, /no WMI/);
+        assert.ok(nfsA.existsSync(path.join(d, "t", "inbox", "kill")), "a failed answer may still have started it: told to end its claude");
 
         let up = true;
         let answer;
@@ -14555,6 +14556,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           } finally {
             if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
             detached.requestRun(procDir, "kill");
+            // A failed assertion must not leave the supervisor looping: it ends once it wrote exit.json, else it is killed.
+            for (let i = 0; i < 30 && !nfsA.existsSync(path.join(procDir, "exit.json")); i++) await new Promise((r) => setTimeout(r, 100));
+            const sup = detached.readSupervisor(procDir);
+            if (sup && !nfsA.existsSync(path.join(procDir, "exit.json")) && alive(sup.pid)) process.kill(sup.pid, "SIGKILL");
             nfsA.rmSync(d, { recursive: true, force: true });
           }
         });

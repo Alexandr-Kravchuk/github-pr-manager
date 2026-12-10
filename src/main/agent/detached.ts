@@ -655,7 +655,11 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
   // launch that failed ends the run as one that never started — unless the app let go meanwhile.
   void init.launch?.then((got) => {
     if ("pid" in got) pid = got.pid;
-    else if (!detached) finish(null, null, { stderr: got.error });
+    else {
+      // A timeout or an unreadable answer may still have started it: told to end its claude.
+      requestRun(procDir, "kill");
+      if (!detached) finish(null, null, { stderr: got.error });
+    }
   });
 
   return {
