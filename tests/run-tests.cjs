@@ -2626,6 +2626,12 @@ test("approval body: creatio-code-review's approval is clean only on a sign of n
   assert.strictEqual(af.readApproval(full("Decision: approve (no findings).\n\n- AC-1: covered")).feedback, true, "its own words don't outweigh a listed item");
   // Its own "no findings", with nothing listed: clean.
   assert.strictEqual(af.readApproval(full("Decision: approve (no findings). The change does what the task asks.")).feedback, false);
+  // creatio-development 1.7.239's spelling (creatio-playwright-tests#6491): clean too, a folded AC table with no list items included.
+  assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\nApprove: the six review passes raised no findings. It is unclear whether another PR covers AC-7.\n\n<details>\n<summary>Requirement coverage</summary>\n\nAC-1: unclear — not in this repo\n</details>")).feedback, false);
+  assert.strictEqual(af.readApproval(full("Decision: approve. No findings.")).feedback, false);
+  assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\n- rename x")).feedback, true, "a listed item still counts");
+  assert.strictEqual(af.readApproval(full("**Decision: approve.** No findingless claim; rename x.")).feedback, true, "a word that only starts with it");
+  assert.strictEqual(af.readApproval(full("Decision: approve. Two Minors. No finding blocks it.")).feedback, true, "only the sentence right after the decision");
   // Its own words for an approval with points count, even with none listed as items — lenient or not.
   assert.strictEqual(af.readApproval("Decision: approve (minor issues). Two Minors in the summary.\n<!-- creatio-code-review:meta v=1 mode=lenient -->").feedback, true);
   // The same text without its marker is prose: feedback, no points.

@@ -51,8 +51,12 @@ const SEVERITY = /\b(blocker|major|minor)\b/i;
 const LEADING_LABEL = /^\*{0,2}(blocker|major|minor)\b\s*(\([^)]*\))?\s*\*{0,2}\s*[:—–-]?\s*/i;
 /** creatio-code-review's own words for an approval that still lists points. */
 const CREATIO_HAS_POINTS = /approve \(minor issues\)|low-confidence major/i;
-/** …and for one with none. A positive sign, never a default. */
-const CREATIO_NO_FINDINGS = /approve \(no findings\)/i;
+/**
+ * …and for one with none. A positive sign, never a default. Two spellings:
+ * "approve (no findings)", and since creatio-development 1.7.239
+ * "**Decision: approve.** No finding." — the sentence right after the decision.
+ */
+const CREATIO_NO_FINDINGS = /approve \(no findings\)|\bdecision:\s*approve\.\*{0,2}\s+no findings?\b/i;
 /** The meta line's mode, written by the workflow's code, not its model. */
 const CREATIO_MODE = /<!-- creatio-code-review:meta [^>]*?\bmode=([a-z-]+)/;
 const EXCERPT_MAX = 280;
