@@ -14689,7 +14689,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           paused: false,
         }),
       );
-      const g = agentFixture({ home, script: keepWorking });
+      const g = agentFixture({ home, script: keepWorking, now: () => new Date("2026-11-11T09:00:00.000Z") });
       try {
         g.agent.onSnapshot(g.snapshot);
         assert.strictEqual(g.agent.getState().idle.PR_R, "Its last run on this head ended: Stopped by you");
@@ -14724,7 +14724,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           paused: false,
         }),
       );
-      const f = agentFixture({ home, script: keepWorking });
+      const f = agentFixture({ home, script: keepWorking, now: () => new Date("2026-11-11T09:00:00.000Z") });
       try {
         assert.deepStrictEqual(only(f).map((i) => [i.runId, i.needsRerun ?? false]), [["d1", true], ["r1", false], ["d2", false]]);
         // The refusal its card no longer leads you into.
