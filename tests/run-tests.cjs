@@ -14294,8 +14294,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.ok(nfsA.existsSync(path.join(procDir, "exit.json")));
       } finally {
         detached.requestRun(procDir, "kill");
+        // Windows won't delete a folder a live process works in: wait for the supervisor to end first.
+        for (let i = 0; i < 100 && !nfsA.existsSync(path.join(procDir, "exit.json")); i++) await new Promise((r) => setTimeout(r, 100));
         await new Promise((r) => setTimeout(r, 300));
-        nfsA.rmSync(path.dirname(path.dirname(d)), { recursive: true, force: true });
+        nfsA.rmSync(path.dirname(path.dirname(d)), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       }
     });
 
