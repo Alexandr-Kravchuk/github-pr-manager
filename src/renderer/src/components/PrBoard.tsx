@@ -230,6 +230,7 @@ function Overview({
           </button>
         )}
       </div>
+      <LiveRuns agent={agent} />
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-fg-subtle">
         {!state.enabled ? (
           <span>The agent is off — the Board still shows whose move each PR is; switch it on in Settings › Agent.</span>
@@ -650,6 +651,68 @@ function SessionButton({ choice, pr, big }: { choice: BoardChoice; pr: PullReque
   );
 }
 
+/** The run's plan as a bar of steps (finite, no animation) and its current step. */
+function RunProgress({ e }: { e: BoardEntry }) {
+  if (e.progress && e.progress.total > 0)
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <span className="inline-flex h-1 w-24 shrink-0 gap-px overflow-hidden rounded-full" aria-hidden>
+          {Array.from({ length: e.progress.total }, (_, i) => (
+            <span key={i} className={cn("h-full flex-1", i < e.progress!.done ? "bg-emerald-500" : i === e.progress!.done ? "bg-sky-500" : "bg-line-strong")} />
+          ))}
+        </span>
+        <span className="truncate text-sky-700 dark:text-sky-300">{e.progress.step}</span>
+      </span>
+    );
+  if (e.item?.state === "working") return <span className="truncate text-sky-700 dark:text-sky-300">{e.item.headline}</span>;
+  return null;
+}
+
+/** The PR's row in "The agent is on it", scrolled to and flashing once (a finite animation). */
+function scrollToRun(e: BoardEntry): void {
+  const el = document.querySelector<HTMLElement>(`section[aria-label="The agent is on it"] li[data-pr-id="${CSS.escape(e.prId)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  el.classList.remove("focus-flash");
+  void el.offsetWidth;
+  el.classList.add("focus-flash");
+  window.setTimeout(() => el.classList.remove("focus-flash"), 3000);
+}
+
+/**
+ * The runs that work right now, inside the summary panel: the panel is the top
+ * of the Board, so what the agent is doing shows without scrolling past every
+ * Your-turn card. The title scrolls to the PR's row in "The agent is on it".
+ */
+function LiveRuns({ agent }: { agent: BoardEntry[] }) {
+  const { openCompanion, state } = useContext(AgentContext);
+  const working = agent.filter((e) => e.item?.state === "working");
+  const inLine = agent.filter((e) => e.item?.state === "queued").length;
+  if (working.length === 0) return null;
+  return (
+    <ul className="mt-3 space-y-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.05] px-3 py-2">
+      {working.map((e) => (
+        <li key={e.prId} className="flex items-center gap-3 text-xs">
+          <span aria-hidden className="size-2 shrink-0 rounded-full bg-sky-500" />
+          <button type="button" onClick={() => scrollToRun(e)} className="min-w-0 shrink truncate text-left text-sm text-fg hover:underline" title={e.title}>
+            <span className="text-fg-subtle">#{e.number}</span> {e.title}
+          </button>
+          <span className="flex-1" />
+          <span className="flex max-w-[45%] min-w-0 shrink-0">
+            <RunProgress e={e} />
+          </span>
+          {state?.headerChip && e.item && (
+            <button type="button" className={BTN} onClick={() => openCompanion(e.item!.runId)} title="The plan, the log, and a note to the agent.">
+              Watch
+            </button>
+          )}
+        </li>
+      ))}
+      {inLine > 0 && <li className="pl-5 text-xs text-fg-subtle">+{inLine} in line</li>}
+    </ul>
+  );
+}
+
 /** Rows that ask nothing of you: who holds the PR and what it is doing, with what comes next and what you could do one click away. */
 function StatusSection({
   title,
@@ -734,17 +797,7 @@ function StatusRow({ e, state, first, run, onOpen }: { e: BoardEntry; state: Age
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-[8.25rem] text-xs text-fg-muted max-sm:pl-5">
         <span className="min-w-0">{e.now}</span>
-        {e.progress && e.progress.total > 0 && (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-flex h-1 w-24 gap-px overflow-hidden rounded-full" aria-hidden>
-              {Array.from({ length: e.progress.total }, (_, i) => (
-                <span key={i} className={cn("h-full flex-1", i < e.progress!.done ? "bg-emerald-500" : i === e.progress!.done ? "bg-sky-500" : "bg-line-strong")} />
-              ))}
-            </span>
-            <span className="text-sky-700 dark:text-sky-300">{e.progress.step}</span>
-          </span>
-        )}
-        {!e.progress && item?.state === "working" && <span className="text-sky-700 dark:text-sky-300">{item.headline}</span>}
+        <RunProgress e={e} />
       </div>
       {more && (
         <div className="mt-2 space-y-2 pl-[8.25rem] max-sm:pl-5">

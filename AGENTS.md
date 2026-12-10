@@ -726,7 +726,10 @@ already has keeps the ledger's reason
   the other view preferences in `localStorage`: `roomy` (`PrCard`, the original
   full cards and the default), `cozy` (`PrTable`), `compact` (`PrTile`) and
   `board` (`PrBoard`: what needs you first, then what doesn't — a sentence of
-  how much is yours; Your turn, every decision as an open card, readiest
+  how much is yours, and under it every run that works right now with its
+  plan's progress and Watch (`LiveRuns`; a click on its title scrolls to its
+  row): with five tall Your-turn cards above it, "The agent is on it" sat a
+  screen down and a working agent looked idle; Your turn, every decision as an open card, readiest
   first (a merge or an approval in one click, then a question or a brief, a
   failure, then a review nobody started), each saying what happened, what to
   read (the summary, findings, what goes out on GitHub, the commits, the
