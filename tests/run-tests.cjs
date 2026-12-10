@@ -14514,6 +14514,51 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    // The real POSIX supervisor's own kill: your Stop through inbox/kill, and its 24 h cap with
+    // nothing asked of it — a stand-in claude that never exits, under each shell above.
+    for (const shell of process.platform === "win32" ? [] : realShells)
+      for (const how of ["stop", "cap"])
+        await atest(`detached run: the real supervisor (${shell}) ends a claude that never exits — ${how === "stop" ? "on your Stop" : "at its cap, by itself"}; exit.json says killed`, async () => {
+          const d = nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-kill-")));
+          const procDir = path.join(d, "proc");
+          const fake = path.join(d, "forever.js");
+          nfsA.writeFileSync(fake, `process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "forever" }) + "\\n"); setInterval(() => {}, 1000);\n`);
+          const claudePid = () => {
+            try {
+              return Number(nfsA.readFileSync(path.join(procDir, "claude.pid"), "utf8").trim()) || null;
+            } catch {
+              return null;
+            }
+          };
+          const alive = (pid) => {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          // The cap is whole seconds: 1 s. The app's own limit stays far away, so only the supervisor can end it.
+          const opts = { pollMs: 20, shell, command: { file: process.execPath, args: [fake] }, ...(how === "cap" ? { capMs: 1000 } : {}) };
+          let pid = null;
+          try {
+            const h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
+            await until(() => h.progress().sessionId === "forever" && claudePid() !== null, 4_000);
+            pid = claudePid();
+            assert.ok(alive(pid));
+            if (how === "stop") h.stop();
+            const o = await Promise.race([h.done, new Promise((_, rej) => setTimeout(() => rej(new Error("not ended in 4 s")), 4_000))]);
+            assert.deepStrictEqual(JSON.parse(nfsA.readFileSync(path.join(procDir, "exit.json"), "utf8")), { code: 143, killed: true });
+            assert.deepStrictEqual([o.signal, o.exitCode, o.stopped, o.timedOut, o.lost], ["SIGTERM", null, how === "stop", false, undefined]);
+            if (how === "cap") assert.ok(!nfsA.existsSync(path.join(procDir, "inbox", "kill")), "nothing asked it: the supervisor ended it by itself");
+            await until(() => !alive(pid), 2_000);
+          } finally {
+            if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+            detached.requestRun(procDir, "kill");
+            nfsA.rmSync(d, { recursive: true, force: true });
+          }
+        });
+
     const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false, settingsRetryMs = 5 } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
