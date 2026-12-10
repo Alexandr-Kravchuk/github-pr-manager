@@ -156,6 +156,25 @@ const GATEWAY_ORIGIN = "https://api.atlassian.com/";
 export const JIRA_ERROR_DETAIL_SEP = " — ";
 
 /**
+ * The part of an error response's body worth showing after
+ * `JIRA_ERROR_DETAIL_SEP`. Jira answers a 503 or a gateway failure with its
+ * own HTML error page, whose first 200 characters are markup the banner
+ * printed verbatim; of such a page only its `<title>` is kept ("Oops - an
+ * error has occurred"), and a page with none adds nothing. Any other body —
+ * Jira's JSON `errorMessages`, plain text — is cut to 200 characters as before.
+ */
+export function jiraErrorDetail(body: string): string {
+  const text = body.trim();
+  if (!text) return "";
+  if (/^<(?:!doctype|html|head|body|\?xml)\b/i.test(text) || /<html[\s>]/i.test(text.slice(0, 1000))) {
+    const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1];
+    const words = title?.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim() ?? "";
+    return words ? `${JIRA_ERROR_DETAIL_SEP}${words.slice(0, 200)}` : "";
+  }
+  return `${JIRA_ERROR_DETAIL_SEP}${text.slice(0, 200)}`;
+}
+
+/**
  * Bumped by `clearJiraCaches()` so an enrichment pass that was already in
  * flight when the caches were cleared (e.g. the user saved a new token mid-tick)
  * can tell that its data belongs to the pre-clear world and must not be written
@@ -458,7 +477,7 @@ async function fetchTokenChunk(
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(
-      `Jira HTTP ${res.status} ${res.statusText}${text ? `${JIRA_ERROR_DETAIL_SEP}${text.slice(0, 200)}` : ""}`,
+      `Jira HTTP ${res.status} ${res.statusText}${jiraErrorDetail(text)}`,
     );
   }
   // A pass that raced a clearJiraCaches() (epoch moved while a fetch was
@@ -566,7 +585,7 @@ function assertIssueKey(key: string): void {
  * more often a missing scope than a wrong token.
  */
 function writeRefusal(status: number, body: string): string {
-  const detail = body ? `${JIRA_ERROR_DETAIL_SEP}${body.slice(0, 200)}` : "";
+  const detail = jiraErrorDetail(body);
   if (status === 401 || status === 403) {
     return `Jira refused the change (HTTP ${status}). The API token may be read-only: a scoped token needs write:jira-work (and delete:issue:jira to delete a task), and your account needs the permission in that project${detail}`;
   }
