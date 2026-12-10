@@ -20067,6 +20067,36 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       }
     });
 
+    await atest("agent send: a failed read of the PR's commits holds no reply — it knows nothing about them (creatio-ai-app-development-toolkit#332)", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+      nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+      const posted = [];
+      const f = agentFixture({
+        pr: mine,
+        script: answerThreads([101], () => "Fixed in 4e4e4e4."),
+        captureScript: captureJs,
+        git: worktreeGit(commonDir, A, { commits: [] }),
+        fetchPr: async () => ({ pr: mine, state: "OPEN", viewer: "me" }),
+        gh: async (args, opts) => {
+          if (args.includes("--paginate") && args.some((a) => /pulls\/7\/commits/.test(a))) return { code: 1, stdout: "", stderr: "HTTP 502" };
+          if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
+          posted.push(args[1]);
+          return { code: 0, stdout: "{}", stderr: "" };
+        },
+      });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => only(f).some((i) => i.state === "needsYou"));
+        const item = only(f)[0];
+        assert.deepStrictEqual(await f.agent.act({ type: "publish", runId: item.runId }), { ok: true });
+        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/101/replies"]);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     await atest("agent send: a head moved by a commit foreign to the run still stops a drive's replies", async () => {
       const A = "a".repeat(40);
       const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };

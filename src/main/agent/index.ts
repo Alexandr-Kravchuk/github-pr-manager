@@ -2998,7 +2998,13 @@ export function createAgent(deps: AgentDeps): Agent {
     const replies = item.plan?.replies ?? [];
     if (replies.length === 0 || shasNotOnPr(replies, []).length === 0) return [];
     const r = await gh(["api", "--paginate", `repos/${item.repo}/pulls/${item.prNumber}/commits?per_page=100`, "--jq", ".[].sha", ...hostFlag(item.url)]);
-    const commits = r.code === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+    // A read that failed knows nothing: it must not call every cited commit missing — on #332 one did, and
+    // held an On run's reply for you over five commits that were all on the PR. The check only warns, so it stays out.
+    if (r.code !== 0) {
+      logRun(item, "commits-unread", { detail: clip(ghError(r)) });
+      return [];
+    }
+    const commits = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
     if (prHead) commits.push(prHead);
     return shasNotOnPr(replies, commits);
   }
