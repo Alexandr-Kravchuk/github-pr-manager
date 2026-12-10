@@ -9972,7 +9972,12 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       );
     });
 
-    test("settings search: every section is on a real tab, every tab has a section", () => {
+    test("settings search: the merge offer's conditions are found by their words — 'require all reviewers', 'every reviewer'", () => {
+  for (const q of ["require all reviewers", "every reviewer", "thread resolved", "check green"]) {
+    assert.ok(require(path.join(__dirname, "../dist/main/shared/settings-search.js")).searchSettings(q).some((x) => x.id === "agentScenarios"), q);
+  }
+});
+test("settings search: every section is on a real tab, every tab has a section", () => {
       const ss = require(path.join(__dirname, "../dist/main/shared/settings-search.js"));
       const tabs = new Set(ss.SETTINGS_TABS.map((t) => t.id));
       for (const sec of ss.SETTINGS_SECTIONS) assert.ok(tabs.has(sec.tab), sec.id);
