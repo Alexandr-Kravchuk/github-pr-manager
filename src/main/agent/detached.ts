@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -124,9 +124,13 @@ try {
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
-  $mp = [Environment]::GetEnvironmentVariable('PRD_PSMODULEPATH')
-  if ($mp) { $psi.EnvironmentVariables['PSModulePath'] = $mp } elseif ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) { $psi.EnvironmentVariables.Remove('PSModulePath') }
-  if ($psi.EnvironmentVariables.ContainsKey('PRD_PSMODULEPATH')) { $psi.EnvironmentVariables.Remove('PRD_PSMODULEPATH') }
+  $envFile = [IO.Path]::Combine($dir, 'env.bin')
+  if ([IO.File]::Exists($envFile)) {
+    $raw = [IO.File]::ReadAllText($envFile, $utf8)
+    try { [IO.File]::Delete($envFile) } catch { }
+    $psi.EnvironmentVariables.Clear()
+    foreach ($kv in $raw.Split([char]0)) { $i = $kv.IndexOf('='); if ($i -gt 0) { $psi.EnvironmentVariables[$kv.Substring(0, $i)] = $kv.Substring($i + 1) } }
+  }
   $p = [Diagnostics.Process]::Start($psi)
 } catch {
   try { [IO.File]::AppendAllText($errLog, $_.Exception.Message, $utf8) } catch { }
@@ -232,7 +236,39 @@ export function windowsSupervisorArgs(procDir: string, capMs: number): string[] 
   return ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `& ([ScriptBlock]::Create([IO.File]::ReadAllText(${lit(script)}))) ${lit(procDir)} ${Math.round(capMs)}`];
 }
 
+/** The run's environment as the Windows supervisor reads it: NAME=value pairs, NUL between them. */
+export function windowsEnvBlock(env: NodeJS.ProcessEnv): string {
+  return Object.entries(env)
+    .filter(([k, v]) => v !== undefined && k !== "" && !k.includes("=") && !k.includes("\0") && !String(v).includes("\0"))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\0");
+}
+
+/** What `Win32_Process.Create` printed: "<return value> <pid>". */
+export function parseWmiCreate(out: string): { pid: number } | { error: string } {
+  const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(out);
+  if (!m) return { error: `WMI gave no process: ${out.trim().slice(0, 200) || "no answer"}` };
+  if (m[1] !== "0") return { error: `WMI refused to start the supervisor (Win32_Process.Create returned ${m[1]})` };
+  return { pid: Number(m[2]) };
+}
+
+/** Plain .NET through [wmiclass], no cmdlet: a PowerShell 7 PSModulePath can't break it. The line comes in the environment. */
+const WMI_CREATE = `$si = ([wmiclass]'Win32_ProcessStartup').CreateInstance(); $si.ShowWindow = 0; $r = ([wmiclass]'Win32_Process').Create($env:PRD_LINE, $env:PRD_CWD, $si); [Console]::Out.Write([string]$r.ReturnValue + ' ' + [string]$r.ProcessId)`;
+
+function wmiCreate(line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string): { pid: number } | { error: string } {
+  const r = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WMI_CREATE], {
+    env: { ...env, PRD_LINE: line, PRD_CWD: cwd },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 30_000,
+  });
+  if (r.error) return { error: r.error.message };
+  return parseWmiCreate(r.stdout ?? "");
+}
+
 export interface DetachedOptions {
+  /** Windows: starts the supervisor's command line through WMI; a test stands in. */
+  wmiCreate?: (line: string, cwd: string, env: NodeJS.ProcessEnv, powershell: string) => { pid: number } | { error: string };
   platform?: NodeJS.Platform;
   /** The POSIX shell the supervisor runs in; `/bin/sh` by default (a test runs it under dash too). */
   shell?: string;
@@ -548,15 +584,15 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
     fs.writeFileSync(path.join(procDir, "supervisor.ps1"), WINDOWS_SUPERVISOR);
     fs.writeFileSync(path.join(procDir, F.exe), claude.file);
     fs.writeFileSync(path.join(procDir, F.args), args.map(quoteWindowsArg).join(" "));
+    // Started through WMI (below), the supervisor gets your default environment, not the
+    // run's: claude's — the session's git settings among it — goes in a file it reads and deletes.
+    fs.writeFileSync(path.join(procDir, "env.bin"), windowsEnvBlock(env), { mode: 0o600 });
     file = path.join(env.SystemRoot ?? process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     supArgs = windowsSupervisorArgs(procDir, capMs);
-    // Windows PowerShell can't load its modules with PowerShell 7's PSModulePath; claude gets yours back.
+    // Windows PowerShell can't load its modules with PowerShell 7's PSModulePath.
     supEnv = { ...env };
     const mp = Object.keys(supEnv).find((k) => k.toUpperCase() === "PSMODULEPATH");
-    if (mp) {
-      supEnv.PRD_PSMODULEPATH = supEnv[mp];
-      delete supEnv[mp];
-    }
+    if (mp) delete supEnv[mp];
   } else {
     fs.writeFileSync(path.join(procDir, "supervisor.sh"), POSIX_SUPERVISOR);
     file = opts.shell ?? "/bin/sh";
@@ -564,7 +600,15 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
   }
   let pid: number | null = null;
   let spawnError: string | undefined;
-  try {
+  if (platform === "win32") {
+    // Not a child of the app: Node puts its children on Windows in a job that ends them with
+    // the app, and a detached one (no console) leaves Windows PowerShell doing nothing at all
+    // (checked on Windows 11, PowerShell 5.1). WMI starts it outside both, hidden.
+    const line = [file, ...supArgs].map(quoteWindowsArg).join(" ");
+    const got = (opts.wmiCreate ?? wmiCreate)(line, spec.cwd, supEnv, file);
+    if ("pid" in got) pid = got.pid;
+    else spawnError = got.error;
+  } else try {
     const child = doSpawn(file, supArgs, { cwd: spec.cwd, env: supEnv, detached: true, stdio: "ignore", windowsHide: true });
     child.on("error", () => {
       // Reported by the follower: no supervisor, no exit.json, no pid alive.

@@ -14029,6 +14029,34 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(a[4], "& ([ScriptBlock]::Create([IO.File]::ReadAllText('C:\\Users\\O''Neil\\proc\\supervisor.ps1'))) 'C:\\Users\\O''Neil\\proc' 86400000");
       assert.ok(!detached.WINDOWS_SUPERVISOR.match(/\b(Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content)\b/), "no cmdlet: a PSModulePath from PowerShell 7 breaks module loading");
     });
+    test("detached run: Windows starts the supervisor through WMI — outside the app's job — with the run's folder on its command line and the run's environment in a file", () => {
+      assert.deepStrictEqual(detached.parseWmiCreate("0 4242"), { pid: 4242 });
+      assert.match(detached.parseWmiCreate("9 0").error, /returned 9/);
+      assert.match(detached.parseWmiCreate("").error, /no answer/);
+      assert.strictEqual(detached.windowsEnvBlock({ A: "1", "=C:": "C:\\", B: "x=y", C: undefined }), "A=1\0B=x=y");
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wmi-"));
+      const procDir = path.join(d, "O'Neil", "proc");
+      const seen = [];
+      try {
+        const h = detached.launchDetached(spec({ cwd: d }), procDir, () => {}, {
+          platform: "win32",
+          pollMs: 1e9,
+          command: { file: "C:\\claude.exe", args: [] },
+          wmiCreate: (line, cwd, env) => (seen.push({ line, cwd, env }), { pid: 4242 }),
+          spawn: () => assert.fail("no child of the app on Windows"),
+        });
+        assert.strictEqual(seen.length, 1);
+        assert.ok(seen[0].line.includes("O''Neil"), "the run's folder is on its command line: a restarted app knows it by it");
+        assert.match(seen[0].line, /powershell\.exe"? -NoLogo -NoProfile -NonInteractive -Command "& /);
+        assert.strictEqual(seen[0].cwd, d);
+        assert.ok(!Object.keys(seen[0].env).some((k) => k.toUpperCase() === "PSMODULEPATH"));
+        assert.ok(nfsA.existsSync(path.join(procDir, "env.bin")), "claude's environment for the supervisor to read and delete");
+        assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(procDir, "supervisor.json"), "utf8")).pid, 4242);
+        h.detach();
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
     test("detached run: claude is found on PATH by its full path — never in a relative entry, never a .cmd", () => {
       // POSIX paths and modes: on Windows `:` is a drive letter and there is no X_OK.
       if (process.platform === "win32") return;
