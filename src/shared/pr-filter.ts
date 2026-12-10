@@ -52,7 +52,11 @@ import type { PrRole, PullRequest } from "./types";
  * the behavior.
  */
 
-export type RoleFilter = "all" | PrRole;
+/**
+ * A role segment: `All`, one per `PrRole`, and `team` — a review asked of a
+ * team of yours (`isAskedOfMyTeam`), which is no role of the PR's own.
+ */
+export type RoleFilter = "all" | PrRole | "team";
 
 /** Everything that narrows or reveals rows. Sort/group are view controls, not filters. */
 export interface FilterState {
@@ -121,6 +125,7 @@ export type FilterablePr = SignalPr & Pick<
   | "hasNoReviews"
   | "isStale"
   | "viewerApproved"
+  | "teamRequests"
   | "title"
   | "repo"
   | "author"
@@ -309,9 +314,21 @@ export function isReviewDue(pr: Pick<PullRequest, "isDraft" | "roles" | "myReRev
  */
 function matchesRole(pr: FilterablePr, role: RoleFilter): boolean {
   if (role === "all") return true;
+  if (role === "team") return isAskedOfMyTeam(pr);
   if (role === "reviewer") return isAskedOfMe(pr);
   if (role === "reviewed") return isPassiveReviewed(pr) && !isAskedOfMe(pr);
   return pr.roles.includes(role);
+}
+
+/**
+ * Whether a review of the PR was asked of a team of yours — now, or earlier
+ * and answered since by a teammate (`teamRequests` is remembered until the PR
+ * closes). Your own PR is left out: a team asked of it is no review of yours.
+ * It overlaps the other segments — a PR asked of you and of your team is in
+ * `To review` too.
+ */
+export function isAskedOfMyTeam(pr: Pick<PullRequest, "teamRequests" | "roles">): boolean {
+  return (pr.teamRequests?.length ?? 0) > 0 && !pr.roles.includes("author");
 }
 
 /**
@@ -369,14 +386,14 @@ export function sourceFacetCount(
 }
 
 /**
- * Badges for the role switch: how many rows each of its four buttons would
+ * Badges for the role switch: how many rows each of its five buttons would
  * leave, with every other filter still applied. Without a state, count the
  * baseline workload for each role. A plain count, not a delta like
  * `revealDelta`, because the role buttons are one exclusive choice — a click
  * REPLACES the role rather than adding to it, so "what you'd be left with" is
  * exactly what the button promises.
  *
- * One pass rather than four `filterPrs` calls: `isVisible` gates the role as a
+ * One pass rather than five `filterPrs` calls: `isVisible` gates the role as a
  * plain AND, so a PR is visible under `role: X` exactly when it is visible under
  * `role: "all"` and matches X (`matchesRole`). `To review` and `Reviewed` are
  * disjoint — a PR asked of you is in `To review` only — but neither covers
@@ -393,6 +410,7 @@ export function roleFacetCounts(
     author: 0,
     reviewer: 0,
     reviewed: 0,
+    team: 0,
   };
   const roles = (Object.keys(counts) as RoleFilter[]).filter((role) => role !== "all");
   for (const pr of base) {

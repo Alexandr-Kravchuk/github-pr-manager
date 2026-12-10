@@ -14,6 +14,7 @@ const notif = require(path.join(__dirname, "../dist/main/shared/notifications.js
 const notify = require(path.join(__dirname, "../dist/main/shared/notify.js"));
 const idleGate = require(path.join(__dirname, "../dist/main/shared/idle-gate.js"));
 const github = require(path.join(__dirname, "../dist/main/shared/github.js"));
+const teamRequests = require(path.join(__dirname, "../dist/main/main/team-requests.js"));
 const ignored = require(path.join(__dirname, "../dist/main/shared/ignored.js"));
 const state = require(path.join(__dirname, "../dist/main/shared/state.js"));
 const jira = require(path.join(__dirname, "../dist/main/shared/jira.js"));
@@ -4705,6 +4706,7 @@ test("roleFacetCounts: the 'reviewer' badge counts requests, not the role or the
     author: 1,
     reviewer: 3,
     reviewed: 3,
+    team: 0,
   }));
 test("filterPrs: Hide my approvals hides an approved PR that came back through comments", () => {
   const back = mkPr({ roles: ["reviewed"], viewerApproved: true, returnedToMe: true });
@@ -4724,6 +4726,7 @@ test("roleFacetCounts: each segment promises the rows it would leave", () =>
     // The re-requested PR carries both roles but waits on you: `To review` only.
     reviewer: 2,
     reviewed: 1,
+    team: 0,
   }));
 test("roleFacetCounts: default totals exclude drafts and ignored PRs", () => {
   const prs = [
@@ -4732,10 +4735,30 @@ test("roleFacetCounts: default totals exclude drafts and ignored PRs", () => {
     mkPr({ roles: ["reviewed"], isIgnored: true }),
   ];
   assert.deepStrictEqual(prFilter.roleFacetCounts(prs), {
-    all: 4, author: 1, reviewer: 2, reviewed: 1,
+    all: 4, author: 1, reviewer: 2, reviewed: 1, team: 0,
   });
   assert.deepStrictEqual(prFilter.roleFacetCounts(prs, st({ role: "author", showDrafts: true })), {
-    all: 5, author: 2, reviewer: 2, reviewed: 1,
+    all: 5, author: 2, reviewer: 2, reviewed: 1, team: 0,
+  });
+});
+
+// The Team segment: a review asked of a team of yours, now or before a teammate
+// answered it (`teamRequests` is remembered). Your own PR is no review of yours.
+test("filterPrs(role: team): asked of your team, with or without a role, never your own PR", () => {
+  const prs = [
+    mkPr({ title: "team, open request", roles: ["reviewer"], teamRequests: ["org/ux"] }),
+    mkPr({ title: "team, a teammate reviewed", roles: [], teamRequests: ["org/ux"] }),
+    mkPr({ title: "mine, team asked", roles: ["author"], teamRequests: ["org/ux"] }),
+    mkPr({ title: "asked of me only", roles: ["reviewer"], teamRequests: [] }),
+  ];
+  assert.deepStrictEqual(
+    prFilter.filterPrs(prs, st({ role: "team" })).map((pr) => pr.title),
+    ["team, open request", "team, a teammate reviewed"],
+  );
+  // A PR with no role is still in All.
+  assert.strictEqual(prFilter.filterPrs(prs, st()).length, 4);
+  assert.deepStrictEqual(prFilter.roleFacetCounts(prs, st()), {
+    all: 4, author: 1, reviewer: 2, reviewed: 0, team: 2,
   });
 });
 // The badge invariant, checked against the pipeline itself: the helper counts in
@@ -4792,12 +4815,14 @@ test("roleFacetCounts: the reveal gate and Hide my approvals apply to the badge"
     author: 1,
     reviewer: 0,
     reviewed: 0,
+    team: 0,
   });
   assert.deepStrictEqual(prFilter.roleFacetCounts(prs, st({ showDrafts: true })), {
     all: 3,
     author: 2,
     reviewer: 0,
     reviewed: 1,
+    team: 0,
   });
 });
 
@@ -6140,6 +6165,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.strictEqual(mine.needsAttention, true);
     }));
 
+  await atest("applyActivity.needsAttention: a PR kept only for your team's answered request is passive", () =>
+    withTempStore(async (file) => {
+      const teamOnly = reviewPr({ roles: [], teamRequests: ["o/x"], failingChecks: ["build"], unresolvedThreads: 2 });
+      await state.applyActivity([teamOnly], file, { trackComments: true });
+      assert.strictEqual(teamOnly.needsAttention, false);
+    }));
+
   // --- github: fetchHost also collects the PRs you already reviewed ----------
   // GitHub clears the review request the moment you submit a review, so such a
   // PR stops matching `review-requested:@me`. Without the `reviewed-by:@me`
@@ -6176,7 +6208,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
   // `teams` is the list of team slugs the viewer belongs to (org `a`, matching
   // the configured `a/b` repo, or `fetchHost` filters them out); `team0` holds
   // the nodes the first team search returns.
-  async function runFetchHost(searches, hostPatch = {}) {
+  async function runFetchHost(searches, hostPatch = {}, remembered) {
     const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
     const sent = {};
     global.fetch = async (url, init) => {
@@ -6215,7 +6247,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       repos: ["a/b"],
       token: "t",
       ...hostPatch,
-    });
+    }, remembered);
     return { sent, result };
   }
 
@@ -6238,6 +6270,77 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     assert.strictEqual(sent.authored.variables.authoredQuery, "is:open is:pr author:@me");
     assert.strictEqual(sent.team1.variables.teamQuery1, "is:open is:pr team-review-requested:other/t2");
     assert.strictEqual(result.pullRequests.length, 1);
+  });
+
+  // GitHub drops a team's request once a member reviews, and the PR with it
+  // from `team-review-requested:` — it left the dashboard just as a teammate
+  // started on it. The poller hands the memory back; fetchHost reads it by id.
+  await atest("fetchHost: a team request found is remembered and named on the PR", async () => {
+    const { result } = await runFetchHost({ teams: ["a/t1"], team0: [rawPr({ id: "PR_t" })] });
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, ["a/t1"]);
+    assert.deepStrictEqual(result.pullRequests[0].roles, ["reviewer"]);
+    assert.deepStrictEqual(Object.keys(result.teamRequests), ["PR_t"]);
+    assert.deepStrictEqual(result.teamRequests.PR_t.teams, ["a/t1"]);
+  });
+
+  await atest("fetchHost: a remembered team request no search lists is read by id and kept, with no role", async () => {
+    const remembered = { PR_t: { teams: ["a/t1"], seenAt: "2026-12-09T18:34:00Z" } };
+    const { sent, result } = await runFetchHost(
+      { teams: ["a/t1"], extra: [rawPr({ id: "PR_t", state: "OPEN" })] },
+      {},
+      remembered,
+    );
+    assert.deepStrictEqual(sent.hydrate.variables.ids, ["PR_t"]);
+    assert.strictEqual(result.pullRequests.length, 1);
+    assert.deepStrictEqual(result.pullRequests[0].roles, []);
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, ["a/t1"]);
+    assert.strictEqual(result.pullRequests[0].requestedOfMe, false);
+    assert.deepStrictEqual(result.teamRequests, remembered);
+  });
+
+  await atest("fetchHost: a remembered team request is forgotten once its PR closed, went away or is yours", async () => {
+    const remembered = {
+      PR_merged: { teams: ["a/t1"], seenAt: "2026-12-09T00:00:00Z" },
+      PR_gone: { teams: ["a/t1"], seenAt: "2026-12-09T00:00:00Z" },
+      PR_mine: { teams: ["a/t1"], seenAt: "2026-12-09T00:00:00Z" },
+    };
+    const { result } = await runFetchHost(
+      {
+        extra: [
+          rawPr({ id: "PR_merged", state: "MERGED" }),
+          rawPr({ id: "PR_mine", state: "OPEN", author: { login: "me", avatarUrl: "" } }),
+        ],
+      },
+      {},
+      remembered,
+    );
+    assert.deepStrictEqual(result.pullRequests, []);
+    assert.deepStrictEqual(result.teamRequests, {});
+  });
+
+  await atest("fetchHost: your own PR found by a team search is not remembered", async () => {
+    const own = rawPr({ id: "PR_own", author: { login: "me", avatarUrl: "" } });
+    const { result } = await runFetchHost({ teams: ["a/t1"], team0: [own], authored: [own] });
+    assert.deepStrictEqual(result.pullRequests[0].roles, ["author"]);
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, []);
+    assert.deepStrictEqual(result.teamRequests, {});
+  });
+
+  await atest("rememberTeamRequests: joins teams, stamps the time and keeps the latest seen", () => {
+    const now = "2026-12-10T00:00:00Z";
+    const out = github.rememberTeamRequests(
+      { A: { teams: ["o/x"], seenAt: "2026-12-01T00:00:00Z" } },
+      [{ id: "A", team: "o/a" }, { id: "B", team: "o/x" }],
+      now,
+    );
+    assert.deepStrictEqual(out, { A: { teams: ["o/a", "o/x"], seenAt: now }, B: { teams: ["o/x"], seenAt: now } });
+    const many = {};
+    for (let i = 0; i < github.MAX_REMEMBERED_TEAM_PRS + 5; i++) {
+      many[`P${i}`] = { teams: ["o/x"], seenAt: `2026-12-01T00:00:${String(i).padStart(2, "0")}Z` };
+    }
+    const kept = github.rememberTeamRequests(many, [], now);
+    assert.strictEqual(Object.keys(kept).length, github.MAX_REMEMBERED_TEAM_PRS);
+    assert.ok(!("P0" in kept) && `P${github.MAX_REMEMBERED_TEAM_PRS + 4}` in kept, "the oldest seen go first");
   });
 
   await atest("fetchHost: searchLimit sets each search's page size", async () => {
@@ -8127,6 +8230,58 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     await p.refresh();
     assert.deepStrictEqual(p.getSnapshot().pullRequests.map((x) => x.id), ["B"], "a lagging search can't bring it back");
     p.stop();
+  });
+
+  // --- poller: remembered team requests go back to the next read and to disk --
+  await atest("Poller: hands each host its remembered team requests and keeps them across a restart", async () => {
+    const fsSync = require("node:fs");
+    const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), "prd-team-"));
+    const file = path.join(dir, "team-requests.json");
+    const url = "https://api.github.com/graphql";
+    const seen = [];
+    const memory = { PR_t: { teams: ["a/t1"], seenAt: "2026-12-09T18:34:00Z" } };
+    const opts = (fetchHostFn) => ({
+      loadSettings: () => ({ pollIntervalSeconds: 60, hosts: [{ label: "GH", graphqlUrl: url, repos: ["a/b"] }], staleAfterDays: 30 }),
+      toHostConfigs: () => [{ label: "GH", graphqlUrl: url, repos: ["a/b"], token: "t" }],
+      statePath: path.join(dir, "seen.json"),
+      ignoredStatePath: path.join(dir, "ignored.json"),
+      teamRequestsPath: file,
+      appVersion: "test",
+      onSnapshot: () => {},
+      onConfigError: () => {},
+      fetchHostFn,
+    });
+    const answer = { pullRequests: [], rateLimit: { hostLabel: "GH", remaining: 5000, cost: 1, resetAt: "" } };
+    const first = new poller.Poller(opts(async (_h, remembered) => {
+      seen.push(remembered);
+      return { ...answer, teamRequests: memory };
+    }));
+    await first.refresh();
+    await first.refresh();
+    first.stop();
+    assert.deepStrictEqual(seen, [{}, memory]);
+    const second = new poller.Poller(opts(async (_h, remembered) => {
+      seen.push(remembered);
+      return answer; // a fetcher with no memory of its own changes nothing
+    }));
+    await second.refresh();
+    second.stop();
+    assert.deepStrictEqual(seen[2], memory, "read back from disk after a restart");
+    assert.deepStrictEqual(teamRequests.loadTeamRequests(file), { [url]: memory });
+    fsSync.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await atest("loadTeamRequests: a missing or broken file is an empty memory; bad entries are dropped", () => {
+    assert.deepStrictEqual(teamRequests.loadTeamRequests(path.join(os.tmpdir(), "prd-no-such-team-file.json")), {});
+    assert.deepStrictEqual(
+      teamRequests.parseTeamRequests({
+        hosts: {
+          u: { ok: { teams: ["o/x", 3], seenAt: "t" }, noTeams: { teams: [], seenAt: "t" }, bad: { teams: "o/x" } },
+          v: [],
+        },
+      }),
+      { u: { ok: { teams: ["o/x"], seenAt: "t" } } },
+    );
   });
 
   // --- poller: fetchedAt is not a per-snapshot identity ----------------------

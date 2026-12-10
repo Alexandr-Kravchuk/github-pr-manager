@@ -120,6 +120,7 @@ function pr(overrides: Partial<PullRequest> & { id: string; number: number }): P
     changedFiles: 6,
     mergeMethods: { suggested: "squash", allowed: ["merge", "squash", "rebase"] },
     requestedOfMe: (overrides.roles ?? []).includes("reviewer"),
+    teamRequests: [],
     isCrossRepository: false,
     authorRepliedAt: null,
     reviewerRepliedAt: null,

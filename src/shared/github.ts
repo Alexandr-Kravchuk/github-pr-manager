@@ -76,6 +76,7 @@ fragment PrFields on PullRequest {
   url
   body
   isDraft
+  state
   createdAt
   updatedAt
   baseRefName
@@ -326,6 +327,10 @@ interface RawPr {
   url: string;
   // Read only for its merge-order lines (`parseDependencies`); never kept on the PR. Optional for fixtures.
   body?: string | null;
+  // OPEN for whatever the searches found (each is `is:open`); read for the
+  // team-requested PRs the poller remembers, to forget the ones that closed.
+  // Optional for fixtures.
+  state?: string;
   isDraft: boolean;
   createdAt: string;
   updatedAt: string;
@@ -438,7 +443,29 @@ interface RawResponse {
 export interface HostFetchResult {
   pullRequests: PullRequest[];
   rateLimit: RateLimitInfo;
+  /**
+   * The host's remembered team requests after this read — what was passed in,
+   * plus what the team searches found, minus the PRs that closed. The poller
+   * keeps it for the next read. Absent (mock fetchers) means "unchanged".
+   */
+  teamRequests?: TeamRequestMemory;
 }
+
+/**
+ * Team review requests kept past GitHub's own, by PR node id: the teams of
+ * yours a search found it asked of and when one last did. GitHub drops a
+ * team's request the moment any member reviews, and with it the PR from
+ * `team-review-requested:` — the PR left the dashboard exactly when a
+ * teammate started on it. Read again by id each poll until it closes.
+ */
+export type TeamRequestMemory = Record<string, { teams: string[]; seenAt: string }>;
+
+/**
+ * At most this many remembered team requests per host, the latest seen kept:
+ * each is read by id every poll (~1.2 points), and a team in a busy org is
+ * asked on far more PRs than anyone follows.
+ */
+export const MAX_REMEMBERED_TEAM_PRS = 50;
 
 // --- Check-state normalization ---
 
@@ -873,6 +900,8 @@ export function mapPr(
     mergeMethods: mapMergeMethods(pr.repository),
     // Set by fetchHost when the personal review-request search found it.
     requestedOfMe: false,
+    // Set by fetchHost from the team searches and the remembered team requests.
+    teamRequests: [],
     issueKey,
     reviewDecision: pr.reviewDecision,
     roles,
@@ -1219,7 +1248,10 @@ function isJsonBody(text: string): boolean {
  * Queries a single host and returns the list of PRs (author or requested
  * reviewer) along with rate-limit info. Throws on network/GraphQL failures.
  */
-export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
+export async function fetchHost(
+  host: HostConfig,
+  rememberedTeams: TeamRequestMemory = {},
+): Promise<HostFetchResult> {
   const allRepos = host.allRepos === true;
   if (!allRepos && host.repos.length === 0) {
     return {
@@ -1259,6 +1291,8 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
     query: string;
     role: PrRole;
     required: boolean;
+    /** The team a `team-review-requested:` search is for. */
+    team?: string;
   }
   const specs: SearchSpec[] = [
     {
@@ -1283,6 +1317,7 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
       query: buildSearchQuery(repos, `team-review-requested:${slug}`),
       role: "reviewer" as PrRole,
       required: false,
+      team: slug,
     })),
     {
       alias: "reviewed",
@@ -1351,13 +1386,34 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
     if (search?.nodes) nodesByAlias.set(spec.alias, search.nodes);
   });
 
-  // Every distinct PR the searches found, read in full once. Unlike a failed
-  // team search, a failed hydrate fails the host: the searches only say which
-  // PRs exist, and writing them out without their data would blank every card.
-  const ids = [
-    ...new Set(
-      specs.flatMap((spec) => (nodesByAlias.get(spec.alias) ?? []).filter(isSearchPr).map((n) => n.id)),
+  const isOwnPr = (node: RawSearchPr) =>
+    viewerLogin != null && node.author?.login.toLowerCase() === viewerLogin.toLowerCase();
+
+  // The team requests found now, joined with those remembered from earlier
+  // reads. Your own PR is never remembered: a team asked of it is no review of
+  // yours. A failed team search finds nothing, and its remembered PRs stay.
+  const teamMemory = rememberTeamRequests(
+    rememberedTeams,
+    specs.flatMap((spec) =>
+      spec.team === undefined
+        ? []
+        : (nodesByAlias.get(spec.alias) ?? [])
+            .filter(isSearchPr)
+            .filter((n) => !isOwnPr(n))
+            .map((n) => ({ id: n.id, team: spec.team as string })),
     ),
+    new Date().toISOString(),
+  );
+
+  // Every distinct PR the searches found, and every remembered team request,
+  // read in full once. Unlike a failed team search, a failed hydrate fails the
+  // host: the searches only say which PRs exist, and writing them out without
+  // their data would blank every card.
+  const ids = [
+    ...new Set([
+      ...specs.flatMap((spec) => (nodesByAlias.get(spec.alias) ?? []).filter(isSearchPr).map((n) => n.id)),
+      ...Object.keys(teamMemory),
+    ]),
   ];
   const chunks: string[][] = [];
   for (let i = 0; i < ids.length; i += HYDRATE_CHUNK) chunks.push(ids.slice(i, i + HYDRATE_CHUNK));
@@ -1390,9 +1446,6 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
   // The same holds for `reviewed`: a reply in a thread of your own PR is a
   // "Commented" review, so `reviewed-by:@me` matches it, and past that cap it
   // would arrive as a PR you reviewed — listed under `Reviewed`.
-  const isOwnPr = (node: RawSearchPr) =>
-    viewerLogin != null && node.author?.login.toLowerCase() === viewerLogin.toLowerCase();
-
   // `personal`: the node came from `review-requested:@me`, which — unlike the
   // team searches — means a review asked of you by name (`requestedOfMe`).
   const addNodes = (nodes: Array<RawSearchPr | Record<string, never>>, role: PrRole, personal: boolean) => {
@@ -1423,6 +1476,21 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
     if (nodes) addNodes(nodes, spec.role, spec.alias === "reviewing");
   }
 
+  // A remembered team request no search lists any more — a teammate reviewed
+  // it — is listed with no role of its own, under the `Team` segment. One that
+  // closed, went out of reach or turned out yours is forgotten.
+  for (const id of Object.keys(teamMemory)) {
+    const full = fullById.get(id);
+    const me = viewerLogin as string | null;
+    const ownPr = me != null && full?.author?.login.toLowerCase() === me.toLowerCase();
+    if (!full || (full.state !== undefined && full.state !== "OPEN") || ownPr) {
+      delete teamMemory[id];
+      continue;
+    }
+    if (!byId.has(id)) byId.set(id, mapPr(full, host.label, [], viewerLogin));
+  }
+  for (const pr of byId.values()) pr.teamRequests = teamMemory[pr.id]?.teams ?? [];
+
   // Merge-order lines in the descriptions ("Merge after #4620"): every PR the
   // searches listed is open, so only references outside the list are read.
   const pullRequests = [...byId.values()];
@@ -1435,7 +1503,31 @@ export async function fetchHost(host: HostConfig): Promise<HostFetchResult> {
   return {
     pullRequests,
     rateLimit: { hostLabel: host.label, remaining: remaining ?? 0, cost, resetAt, limit },
+    teamRequests: teamMemory,
   };
+}
+
+/**
+ * `remembered` with `found` added (each PR's teams joined, `seenAt` = `now`),
+ * trimmed to the `MAX_REMEMBERED_TEAM_PRS` seen last. Pure; a new object.
+ */
+export function rememberTeamRequests(
+  remembered: TeamRequestMemory,
+  found: ReadonlyArray<{ id: string; team: string }>,
+  now: string,
+): TeamRequestMemory {
+  const out: TeamRequestMemory = {};
+  for (const [id, entry] of Object.entries(remembered)) out[id] = { teams: [...entry.teams], seenAt: entry.seenAt };
+  for (const { id, team } of found) {
+    const entry = out[id] ?? { teams: [], seenAt: now };
+    if (!entry.teams.includes(team)) entry.teams = [...entry.teams, team].sort();
+    entry.seenAt = now;
+    out[id] = entry;
+  }
+  const kept = Object.entries(out)
+    .sort(([, a], [, b]) => (a.seenAt < b.seenAt ? 1 : a.seenAt > b.seenAt ? -1 : 0))
+    .slice(0, MAX_REMEMBERED_TEAM_PRS);
+  return Object.fromEntries(kept);
 }
 
 /**

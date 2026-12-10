@@ -63,7 +63,7 @@ Three layers:
   they were AND-ed until a pair like attention + mergeable turned out to show
   nothing and to disable the second chip through its own 0 badge, which is why
   `sourceFacetCount` is blind to the sibling sources; `roleFacetCounts` badges
-  the role switch's four segments in one pass, since role is a plain AND gate;
+  the role switch's five segments in one pass, since role is a plain AND gate;
   the `To review` segment is not the `reviewer` role but `isAskedOfMe` — a
   review asked of you (the role, which a re-request sets again, or your change
   request after the author acted, `myReReviewDue`), a draft only behind the
@@ -75,7 +75,16 @@ Three layers:
   "asked of you" test; `Reviewed` is the `reviewed` role minus that test and
   minus your own PRs, so a re-requested PR is listed under `To review` only and
   a reply in your own PR's thread — a "Commented" review that
-  `reviewed-by:@me` matches — does not put it there),
+  `reviewed-by:@me` matches — does not put it there; `Team` is
+  `isAskedOfMyTeam` — `teamRequests` names a team of yours, your own PR
+  aside — and overlaps the others. GitHub drops a team's request, and the PR
+  from `team-review-requested:`, the moment any member reviews, so
+  `fetchHost` takes the host's remembered requests (`TeamRequestMemory`, PR id
+  → teams, the latest `MAX_REMEMBERED_TEAM_PRS` seen), reads them by id beside
+  the searches' PRs, lists one no search found with no role at all (passive
+  for `needsAttention`, like a PR you only reviewed) and forgets it once it
+  closes; the poller keeps that memory per host in
+  `userData/team-requests.json` (`main/team-requests.ts`)),
   `issue-key.ts` (the Jira issue-link builder used by `PrCard.tsx`),
   `hotkeys.ts` (the F5 refresh
   decision and the forced-refresh cooldown shared with CmdOrCtrl+R and the

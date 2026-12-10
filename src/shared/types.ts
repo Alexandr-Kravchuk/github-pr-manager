@@ -778,6 +778,14 @@ export interface PullRequest {
    */
   requestedOfMe: boolean;
   /**
+   * Teams of yours (`org/team` slugs) this PR's review was asked of. GitHub
+   * drops a team's request once any member reviews, so the poller remembers
+   * each one until the PR closes (`TeamRequestMemory`): such a PR stays listed
+   * under the `Team` role segment — with no role of its own when nothing else
+   * brought it in. Empty for Upsource reviews.
+   */
+  teamRequests: string[];
+  /**
    * Issue-tracker key parsed from the title (falling back to the head branch),
    * e.g. "ENG-93374", or null when none is found. Used to group related PRs.
    */
