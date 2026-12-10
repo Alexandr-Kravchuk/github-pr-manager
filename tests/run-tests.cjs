@@ -544,6 +544,7 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
   const events = [];
   const handlers = new Map();
   const updaterEvents = [];
+  const updaterHandlers = new Map();
   let quits = 0;
   const fakeApp = {
     isPackaged: true,
@@ -589,7 +590,12 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
     BrowserWindow: FakeBrowserWindow,
     Menu: { buildFromTemplate: (template) => template },
     Tray: FakeTray,
-    autoUpdater: { on: (event) => updaterEvents.push(event) },
+    autoUpdater: {
+      on: (event, cb) => {
+        updaterEvents.push(event);
+        updaterHandlers.set(event, cb);
+      },
+    },
     nativeTheme: { on() {} },
     powerMonitor: { on() {} },
     ipcMain: { handle() {}, on() {} },
@@ -611,6 +617,7 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
     events,
     handlers,
     updaterEvents,
+    updaterHandlers,
     get quits() {
       return quits;
     },
@@ -675,6 +682,52 @@ test("main.js wiring: won lock -> no quit, registers second-instance + window-al
     // Exercise the wired handler: no window yet (startApp never ran), so it must
     // take the deferred path without throwing rather than focusing nothing.
     assert.doesNotThrow(() => secondInstance(), "the wired handler runs cleanly with no window");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("quit runs: a plain Quit ends the agent's runs; an update's quit and Restart leave them running; the latch is consumed and reset when the window is shown", () => {
+  const { createQuitRuns } = require(path.join(__dirname, "../dist/main/main/quit-runs.js"));
+  const calls = [];
+  const q = createQuitRuns({
+    stopAgent: (o) => calls.push(["stop", o.keepRuns]),
+    relaunch: () => calls.push(["relaunch"]),
+    quit: () => {
+      calls.push(["quit"]);
+      // app.quit emits before-quit.
+      q.beforeQuit();
+    },
+  });
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "a plain Quit");
+  q.beforeQuitForUpdate();
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", true]], "an update's quit");
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "consumed: a later Quit ends the runs");
+  q.restart();
+  assert.deepStrictEqual(calls.splice(0), [["relaunch"], ["quit"], ["stop", true]], "Restart relaunches, then quits keeping the runs");
+  // An update's quit that never got to before-quit: the window shown again, a plain Quit later.
+  q.beforeQuitForUpdate();
+  assert.strictEqual(q.keepsRuns(), true);
+  q.shown();
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "the aborted update's latch doesn't outlive the window coming back");
+});
+
+test("main.js wiring: before-quit, the updater's before-quit-for-update, the window coming back and the Restart item go through the quit-runs latch", () => {
+  const r = bootCompiledMain(true);
+  try {
+    assert.match(String(r.handlers.get("before-quit")), /quitRuns\.beforeQuit\(\)/);
+    assert.match(String(r.updaterHandlers.get("before-quit-for-update")), /quitRuns\.beforeQuitForUpdate\(\)/);
+    const mainText = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
+    assert.match(mainText, /restart: \(\) => quitRuns\.restart\(\)/);
+    assert.match(mainText, /const backFromHiding = \(\) => \{\s*trayController\.cancelQuitting\(\);\s*(\/\/[^\n]*\n\s*)?quitRuns\.shown\(\);/);
+    assert.ok(!/keepRunsOnQuit/.test(mainText), "one latch, in quit-runs.ts");
+    // Driven as Electron would: no agent yet, nothing throws.
+    r.updaterHandlers.get("before-quit-for-update")();
+    r.handlers.get("before-quit")();
   } finally {
     r.cleanup();
   }
