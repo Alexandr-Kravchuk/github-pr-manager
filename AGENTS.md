@@ -18,7 +18,10 @@ Three layers:
   quitAndInstall closes windows before `before-quit`), and the window's
   `session-end` (Windows shutdown/logout never emits `before-quit`) — and is
   re-armed state-based when the window is next shown, never by racing the quit
-  pipeline's event timing. The icon's `click`/`double-click` handlers are
+  pipeline's event timing. `before-quit-for-update` and the app menu's
+  "Restart PR Dashboard" (`restartKeepingRuns`) also set `keepRunsOnQuit`,
+  so `before-quit` stops the agent with `keepRuns` — see "A run outlives an
+  update or a Restart". The icon's `click`/`double-click` handlers are
   registered **only off macOS**: macOS emits `click` while it is already opening
   the context menu, so on darwin they reopened the window on any click on the
   menu bar icon, bypassing the "Open PR Dashboard" item; there the menu is the
@@ -1509,6 +1512,63 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `checkOrchestratorUse`. On the evening of 2026-11-25 the sessions around the
   workflow were a third of the cost: $23 checking a brief's questions in the
   code beside the workflow, $20 waiting by looking ($15 of it in one review).
+- **A run outlives an update or a Restart** (`main/agent/detached.ts`). A
+  session's stdio belongs to a supervisor the app starts detached, never to
+  the app: on stdin EOF a session waiting on its Workflow ends without the
+  Workflow's result. The supervisor is the OS's own shell — `/bin/sh` on
+  macOS and Linux (perl and python aren't promised), Windows PowerShell 5.1
+  from System32 on Windows, .NET calls only, no cmdlet (a PowerShell 7
+  `PSModulePath` breaks module loading; claude gets yours back through
+  `PRD_PSMODULEPATH`). Never the app's binary: the NSIS installer stops every
+  process whose path is under the install folder
+  (`allowOnlyOneInstallerInstance.nsh`), and Squirrel swaps the macOS bundle.
+  It is dumb and file-only, in `<userData>/agent/runs/<runId>/proc` beside the
+  guard file, where no restricted session writes: `inbox/<seq>.in` (stdin, in
+  name order, written to a temporary name and renamed), `inbox/close` and
+  `inbox/kill`, `out.jsonl`, `err.log`, `claude.pid`, `alive` (every ~2 s),
+  `exit.json` (`{code, killed}`, its last write); the app writes
+  `supervisor.json` and `awake.json`. The app decides when stdin closes
+  (`endsInput`, the child's rule), so a turn that ends while the app is away
+  waits for it. claude is found on PATH by full path, absolute entries only,
+  `.exe`/`.com` only on Windows (a `.cmd` would run through cmd.exe); its
+  Windows command line is built with `quoteWindowsArg` into `args.txt`. A
+  run the app never comes back to is killed after `SUPERVISOR_CAP_MS` (24 h).
+  - **Stop.** A Quit (`agent.stop()`) asks every supervisor to kill and marks
+    the runs interrupted, as before — they go on in their session
+    (`recoverInterrupted`). Windows' `session-end` does the same. An update's
+    quit or Restart (`stop({ keepRuns })`) detaches the handles instead: the
+    items stay `working` on disk, and so does one being taken up or past its
+    session (diagrams drawn); one still getting ready (no session yet, its
+    `proc` wiped when it went `working`) is interrupted.
+  - **Start.** A `working` item with a `supervisor.json` is taken up
+    (`reattach` → `attachDetached`): its output read from the start without
+    calling `onProgress` (an old usage reading would bring back a hold you
+    let go of), then followed. Live means the pid is alive **and** its command
+    line names the `proc` folder (`ps`; CIM on Windows) — the heartbeat
+    decides only when the command line can't be read. Ended meanwhile, its
+    end goes through `finishRun` like any run's, its cost spent once (the
+    `counted` mark). A supervisor gone with no `exit.json` is `lost`:
+    `cutShort` calls it cut, and it goes on in its session. A re-attached
+    run's end waits for the first snapshot and reads its PR and the settings
+    then; its time limit carries on from `awake.json`; keep-awake follows the
+    `running` map, which it rejoins.
+  - **Trust.** What the session recorded through the run's wrapper while the
+    app was away is trusted like a record made while the app looked on: the
+    app reads the folder only at the end either way, and the same session
+    wrote it. (A resumed run is a new session, so its folder is still made
+    afresh.) A re-attached drive's `pushTo` is memory-only and gone: it is
+    rebuilt at the drive's end with `recoverPushTo`, `recovered` (pushed only
+    on your click), or the drive starts over (`startDriveOver`, shared with
+    the resume path).
+  - **During the update** the guard hook and the publish wrapper, which run
+    the app's binary, can't start. `hookCommand` ends in `|| exit 2`, so a
+    hook that fails or can't start refuses the call; Claude Code would
+    otherwise let any exit status but 2 through.
+  - **Downgrading while runs live is unsafe.** A build without this feature
+    marks the `working` items interrupted and resumes their sessions beside
+    the live ones, two sessions in one worktree. Quit first, which ends them.
+  - **Unverified on Windows** as of this change: the PowerShell supervisor
+    ran under pwsh on macOS only. Its tests run there in `npm test`.
 - **The computer's sleep doesn't end a run.** On 2026-11-26 six runs started
   in a short wake from Modern Standby, froze with the system, and were all
   "Stopped after 120 min" at the next wake — two hours of sleep and a few
@@ -1523,7 +1583,8 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   injected): the setting is read only while a run works on mains power, at
   most once per `KEEP_AWAKE_SETTING_TTL_MS` (30 s) — the agent pushes its
   state every quarter second — so turning it off mid-run takes hold within
-  that, and one that can't be read is off. Modern
+  that, and one that can't be read is off. A run a restart took up keeps
+  the awake time it had used (`awakeDeadline`'s `elapsedMs`). Modern
   Standby may still sleep on a lid or power button — the awake deadline is
   what keeps such a run. `main.log` records each system suspend (with the
   runs working) and resume.
