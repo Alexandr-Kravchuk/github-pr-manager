@@ -1517,13 +1517,33 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   the app: on stdin EOF a session waiting on its Workflow ends without the
   Workflow's result. The supervisor is the OS's own shell — `/bin/sh` on
   macOS and Linux (perl and python aren't promised), Windows PowerShell 5.1
-  from System32 on Windows, .NET calls only, no cmdlet (a PowerShell 7
-  `PSModulePath` breaks module loading, so the supervisor runs without it).
+  from System32 on Windows, .NET calls only, no cmdlet — `New-Object` is one
+  too, so objects come from `[Type]::new` (PowerShell 5.0+); a PowerShell 7
+  `PSModulePath` breaks module loading, so the supervisor runs without it,
+  and a test keeps both Windows scripts cmdlet-free and ASCII. Its kill (Stop,
+  the time limit, a Quit, the cap) ends claude's whole process tree —
+  `KillTree`: System32 `taskkill.exe /PID <id> /T /F` through
+  `ProcessStartInfo`, `Process.Kill()` only as the fallback — as Node's job
+  object did for a child of the app; `Kill()` alone left claude's Bash and
+  tool processes running. POSIX sends claude one SIGTERM and doesn't
+  escalate: claude runs in the supervisor's own process group (`setsid` by
+  the detached spawn; non-interactive sh has no job control), so a group kill
+  would end the supervisor before it writes `exit.json`, and a process claude
+  started outlives it unless claude ends it on SIGTERM.
   On Windows it is started through WMI — `Win32_Process.Create` via
   `[wmiclass]`, hidden (`wmiCreate`) — not as the app's child: Node puts its
   children in a job that ends them with the app, and a detached Windows
   PowerShell 5.1 (no console) does nothing at all (both checked on Windows
-  11). A process WMI starts gets your default environment, not the run's,
+  11). The WMI call is asynchronous (`execFile`; it can take seconds, and
+  the main thread must not wait): `launchDetached` returns its handle at
+  once, the follower takes the pid when it comes (a refused launch ends the
+  run as one that never started), and `supervisor.json` is written the
+  moment it is known. Until then the run has none: an update's quit cuts it
+  (interrupted, `inbox/kill` written — a supervisor WMI starts after all
+  reads it on its first look), and a start that finds a `working` run
+  without `supervisor.json` writes `inbox/kill` too before marking it
+  interrupted. Accepted: such a late supervisor that is still ending when
+  the resume reuses its folder could leave its `exit.json` there. A process WMI starts gets your default environment, not the run's,
   so the run's goes in `proc/env.bin` (NUL-separated, `windowsEnvBlock`),
   which the supervisor reads and deletes before it starts claude with it —
   `PSModulePath` and the session's git settings included. Never the app's
@@ -1560,14 +1580,20 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
     PowerShell string literal with its `'` doubled, case-insensitively) —
     the heartbeat decides only when the command line can't be read. Ended meanwhile, its
     end goes through `finishRun` like any run's, its cost spent once (the
-    `counted` mark). A supervisor gone with no `exit.json` is `lost`:
+    `counted` mark) — spent before anything can give its result up: settings
+    still unreadable at its end (read again six times, `settingsRetryMs`, past
+    main's 5 s failed-read memo) mark it interrupted, and the resume wipes
+    `proc`, the mark with it. A supervisor gone with no `exit.json` is `lost`:
     `cutShort` calls it cut ("its supervisor ended without saying how the
     session ended" — also seen while the app looks on), and it goes on in its
     session. A re-attached run's end waits for the first snapshot and reads
     its PR and the settings then; its time limit carries on from
     `awake.json`; keep-awake follows the `running` map, which it rejoins. A
     run going on with your answer keeps that through the restart
-    (`answeredRun` on the item, so `stopMovedRuns` still leaves it alone).
+    (`answeredRun` on the item, so `stopMovedRuns` still leaves it alone),
+    and a paused run who paused it (`pausedBy`: `agent` or `you`, set by
+    `pauseRun`, cleared on resume and at the run's end), so resuming the agent
+    still lets go only of the runs it paused.
   - **Trust.** What the session recorded through the run's wrapper while the
     app was away is trusted like a record made while the app looked on: the
     app reads the folder only at the end either way, and the same session
@@ -1586,8 +1612,9 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
     after an installer they may be unreadable for a moment. A supervisor
     that is gone reads no `inbox/kill`, and its claude may live on (POSIX:
     the background subshell outlives the sh; Windows: claude.exe outlives
-    PowerShell). So reattach's give-up, an in-run loss and every resume
-    (which wipes `proc`, `claude.pid` with it) first end that claude
+    PowerShell). So reattach's give-up and a lost run's end — one helper,
+    `giveUpSession`, the kill request and the direct end together — and every
+    resume (which wipes `proc`, `claude.pid` with it) first end that claude
     directly (`endOrphanedClaude`): only the process in `claude.pid` that is
     alive and whose command line names the run's session after
     `--session-id` or `--resume` (`claudeNamesSession`) — SIGTERM, then
@@ -1616,8 +1643,11 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
     the live ones, two sessions in one worktree. Quit first, which ends them.
   - **Unverified on Windows**: a real NSIS update with a run in flight, and
     the Restart item in the running app. The UTF-8 output of the
-    command-line read and the direct kill (`taskkill`) came after the
-    Windows 11 checks and have not run there yet.
+    command-line read, the direct kill (`taskkill`), the supervisor's tree
+    kill (`KillTree`), `[Type]::new` in place of `New-Object` and the
+    asynchronous WMI launch came after the Windows 11 checks and have not run
+    there yet (both scripts parse in PowerShell's parser, and the supervisor
+    ran under pwsh 7 on macOS, where the `Kill()` fallback ended its stand-in).
 - **The computer's sleep doesn't end a run.** On 2026-11-26 six runs started
   in a short wake from Modern Standby, froze with the system, and were all
   "Stopped after 120 min" at the next wake — two hours of sleep and a few
