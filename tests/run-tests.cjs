@@ -14454,7 +14454,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
-    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false } = {}) => {
+    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false, settingsRetryMs = 5 } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const co = path.join(dir, "checkout");
@@ -14509,6 +14509,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           return c;
         },
         tickMs,
+        // A re-attached run's end reads unreadable settings again this often (3 s in the app).
+        settingsRetryMs,
         // Sessions under a stand-in detached supervisor (`detached.ts`) instead of the children above.
         ...(detachedOpts ? { detached: detachedOpts } : {}),
         // Where a session continued with "Open in Claude" writes its transcript; never your real ~/.claude.
@@ -21721,6 +21723,46 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: a paused run left running by a restart comes back paused by whom it was — resuming the agent resumes the one it paused, never the one you paused", async () => {
+      for (const by of ["you", "agent"]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const { runId } = only(f)[0];
+        w.out({ type: "system", subtype: "init", session_id: "s" });
+        if (by === "you") assert.deepStrictEqual(await f.agent.act({ type: "pause", runId }), { ok: true });
+        await f.agent.act({ type: "pauseAgent" });
+        assert.strictEqual(only(f)[0].pausedBy, by);
+        f.agent.stop({ keepRuns: true });
+        const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+        assert.deepStrictEqual([saved.state, saved.pausedBy, saved.headline], ["working", by, "Paused"], "on disk, with by whom");
+        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+        const g = agentFixture({ home: f.dir, detached: w.opts });
+        try {
+          await until(() => g.agent.getState().running.length === 1);
+          assert.strictEqual(g.agent.getState().running[0].paused, true, "still paused after the restart");
+          assert.deepStrictEqual(await g.agent.act({ type: "resumeAgent" }), { ok: true });
+          if (by === "you") {
+            assert.strictEqual(g.agent.getState().running[0].paused, true, "yours stays paused");
+            assert.strictEqual(resumes(), 0);
+            assert.strictEqual(only(g)[0].pausedBy, "you");
+            assert.deepStrictEqual(await g.agent.act({ type: "resume", runId }), { ok: true });
+          }
+          assert.strictEqual(g.agent.getState().running[0].paused, false);
+          assert.strictEqual(resumes(), 1, "resumed once");
+          assert.strictEqual(only(g)[0].pausedBy, undefined, "cleared on resume");
+          w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+          w.exit(0);
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g)[0].state !== "working");
+          assert.strictEqual(only(g)[0].pausedBy, undefined);
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
     await atest("agent: a lost run's claude whose command line names another session — a reused pid — is never killed; the kill request is still written", async () => {
       const w = fakeSupervisor();
       const f = agentFixture({ detached: w.opts });
@@ -21824,6 +21866,65 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: settings still unreadable as a re-attached run ends — its cost is spent once, before its folder goes with the resume, and the resume's own cost on top", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId, worktree } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+        assert.match(item.headline, /settings couldn't be read after the restart/);
+        assert.strictEqual(g.agent.getState().costToday, 1.25, "spent although its result is given up");
+        g.setBroken(false);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => w.procs.length === 2);
+        assert.ok(!nfsA.existsSync(path.join(w.proc(), "counted")), "the resume's folder is a new one");
+        w.out({ type: "system", subtype: "init", session_id: "s1" });
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 0.5 });
+        w.exit(0);
+        await until(() => only(g).find((i) => i.runId === runId).state === "done");
+        assert.strictEqual(g.agent.getState().costToday, 1.75, "once each: the first run's, then the resume's");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: settings unreadable for a moment as a re-attached run ends are read again — its result kept, not given up", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true, settingsRetryMs: 200 });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working", "still reading");
+        g.setBroken(false);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted, item.headline], ["done", undefined, "Reviewed — nothing to post"]);
+        assert.strictEqual(g.agent.getState().costToday, 1.25);
+        assert.strictEqual(w.procs.length, 1, "no resume");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
     await atest("agent: a drive taken up after an update gets its push place rebuilt at its end — recovered, so On holds the push for your click; one whose place can't be rebuilt starts over", async () => {
       const A = "a".repeat(40);
       const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
@@ -21863,7 +21964,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           } else {
             assert.strictEqual(ended.state, "done");
             assert.ok(ended.headline.startsWith(view.AGENT_CLOSED.rerun), ended.headline);
-            assert.ok(only(g).some((i) => i.runId !== first.runId && i.scenario === "drive"), "a new run");
+            // Closed first, queued again right after (`startDriveOver`): the new run may come a moment later.
+            await until(() => only(g).some((i) => i.runId !== first.runId && i.scenario === "drive"));
             assert.ok(!g.gitCalls.some((a) => a[0] === "push"), "no push");
           }
         } finally {

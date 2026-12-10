@@ -1269,6 +1269,13 @@ export interface AgentItem {
    */
   answeredRun?: boolean;
   /**
+   * The run in flight is paused, and by whom: "agent" by pausing the whole
+   * agent — resuming the agent resumes it — "you" by its own Pause, which
+   * stays until you resume it. On disk so a run a restart left running comes
+   * back paused the same way (`reattach`); cleared on resume and at the run's end.
+   */
+  pausedBy?: "you" | "agent";
+  /**
    * An older release's brief questions for the author, which went into the
    * review's prompt. No longer read: they had the review session check the
    * code itself beside its workflow. Kept so a state.json that has it loads.

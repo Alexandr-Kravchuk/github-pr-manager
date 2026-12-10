@@ -159,6 +159,8 @@ export interface AgentDeps {
   /** Called whenever what the agent shows changed. */
   onChange?: () => void;
   tickMs?: number;
+  /** How long a run taken up again after a restart waits between reads of unreadable settings at its end (`finishRun`); 3 s by default. */
+  settingsRetryMs?: number;
   /** Claude Code's config folder, where a session you continued writes its transcript; `CLAUDE_CONFIG_DIR` or ~/.claude by default. */
   claudeConfigDir?: string;
 }
@@ -710,6 +712,9 @@ export function hostHeld(snapshot: DashboardResponse | null, hostLabel: string):
   return null;
 }
 
+/** How often a re-attached run's end reads unreadable settings again before giving up its result (`finishRun`). */
+const SETTINGS_RETRIES = 6;
+
 interface Running {
   handle: RunHandle;
   progress: RunProgress;
@@ -760,6 +765,17 @@ export function createAgent(deps: AgentDeps): Agent {
     } catch {
       // Best effort: inbox/kill was written too.
     }
+  };
+  /**
+   * Gives up on a run's session for good: its supervisor asked to end claude
+   * (`inbox/kill`), and a claude a supervisor that is gone left behind ended
+   * directly — before the session can be resumed, so the resume is never a
+   * second one beside it. The one place that does both: reattach's give-up
+   * and a lost run's end (`finishRun`).
+   */
+  const giveUpSession = async (item: AgentItemRecord): Promise<void> => {
+    requestRun(procDirOf(item.runId), "kill");
+    await endOrphan(item);
   };
   const launch = (spec: RunSpec, runDir: string, onProgress: (p: RunProgress) => void): RunHandle =>
     detachedRuns ? launchDetached(spec, path.join(runDir, PROC_DIR), onProgress, deps.detached) : startRun(spec, onProgress, deps.spawner);
@@ -995,14 +1011,17 @@ export function createAgent(deps: AgentDeps): Agent {
     item.headline = `Interrupted — ${why}`;
     item.interrupted = true;
     item.resumeSession = undefined;
+    delete item.pausedBy;
     item.finishedAt = at;
     if (store.data.ledger[item.key]?.state === "started") store.data.ledger[item.key].state = "failed";
   }
 
-  function pauseRun(item: AgentItemRecord, r: Running): void {
+  /** Pauses a run in flight: by pausing the whole agent, or by you (its own Pause), which the agent's resume leaves alone. */
+  function pauseRun(item: AgentItemRecord, r: Running, by: "you" | "agent"): void {
     r.handle.interrupt();
     r.paused = true;
-    r.byAgentPause = true;
+    r.byAgentPause = by === "agent";
+    item.pausedBy = by;
     item.headline = "Paused";
   }
 
@@ -1010,6 +1029,7 @@ export function createAgent(deps: AgentDeps): Agent {
     r.handle.resume();
     r.paused = false;
     r.byAgentPause = false;
+    delete item.pausedBy;
     item.headline = runningHeadline(item);
   }
 
@@ -1025,7 +1045,7 @@ export function createAgent(deps: AgentDeps): Agent {
     for (const [runId, r] of running) {
       const item = findItem(runId);
       if (!item) continue;
-      if (on && !r.paused) pauseRun(item, r);
+      if (on && !r.paused) pauseRun(item, r, "agent");
       else if (!on && r.paused && r.byAgentPause) resumeRun(item, r);
     }
     // Resume is "start runs again": a usage hold it can't see past would leave it doing nothing.
@@ -2103,7 +2123,7 @@ export function createAgent(deps: AgentDeps): Agent {
     // What an earlier run of this item showed (Resume, an answer) gives way to this run's.
     // Read before it goes: a session going on after Claude's usage limit is told to take its workflow up from its cache.
     const afterLimit = resume !== null && item.afterLimit === true;
-    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow", "answeredRun"] as const) delete item[k];
+    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow", "answeredRun", "pausedBy"] as const) delete item[k];
     const answer = item.answer;
     item.answer = undefined;
     if (answer) item.answeredRun = true;
@@ -2347,7 +2367,7 @@ export function createAgent(deps: AgentDeps): Agent {
     entry.progress = handle.progress();
     running.set(item.runId, entry);
     // Paused while it was getting ready: it starts paused too.
-    if (store.data.paused) pauseRun(item, entry);
+    if (store.data.paused) pauseRun(item, entry, "agent");
     void store.save();
     changed();
     await finishRun(item, entry, { pr, all, folder, dir, sessionId });
@@ -2403,13 +2423,12 @@ export function createAgent(deps: AgentDeps): Agent {
       return;
     }
     attaching.delete(item.runId);
-    // Given up on — or lost: its supervisor gone, or a live pid it couldn't be sure of — the
-    // session is asked to end first, so the resume that follows is never a second one beside it.
-    if (!attached || attached.state === "lost" || item.state !== "working" || !item.sessionId) requestRun(procDirOf(item.runId), "kill");
+    // Given up on: the session is asked to end, and a claude left behind is ended, before the
+    // run can resume. A lost one — its supervisor gone, or a live pid it couldn't be sure of —
+    // goes on to `finishRun`, which gives it up the same way (`giveUpSession`) as it reads its end.
     if (!attached || item.state !== "working" || !item.sessionId) {
       attached?.handle.detach?.();
-      // A supervisor that can't read inbox/kill leaves its claude running: ended here, before the run can resume.
-      await endOrphan(item);
+      await giveUpSession(item);
       if (item.state === "working") {
         markInterrupted(item, stamp());
         logRun(item, "interrupted", { detail: "its session couldn't be taken up again after the restart" });
@@ -2421,9 +2440,12 @@ export function createAgent(deps: AgentDeps): Agent {
     listen = progressListener(item, entry, settings()?.limits.usageCap ?? 0);
     entry.handle = attached.handle;
     entry.progress = attached.handle.progress();
-    // Paused before the restart: by the agent's pause, or by you (its card said so).
-    entry.paused = item.headline === "Paused";
-    entry.byAgentPause = entry.paused && store.data.paused;
+    // Paused before the restart, as it was: by the agent's pause — resuming the agent resumes
+    // it — or by you, which stays until you resume it. A "Paused" card that doesn't say by
+    // whom (a build before `pausedBy`) is taken as yours: it stays paused until you say.
+    entry.paused = item.pausedBy !== undefined || item.headline === "Paused";
+    entry.byAgentPause = item.pausedBy === "agent";
+    if (entry.paused && !item.pausedBy) item.pausedBy = "you";
     running.set(item.runId, entry);
     logRun(item, "reattached", { sessionId: item.sessionId, data: { state: attached.state } });
     changed();
@@ -2512,10 +2534,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const outcome = await entry.handle.done;
     running.delete(item.runId);
     // Its supervisor is gone with no word: its claude may live on, and nothing reads inbox/kill any more.
-    if (outcome.lost) {
-      requestRun(procDirOf(item.runId), "kill");
-      await endOrphan(item);
-    }
+    if (outcome.lost) await giveUpSession(item);
     // The app is closing: `stop` has marked the item interrupted and saved it — or left it running, for the next start.
     if (stopped) return;
     if (ctx.reattached) {
@@ -2523,12 +2542,25 @@ export function createAgent(deps: AgentDeps): Agent {
       await snapshotSeen;
       if (stopped) return;
       pr = snapshotPr(item.prId);
+      // Right after an update the file may be held for a while (`main/settings.ts` remembers a
+      // failed read for 5 s): read again a few times before its result is given up.
       all = loadAll() ?? all;
+      for (let i = 0; !all && i < SETTINGS_RETRIES; i++) {
+        await new Promise((r) => setTimeout(r, deps.settingsRetryMs ?? 3_000));
+        if (stopped) return;
+        all = loadAll();
+      }
     }
-    // Its session has ended: nothing in flight carries your answer any more.
+    // Its session has ended: nothing in flight carries your answer any more, nor a pause.
     delete item.answeredRun;
+    delete item.pausedBy;
+    // Counted once — a restart while its diagrams were drawn reads its end again (`reattach`) —
+    // and before anything below gives up on its result: a resume wipes its folder, the
+    // `counted` mark with it, so a cost not spent now would never be.
+    if (!endCounted(item)) spend(outcome.progress.result?.costUsd);
     if (!all) {
-      // Its session has ended: going on in it later is safe.
+      // Its session has ended: going on in it later is safe. What it cost is spent above; its
+      // result is lost with the folder, and the session, resumed, answers again.
       markInterrupted(item, stamp(), "the settings couldn't be read after the restart");
       void store.save();
       changed();
@@ -2538,8 +2570,6 @@ export function createAgent(deps: AgentDeps): Agent {
     const result = outcome.progress.result;
     item.finishedAt = stamp();
     endStats = runStats(item, outcome, item.finishedAt, { takeOver: entry.takeOver, offStop: entry.offStop });
-    // Counted once: a restart while its diagrams were drawn reads its end again (`reattach`).
-    if (!endCounted(item)) spend(endStats.costUsd);
     // Ended under it — a Windows restart, Ctrl+C, a workflow still running —
     // rather than by you, by its time limit, or by finishing.
     const cut = entry.takeOver || entry.offStop || outcome.stopped || outcome.timedOut ? null : cutShort(outcome);
@@ -3979,9 +4009,8 @@ export function createAgent(deps: AgentDeps): Agent {
       }
       case "pause": {
         if (!r || r.paused) return { ok: false, error: "Nothing to pause." };
-        pauseRun(item, r);
         // Yours: resuming the agent leaves it paused.
-        r.byAgentPause = false;
+        pauseRun(item, r, "you");
         break;
       }
       case "resume": {
