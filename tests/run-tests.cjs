@@ -14029,7 +14029,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(a[4], "& ([ScriptBlock]::Create([IO.File]::ReadAllText('C:\\Users\\O''Neil\\proc\\supervisor.ps1'))) 'C:\\Users\\O''Neil\\proc' 86400000");
       assert.ok(!detached.WINDOWS_SUPERVISOR.match(/\b(Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content)\b/), "no cmdlet: a PSModulePath from PowerShell 7 breaks module loading");
     });
-    test("detached run: Windows starts the supervisor through WMI — outside the app's job — with the run's folder on its command line and the run's environment in a file", () => {
+    await atest("detached run: Windows starts the supervisor through WMI — outside the app's job — with the run's folder on its command line and the run's environment in a file", async () => {
       assert.deepStrictEqual(detached.parseWmiCreate("0 4242"), { pid: 4242 });
       assert.match(detached.parseWmiCreate("9 0").error, /returned 9/);
       assert.match(detached.parseWmiCreate("").error, /no answer/);
@@ -14053,6 +14053,10 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.ok(nfsA.existsSync(path.join(procDir, "env.bin")), "claude's environment for the supervisor to read and delete");
         assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(procDir, "supervisor.json"), "utf8")).pid, 4242);
         h.detach();
+        // A restarted app knows it by that command line — the folder's quote doubled inside PowerShell's literal.
+        const a = await detached.attachDetached(procDir, () => {}, { platform: "win32", pollMs: 1e9, alive: () => true, commandLine: async () => seen[0].line.toUpperCase() });
+        assert.strictEqual(a.state, "live");
+        a.handle.detach();
       } finally {
         nfsA.rmSync(d, { recursive: true, force: true });
       }

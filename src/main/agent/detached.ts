@@ -307,7 +307,8 @@ export function readCommandLine(pid: number, platform: NodeJS.Platform = process
       delete env.PSModulePath;
       execFile(
         ps,
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p) { [Console]::Out.Write($p.CommandLine) }`],
+        // [wmisearcher], no cmdlet: nothing to load from a PSModulePath.
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `foreach ($p in ([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${pid}').Get()) { [Console]::Out.Write([string]$p.CommandLine) }`],
         { env, windowsHide: true, timeout: 20_000 },
         (err, out) => done(err, String(out)),
       );
@@ -656,8 +657,10 @@ export async function attachDetached(procDir: string, onProgress: (p: RunProgres
   if (alive(rec.pid)) {
     const cmd = await (opts.commandLine ?? ((pid: number) => readCommandLine(pid, opts.platform)))(rec.pid);
     if (cmd !== null) {
-      const norm = (s: string) => ((opts.platform ?? process.platform) === "win32" ? s.toLowerCase() : s);
-      ours = norm(cmd).includes(norm(procDir));
+      const win = (opts.platform ?? process.platform) === "win32";
+      const norm = (s: string) => (win ? s.toLowerCase() : s);
+      // On Windows the folder is inside a PowerShell string literal: its quotes doubled.
+      ours = norm(cmd).includes(norm(win ? procDir.replace(/'/g, "''") : procDir));
     } else {
       try {
         ours = (opts.now ?? Date.now)() - fs.statSync(path.join(procDir, F.alive)).mtimeMs < 30_000;
