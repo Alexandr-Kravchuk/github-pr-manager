@@ -21793,20 +21793,22 @@ test("settings search: every section is on a real tab, every tab has a section",
     });
 
     await atest("agent: an interrupted self-review the agent started itself isn't taken up again once self-reviews are off", async () => {
-      const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
-      const runId = "00000000-0000-4000-8000-0000000000d2";
-      const st = agentStore.emptyStore("2026-11-05");
-      st.items = [{ prId: "PR_R", prNumber: 7, repo: "a/b", url: "https://github.com/a/b/pull/7", title: "t", hostLabel: "GH", mode: "on", state: "working", headline: "h", queuedAt: "2026-11-05T00:00:00Z", runId, key: "PR_R|drive|aaa111|self", scenario: "drive", reasons: ["self"], sessionId: "11111111-1111-4111-8111-111111111111", worktree: home }];
-      agentStore.writeFileAtomic(path.join(home, "agent", "state.json"), JSON.stringify(st));
-      const g = agentFixture({ home, script: keepWorking, agent: { scenarios: { selfReview: { mode: "off" } } } });
-      try {
-        g.agent.onSnapshot(g.snapshot);
-        await until(() => only(g).find((i) => i.runId === runId).state === "done");
-        await new Promise((r) => setTimeout(r, 50));
-        assert.ok(!only(g).some((i) => i.key.endsWith("|asked")), "not taken up again");
-        assert.ok(!only(g).some((i) => i.runId !== runId && i.scenario === "drive"), "no new self-review");
-      } finally {
-        g.agent.stop();
+      // Its first key, and the key it got when a restart took it up before (the asked path, `notAsked` on it).
+      for (const [key, extra] of [["PR_R|drive|aaa111|self", {}], ["PR_R|drive|aaa111|asked", { notAsked: true }]]) {
+        const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
+        const runId = "00000000-0000-4000-8000-0000000000d2";
+        const st = agentStore.emptyStore("2026-11-05");
+        st.items = [{ prId: "PR_R", prNumber: 7, repo: "a/b", url: "https://github.com/a/b/pull/7", title: "t", hostLabel: "GH", mode: "on", state: "working", headline: "h", queuedAt: "2026-11-05T00:00:00Z", runId, key, scenario: "drive", reasons: ["self"], sessionId: "11111111-1111-4111-8111-111111111111", worktree: home, ...extra }];
+        agentStore.writeFileAtomic(path.join(home, "agent", "state.json"), JSON.stringify(st));
+        const g = agentFixture({ home, script: keepWorking, agent: { scenarios: { selfReview: { mode: "off" } } } });
+        try {
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g).find((i) => i.runId === runId).state === "done");
+          await new Promise((r) => setTimeout(r, 50));
+          assert.ok(!only(g).some((i) => i.runId !== runId && i.scenario === "drive"), `${key}: no new self-review`);
+        } finally {
+          g.agent.stop();
+        }
       }
     });
 

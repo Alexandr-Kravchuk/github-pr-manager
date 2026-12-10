@@ -1071,14 +1071,16 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       const reasons = item.scenario === "drive" ? askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false) : item.reasons;
+      // Your ask, not the agent's own run — nor one of its own a restart took up before (`notAsked`).
+      const asked = item.key.endsWith("|asked") && !item.notAsked;
       // A self-review the agent started on its own, with self-reviews switched off since: nothing to take up again.
-      if (item.scenario === "drive" && isSelfReviewOnly(reasons) && !item.key.endsWith("|asked") && s.scenarios.selfReview.mode === "off") {
+      if (item.scenario === "drive" && isSelfReviewOnly(reasons) && !asked && s.scenarios.selfReview.mode === "off") {
         void closeAs(item, item.headline);
         continue;
       }
       // Cut short while it cloned: your yes to the clone goes on with it, or it would be refused for the missing checkout.
       // A run over the threads only stays one: going on is not a new full re-review of a head that had its own.
-      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true), true);
+      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true), asked ? "asked" : "own");
       void closeAs(item, queued.ok ? AGENT_CLOSED.rerun : item.headline);
     }
   }
@@ -1311,7 +1313,7 @@ export function createAgent(deps: AgentDeps): Agent {
     job: Pick<AgentJob, "key" | "prId" | "prNumber" | "repo" | "url" | "scenario" | "mode" | "reasons" | "threadsOnly">,
     pr: PullRequest,
     headline: string,
-    recovered = false,
+    recovered?: "asked" | "own",
   ): AgentItemRecord {
     const item: AgentItemRecord = {
       runId: randomUUID(),
@@ -1341,7 +1343,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // A full re-review, or one over your threads only — the log tells them apart.
         ...(job.scenario === "rereview" ? { rereview: job.threadsOnly ? "threads" : "full" } : {}),
         // A run the app took up again after it closed went through the asked path, yet nobody asked.
-        asked: job.key.endsWith("|asked") && !recovered,
+        asked: job.key.endsWith("|asked") && recovered !== "own",
         ...(recovered ? { recovered: true } : {}),
         size: { additions: pr.additions, deletions: pr.deletions, files: pr.changedFiles },
       },
@@ -3576,7 +3578,8 @@ export function createAgent(deps: AgentDeps): Agent {
     reasons?: string[],
     before?: string | null,
     from?: Pick<AgentItem, "brief" | "clone" | "threadsOnly" | "feedbackShown">,
-    recovered = false,
+    /** Taken up again after the app closed (`recoverInterrupted`): whose run it was. */
+    recovered?: "asked" | "own",
   ): AgentActionResult {
     if (store.data.items.some((i) => i.prId === pr.id && (i.state === "queued" || i.state === "working"))) {
       return { ok: false, error: "The agent is already on this PR." };
@@ -3615,6 +3618,7 @@ export function createAgent(deps: AgentDeps): Agent {
     // Taken up again after the app closed under it (`recoverInterrupted`): nobody asked, so the card doesn't say so.
     const headline = recovered ? `Queued: ${what} again — the app closed while it ran` : `Queued: ${what} (asked by you)`;
     const item = newItem({ key, prId: pr.id, prNumber: pr.number, repo: pr.repo, url: pr.url, scenario, mode, reasons, threadsOnly }, pr, headline, recovered);
+    if (recovered === "own") item.notAsked = true;
     // Dropped in front of a queued run: it takes that place.
     if (before) {
       const rank = rankBefore(others, before);

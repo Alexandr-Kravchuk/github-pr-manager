@@ -1405,6 +1405,13 @@ export interface AgentItem {
    */
   threadsOnly?: true;
   /**
+   * Taken up again after the app closed under a run the agent started on its
+   * own (`recoverInterrupted`). It goes through the asked path, so its key
+   * ends in `|asked`, yet nobody asked: a later restart must not read it as
+   * your ask either.
+   */
+  notAsked?: true;
+  /**
    * A drive: where its push goes and what git looked like before the session
    * — the remote URL then (not a remote name the session could repoint), and
    * a fingerprint of the repository's git config and hooks and your global
