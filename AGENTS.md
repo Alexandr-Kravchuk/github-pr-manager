@@ -92,7 +92,24 @@ Three layers:
   closes, turns out yours or leaves the host's repos; a team you left goes
   once the team list was read (`keepTeams`). The poller keeps that memory per
   host in `userData/team-requests.json` (`main/team-requests.ts`), rewritten
-  only when its PRs or teams change (`sameTeamRequests`), not for `seenAt`),
+  only when its PRs or teams change (`sameTeamRequests`), not for `seenAt`.
+  A request GitHub dropped before any poll saw it (a teammate reviewed while
+  the app was closed) is found through the teammate's review, which keeps the
+  team it was made for (`onBehalfOf`, what GitHub's Reviewers box nests the
+  reviewer under): once per `DROPPED_TEAM_SEARCH_MS` (10 min) per host,
+  `findDroppedTeamRequests` runs an `ISSUE_ADVANCED` search per
+  `DROPPED_LOGINS_PER_SEARCH` (10) members of your teams for the open PRs they
+  reviewed (`teammatesReviewedQuery`: logins and repos — on an `allRepos`
+  host your teams' orgs — each OR-ed in parentheses; the classic search reads
+  `OR` as a word and finds nothing), and on a server without advanced search
+  one search per member, one request each (GHE answered them aliased into one
+  request with a 502), five at a time (`DROPPED_FALLBACK_PARALLEL`). It reads each PR's `reviews`, not `latestReviews`: a
+  teammate's later reply in a thread is their latest review and names no
+  team. What it finds joins the memory as remembered entries
+  (`addTeamRequests`), under the 50-PR cap — as "found now" a search past
+  the cap listed more PRs than the next poll kept. Teams over
+  `MAX_DROPPED_TEAM_SIZE` are skipped: an org-wide group like all GitHub
+  users, whose hundreds of members hit GHE's secondary rate limit),
   `issue-key.ts` (the Jira issue-link builder used by `PrCard.tsx`),
   `hotkeys.ts` (the F5 refresh
   decision and the forced-refresh cooldown shared with CmdOrCtrl+R and the

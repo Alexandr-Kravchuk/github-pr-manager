@@ -6329,6 +6329,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
     const sent = {};
     global.fetch = async (url, init) => {
+      if (url.includes("/members")) return { ok: true, status: 200, statusText: "OK", json: async () => [] };
       if (url.includes("/user/teams")) {
         const teams = (searches.teams ?? []).map((slug) => ({
           slug: slug.split("/")[1],
@@ -6367,6 +6368,315 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     }, remembered);
     return { sent, result };
   }
+
+  // A stub host for the dropped-request search: `members` per team, the
+  // `teammateReviewed` answer per login, every other search empty.
+  async function fetchDropped(
+    { teams, members, reviewedBy = {}, pool = [], advanced = true, searchError = null, hostPatch = {}, failAdvancedAfter = Infinity },
+    remembered = {},
+    graphqlUrl,
+  ) {
+    graphqlUrl = graphqlUrl ?? `https://api.stub${++hostSeq}.test/graphql`;
+    const searched = [];
+    const queries = [];
+    const memberReads = [];
+    let advancedAnswered = 0;
+    global.fetch = async (url, init) => {
+      if (url.includes("/user/teams")) {
+        const list = teams.map((slug) => ({ slug: slug.split("/")[1], organization: { login: slug.split("/")[0] } }));
+        return { ok: true, status: 200, statusText: "OK", json: async () => list };
+      }
+      const m = /\/orgs\/([^/]+)\/teams\/([^/]+)\/members/.exec(url);
+      if (m) {
+        memberReads.push(`${m[1]}/${m[2]}`);
+        const named = members[`${m[1]}/${m[2]}`];
+        if (named === "fail") return { ok: false, status: 500, statusText: "Server Error", json: async () => ({}) };
+        const list = (named ?? []).map((login) => ({ login }));
+        return { ok: true, status: 200, statusText: "OK", json: async () => list };
+      }
+      const body = JSON.parse(init.body);
+      if (isHydrate(body)) return hydrateResponse(body, pool);
+      const alias = /\n  (\w+): search\(/.exec(body.query)[1];
+      let nodes = [];
+      if (alias === "teammateReviewed") {
+        const isAdvanced = /type: ISSUE_ADVANCED/.test(body.query);
+        queries.push(body.variables.q);
+        if (searchError && searchError !== "rate") {
+          return { ok: true, status: 200, statusText: "OK", json: async () => ({ errors: [{ message: searchError }] }) };
+        }
+        if (searchError === "rate") {
+          return { ok: false, status: 403, statusText: "Forbidden", headers: { get: (h) => (h === "retry-after" ? "60" : null) }, text: async () => "" };
+        }
+        if (isAdvanced && (!advanced || advancedAnswered++ >= failAdvancedAfter)) {
+          return {
+            ok: true, status: 200, statusText: "OK",
+            json: async () => ({ errors: [{ message: "Argument 'type' on Field 'search' has an invalid value (ISSUE_ADVANCED)." }] }),
+          };
+        }
+        const logins = [...body.variables.q.matchAll(/reviewed-by:([\w-]+)/g)].map((m) => m[1]);
+        searched.push(isAdvanced ? logins : logins[0]);
+        const seen = new Set();
+        nodes = logins.flatMap((l) => reviewedBy[l] ?? []).filter((n) => !seen.has(n.id) && seen.add(n.id));
+      }
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({ data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, viewer: { login: "me" }, [alias]: { nodes } } }),
+      };
+    };
+    const result = await github.fetchHost({ label: "H", graphqlUrl, repos: ["a/b"], token: "t", ...hostPatch }, remembered);
+    return { result, searched, queries, memberReads, graphqlUrl };
+  }
+  const reviewedOnBehalf = (id, author, ...teams) => ({
+    id,
+    author: { login: author },
+    reviews: { nodes: [{ onBehalfOf: { nodes: teams.map((combinedSlug) => ({ combinedSlug })) } }] },
+  });
+
+  await atest("fetchHost: a team request GitHub dropped before any poll is found through the teammate's review", async () => {
+    const { result, searched } = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["me", "mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_17", "someone", "a/t1"), reviewedOnBehalf("PR_x", "someone")] },
+      pool: [rawPr({ id: "PR_17", state: "OPEN" }), rawPr({ id: "PR_x", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(searched, [["mate"]], "one search, never for you");
+    assert.deepStrictEqual(result.pullRequests.map((p) => [p.id, p.teamRequests]), [["PR_17", ["a/t1"]]]);
+    assert.deepStrictEqual(Object.keys(result.teamRequests), ["PR_17"]);
+  });
+
+  await atest("fetchHost: a dropped-request review of another team or on your own PR is not remembered", async () => {
+    const { result } = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_other", "someone", "a/other"), reviewedOnBehalf("PR_mine", "me", "a/t1")] },
+      pool: [rawPr({ id: "PR_other", state: "OPEN" }), rawPr({ id: "PR_mine", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(result.teamRequests, {});
+    assert.deepStrictEqual(result.pullRequests, []);
+  });
+
+  await atest("fetchHost: an org-wide team is not searched member by member", async () => {
+    const crowd = Array.from({ length: github.MAX_DROPPED_TEAM_SIZE + 1 }, (_, i) => `u${i}`);
+    const { searched } = await fetchDropped({ teams: ["a/everyone", "a/t1"], members: { "a/everyone": crowd, "a/t1": ["mate"] } });
+    assert.deepStrictEqual(searched, [["mate"]]);
+  });
+
+  await atest("fetchHost: teammates are searched in one advanced search, or one by one where it is missing", async () => {
+    const setup = {
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate", "pal"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_1", "x", "a/t1")], pal: [reviewedOnBehalf("PR_2", "x", "a/t1")] },
+      pool: [rawPr({ id: "PR_1", state: "OPEN" }), rawPr({ id: "PR_2", state: "OPEN" })],
+    };
+    const one = await fetchDropped(setup);
+    assert.deepStrictEqual(one.searched, [["mate", "pal"]]);
+    assert.deepStrictEqual(Object.keys(one.result.teamRequests).sort(), ["PR_1", "PR_2"]);
+    const old = await fetchDropped({ ...setup, advanced: false });
+    assert.deepStrictEqual(old.searched.sort(), ["mate", "pal"]);
+    assert.deepStrictEqual(Object.keys(old.result.teamRequests).sort(), ["PR_1", "PR_2"]);
+    // The classic queries themselves: one per teammate, scoped, sorted.
+    assert.deepStrictEqual(old.queries.filter((q) => !q.includes(" OR ")).sort(), [
+      "is:open is:pr repo:a/b reviewed-by:mate sort:updated-desc",
+      "is:open is:pr repo:a/b reviewed-by:pal sort:updated-desc",
+    ]);
+  });
+
+  await atest("fetchHost: the classic fallback on an allRepos host keeps to your teams' orgs", async () => {
+    const { queries } = await fetchDropped({
+      teams: ["a/t1", "b/t2"],
+      members: { "a/t1": ["mate"], "b/t2": ["pal"] },
+      advanced: false,
+      hostPatch: { allRepos: true, repos: [] },
+    });
+    assert.deepStrictEqual(queries.filter((q) => !q.includes(" OR ")).sort(), [
+      "is:open is:pr org:a org:b reviewed-by:mate sort:updated-desc",
+      "is:open is:pr org:a org:b reviewed-by:pal sort:updated-desc",
+    ]);
+  });
+
+  await atest("fetchHost: an advanced batch refused after another went through falls back whole, and stays classic on that host", async () => {
+    const mates = Array.from({ length: github.DROPPED_LOGINS_PER_SEARCH + 1 }, (_, i) => `m${String(i).padStart(2, "0")}`);
+    const setup = {
+      teams: ["a/t1"],
+      members: { "a/t1": mates },
+      reviewedBy: { m00: [reviewedOnBehalf("PR_1", "x", "a/t1")] },
+      pool: [rawPr({ id: "PR_1", state: "OPEN" })],
+      failAdvancedAfter: 1,
+    };
+    const first = await fetchDropped(setup);
+    assert.deepStrictEqual(first.searched.filter((b) => typeof b === "string").sort(), mates, "every teammate searched classic");
+    assert.deepStrictEqual(Object.keys(first.result.teamRequests), ["PR_1"]);
+    // The next round on the same host, past the 10-min wait, goes straight to classic.
+    const realNow = Date.now;
+    Date.now = () => realNow() + github.DROPPED_TEAM_SEARCH_MS + 1000;
+    try {
+      const next = await fetchDropped(setup, {}, first.graphqlUrl);
+      assert.ok(next.queries.every((q) => !q.includes(" OR ")), "no advanced search on a host known to lack it");
+      assert.strictEqual(next.queries.length, mates.length);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  await atest("fetchHost: a failed or rate-limited teammates' search waits its 10 min; members are read once in hours", async () => {
+    for (const searchError of ["Something went wrong", "rate"]) {
+      const setup = { teams: ["a/t1"], members: { "a/t1": ["mate"] }, searchError };
+      const first = await fetchDropped(setup);
+      assert.strictEqual(first.queries.length, 1, `${searchError}: searched once`);
+      assert.ok(Array.isArray(first.result.pullRequests), `${searchError}: the poll still answers`);
+      const again = await fetchDropped(setup, {}, first.graphqlUrl);
+      assert.strictEqual(again.queries.length, 0, `${searchError}: not searched again within the wait`);
+    }
+    const setup = { teams: ["a/t1"], members: { "a/t1": ["mate"] } };
+    const first = await fetchDropped(setup);
+    assert.deepStrictEqual(first.memberReads, ["a/t1"]);
+    const realNow = Date.now;
+    Date.now = () => realNow() + github.DROPPED_TEAM_SEARCH_MS + 1000;
+    try {
+      const next = await fetchDropped(setup, {}, first.graphqlUrl);
+      assert.strictEqual(next.queries.length, 1, "searched again after the wait");
+      assert.deepStrictEqual(next.memberReads, [], "members come from the cache");
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  await atest("fetchHost: the classic fallback sends at most DROPPED_FALLBACK_PARALLEL searches at once", async () => {
+    const mates = Array.from({ length: 12 }, (_, i) => `m${String(i).padStart(2, "0")}`);
+    const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
+    let inFlight = 0;
+    let most = 0;
+    const plain = (data) => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, viewer: { login: "me" }, ...data } }) });
+    global.fetch = async (url, init) => {
+      if (url.includes("/user/teams")) return { ok: true, status: 200, statusText: "OK", json: async () => [{ slug: "t1", organization: { login: "a" } }] };
+      if (url.includes("/members")) return { ok: true, status: 200, statusText: "OK", json: async () => mates.map((login) => ({ login })) };
+      const body = JSON.parse(init.body);
+      if (isHydrate(body)) return hydrateResponse(body, []);
+      const alias = /\n  (\w+): search\(/.exec(body.query)[1];
+      if (alias !== "teammateReviewed") return plain({ [alias]: { nodes: [] } });
+      if (/ISSUE_ADVANCED/.test(body.query)) return { ok: true, status: 200, statusText: "OK", json: async () => ({ errors: [{ message: "invalid value (ISSUE_ADVANCED)" }] }) };
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return plain({ teammateReviewed: { nodes: [] } });
+    };
+    await github.fetchHost({ label: "H", graphqlUrl, repos: ["a/b"], token: "t" }, {});
+    assert.ok(most > 0 && most <= github.DROPPED_FALLBACK_PARALLEL, `at most ${github.DROPPED_FALLBACK_PARALLEL} at once, saw ${most}`);
+  });
+
+  test("teammatesReviewedQuery: logins and repos (or orgs) each OR-ed, a single one bare", () => {
+    assert.strictEqual(
+      github.teammatesReviewedQuery({ repos: ["a/b", "a/c"] }, ["x", "y"]),
+      "is:pr is:open (reviewed-by:x OR reviewed-by:y) (repo:a/b OR repo:a/c) sort:updated-desc",
+    );
+    assert.strictEqual(github.teammatesReviewedQuery({ orgs: ["a"] }, ["x"]), "is:pr is:open reviewed-by:x org:a sort:updated-desc");
+  });
+
+  await atest("fetchHost: a team review behind a teammate's later reply in a thread is still found", async () => {
+    const { result } = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: {
+        mate: [{
+          id: "PR_16",
+          author: { login: "x" },
+          // Oldest first: the review for the team, then a reply that names none.
+          reviews: { nodes: [{ onBehalfOf: { nodes: [{ combinedSlug: "a/t1" }] } }, { onBehalfOf: { nodes: [] } }] },
+        }],
+      },
+      pool: [rawPr({ id: "PR_16", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(result.pullRequests.map((p) => [p.id, p.teamRequests]), [["PR_16", ["a/t1"]]]);
+  });
+
+  await atest("fetchHost: PRs the teammates' search finds stay under the memory cap, the same set on the next poll", async () => {
+    const n = github.MAX_REMEMBERED_TEAM_PRS + 10;
+    const ids = Array.from({ length: n }, (_, i) => `PR_${i}`);
+    const setup = {
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: { mate: ids.map((id) => reviewedOnBehalf(id, "x", "a/t1")) },
+      pool: ids.map((id) => rawPr({ id, state: "OPEN" })),
+    };
+    const first = await fetchDropped(setup);
+    assert.strictEqual(Object.keys(first.result.teamRequests).length, github.MAX_REMEMBERED_TEAM_PRS);
+    assert.strictEqual(first.result.pullRequests.length, github.MAX_REMEMBERED_TEAM_PRS);
+    const next = await fetchDropped(setup, first.result.teamRequests, first.graphqlUrl);
+    assert.deepStrictEqual(Object.keys(next.result.teamRequests).sort(), Object.keys(first.result.teamRequests).sort());
+    assert.strictEqual(next.result.pullRequests.length, github.MAX_REMEMBERED_TEAM_PRS);
+  });
+
+  await atest("fetchHost: teammates go DROPPED_LOGINS_PER_SEARCH to a search, none left out", async () => {
+    const mates = Array.from({ length: github.DROPPED_LOGINS_PER_SEARCH + 2 }, (_, i) => `m${String(i).padStart(2, "0")}`);
+    const { searched } = await fetchDropped({ teams: ["a/t1"], members: { "a/t1": mates } });
+    assert.deepStrictEqual(searched.map((b) => b.length), [github.DROPPED_LOGINS_PER_SEARCH, 2]);
+    assert.deepStrictEqual(searched.flat(), mates);
+  });
+
+  await atest("fetchHost: on an allRepos host the teammates' search keeps to your teams' orgs", async () => {
+    const { queries } = await fetchDropped({
+      teams: ["a/t1", "b/t2"],
+      members: { "a/t1": ["mate"], "b/t2": ["pal"] },
+      hostPatch: { allRepos: true, repos: [] },
+    });
+    assert.deepStrictEqual(queries, ["is:pr is:open (reviewed-by:mate OR reviewed-by:pal) (org:a OR org:b) sort:updated-desc"]);
+  });
+
+  await atest("fetchHost: the dropped-request search failing leaves the poll whole", async () => {
+    // One team's members can't be read: the other team is still searched.
+    const members = await fetchDropped({
+      teams: ["a/t1", "a/t2"],
+      members: { "a/t1": "fail", "a/t2": ["pal"] },
+      reviewedBy: { pal: [reviewedOnBehalf("PR_1", "x", "a/t2")] },
+      pool: [rawPr({ id: "PR_1", state: "OPEN" })],
+    });
+    assert.deepStrictEqual(members.searched, [["pal"]]);
+    assert.deepStrictEqual(Object.keys(members.result.teamRequests), ["PR_1"]);
+    // A search error other than a missing ISSUE_ADVANCED: no fallback, the host still answers.
+    const broken = await fetchDropped({
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      searchError: "Something went wrong",
+      pool: [],
+    });
+    assert.strictEqual(broken.queries.length, 1);
+    assert.deepStrictEqual(broken.result.pullRequests, []);
+    assert.deepStrictEqual(broken.result.teamRequests, {});
+  });
+
+  test("addTeamRequests: joins teams and stamps seenAt, with no cap", () => {
+    const out = github.addTeamRequests(
+      { A: { teams: ["a/t1"], seenAt: "old" } },
+      [{ id: "A", team: "a/t2" }, { id: "B", team: "a/t1" }],
+      "now",
+    );
+    assert.deepStrictEqual(out, { A: { teams: ["a/t1", "a/t2"], seenAt: "now" }, B: { teams: ["a/t1"], seenAt: "now" } });
+  });
+
+  await atest("fetchHost: teammates' reviews are searched once per DROPPED_TEAM_SEARCH_MS, the memory listed between", async () => {
+    const setup = {
+      teams: ["a/t1"],
+      members: { "a/t1": ["mate"] },
+      reviewedBy: { mate: [reviewedOnBehalf("PR_17", "someone", "a/t1")] },
+      pool: [rawPr({ id: "PR_17", state: "OPEN" })],
+    };
+    const first = await fetchDropped(setup);
+    const again = await fetchDropped(setup, first.result.teamRequests, first.graphqlUrl);
+    assert.deepStrictEqual(again.searched, []);
+    assert.deepStrictEqual(again.result.pullRequests.map((p) => p.id), ["PR_17"]);
+  });
+
+  test("teamsReviewedFor: only your teams, each once, by slug in any case", () => {
+    const reviews = { nodes: [
+      { onBehalfOf: { nodes: [{ combinedSlug: "A/T1" }, { combinedSlug: "a/other" }] } },
+      { onBehalfOf: { nodes: [{ combinedSlug: "a/t1" }] } },
+      null,
+      { onBehalfOf: null },
+    ] };
+    assert.deepStrictEqual(github.teamsReviewedFor(reviews, ["a/t1", "a/t2"]), ["a/t1"]);
+    assert.deepStrictEqual(github.teamsReviewedFor(undefined, ["a/t1"]), []);
+  });
 
   await atest("fetchHost: a listed host filters every search by repo, 25 per page", async () => {
     const { sent } = await runFetchHost({ teams: ["a/t1"] });
@@ -6490,6 +6800,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
     const reads = [];
     global.fetch = async (url, init) => {
+      if (url.includes("/members")) return { ok: true, status: 200, statusText: "OK", json: async () => [] };
       if (url.includes("/user/teams")) {
         if (teams === null) return { ok: false, status: 500, statusText: "Server Error", json: async () => ({}) };
         const list = teams.map((slug) => ({ slug: slug.split("/")[1], organization: { login: slug.split("/")[0] } }));
