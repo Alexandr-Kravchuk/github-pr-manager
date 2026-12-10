@@ -13787,7 +13787,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(a.slice(a.indexOf("--allowedTools")), ["--allowedTools", "Read", "Bash(gh pr view *)", "mcp__jira__get", "TaskCreate"]);
       assert.strictEqual(
         runner.hookCommand("C:\\App\\PR Dashboard.exe", "C:\\App\\hook.js", "review", "https://github.com/a/b/pull/7"),
-        '"C:/App/PR Dashboard.exe" "C:/App/hook.js" review "https://github.com/a/b/pull/7"',
+        '"C:/App/PR Dashboard.exe" "C:/App/hook.js" review "https://github.com/a/b/pull/7" || exit 2',
       );
     });
 
@@ -13995,6 +13995,261 @@ test("settings search: every section is on a real tab, every tab has a section",
         await new Promise((r) => setTimeout(r, 10));
       }
     };
+    // ---- Detached runs (detached.ts): a session that outlives the app's restart.
+    const detached = require(path.join(__dirname, "../dist/main/main/agent/detached.js"));
+    test("detached run: a Windows command line reads back as the arguments it was built from", () => {
+      assert.strictEqual(detached.quoteWindowsArg("plain"), "plain");
+      assert.strictEqual(detached.quoteWindowsArg(""), '""');
+      assert.strictEqual(detached.quoteWindowsArg("a b"), '"a b"');
+      assert.strictEqual(detached.quoteWindowsArg('say "hi"'), '"say \\"hi\\""');
+      assert.strictEqual(detached.quoteWindowsArg("C:\\dir with space\\"), '"C:\\dir with space\\\\"', "a trailing backslash doubles before the closing quote");
+      assert.strictEqual(detached.quoteWindowsArg('x\\"y'), '"x\\\\\\"y"');
+      assert.strictEqual(detached.quoteWindowsArg("C:\\no\\space"), "C:\\no\\space", "backslashes alone stay as they are");
+      assert.strictEqual(detached.quoteWindowsArg("line\nbreak"), '"line\nbreak"');
+    });
+    test("detached run: PowerShell reads the supervisor from its file, quoting a path with a quote", () => {
+      const a = detached.windowsSupervisorArgs("C:\\Users\\O'Neil\\proc", 86_400_000);
+      assert.deepStrictEqual(a.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+      assert.strictEqual(a[4], "& ([ScriptBlock]::Create([IO.File]::ReadAllText('C:\\Users\\O''Neil\\proc\\supervisor.ps1'))) 'C:\\Users\\O''Neil\\proc' 86400000");
+      assert.ok(!detached.WINDOWS_SUPERVISOR.match(/\b(Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content)\b/), "no cmdlet: a PSModulePath from PowerShell 7 breaks module loading");
+    });
+    test("detached run: claude is found on PATH by its full path — never in a relative entry, never a .cmd", () => {
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-path-"));
+      try {
+        const bin = path.join(d, "bin");
+        nfsA.mkdirSync(bin);
+        nfsA.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+        nfsA.writeFileSync(path.join(bin, "notexec"), "x", { mode: 0o644 });
+        assert.strictEqual(detached.findOnPath("claude", { PATH: `relative:${bin}` }, "darwin"), path.join(bin, "claude"));
+        assert.strictEqual(detached.findOnPath("claude", { PATH: "relative" }, "darwin"), null);
+        assert.strictEqual(detached.findOnPath("notexec", { PATH: bin }, "linux"), null, "not executable");
+        if (process.platform !== "win32") {
+          nfsA.writeFileSync(path.join(bin, "claude.cmd"), "@echo off");
+          assert.strictEqual(detached.findOnPath("claude", { Path: bin }, "win32"), null, "a .cmd isn't taken");
+        }
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+    test("detached run: a shell's 128+N is signal N; Windows keeps its exit status, and a kill reads as SIGTERM", () => {
+      assert.deepStrictEqual(detached.exitOf({ code: 143, killed: true }, "darwin"), { exitCode: null, signal: "SIGTERM" });
+      assert.deepStrictEqual(detached.exitOf({ code: 0, killed: false }, "linux"), { exitCode: 0, signal: null });
+      assert.deepStrictEqual(detached.exitOf({ code: 0xc000013a, killed: false }, "win32"), { exitCode: 0xc000013a, signal: null });
+      assert.deepStrictEqual(detached.exitOf({ code: 4294967295, killed: true }, "win32"), { exitCode: null, signal: "SIGTERM" });
+      assert.deepStrictEqual(detached.exitOf({ code: null, killed: false }, "win32"), { exitCode: null, signal: null });
+    });
+    test("agent runner: a run whose supervisor vanished with no word is cut short; one that finished first is not", () => {
+      const p = runner.cutShort({ progress: { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress() }, exitCode: null, signal: null, lost: true });
+      assert.match(p, /while the app was closed/);
+      const finished = { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress(), result: { subtype: "success", isError: false, text: "x" }, backgroundTasks: 0 };
+      assert.strictEqual(runner.cutShort({ progress: finished, exitCode: null, signal: null, lost: true }), null);
+    });
+
+    // A supervisor stand-in: the files the real one writes, written by the test.
+    const fakeProc = () => {
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-proc-"));
+      const procDir = path.join(dir, "proc");
+      const spawned = [];
+      const opts = {
+        platform: "darwin",
+        pollMs: 10,
+        spawn: (file, args, o) => {
+          const c = new EventEmitter();
+          c.pid = 4242;
+          c.unref = () => {};
+          spawned.push({ file, args, o });
+          return c;
+        },
+        command: { file: "/bin/claude", args: [] },
+        alive: () => true,
+        commandLine: async () => `/bin/sh ${procDir}/supervisor.sh ${procDir} 86400`,
+      };
+      const out = (ev) => nfsA.appendFileSync(path.join(procDir, "out.jsonl"), `${JSON.stringify(ev)}\n`);
+      const exit = (code, killed = false) => nfsA.writeFileSync(path.join(procDir, "exit.json"), JSON.stringify({ code, killed }));
+      const inbox = () => nfsA.readdirSync(path.join(procDir, "inbox")).sort();
+      const sent = () => inbox().filter((f) => f.endsWith(".in")).map((f) => nfsA.readFileSync(path.join(procDir, "inbox", f), "utf8")).join("");
+      return { dir, procDir, opts, spawned, out, exit, inbox, sent, cleanup: () => nfsA.rmSync(dir, { recursive: true, force: true }) };
+    };
+
+    await atest("detached run: started detached through the shell, the prompt first in the inbox; its output read as it grows; stdin closed after a finished turn, not after an interrupt", async () => {
+      const f = fakeProc();
+      try {
+        const seen = [];
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, (p) => seen.push(p), f.opts);
+        const s = f.spawned[0];
+        assert.strictEqual(s.file, "/bin/sh");
+        assert.strictEqual(s.args[0], path.join(f.procDir, "supervisor.sh"));
+        assert.deepStrictEqual(s.args.slice(1, 4), [f.procDir, "86400", "/bin/claude"]);
+        assert.ok(s.args.includes("--input-format"));
+        assert.strictEqual(s.o.detached, true);
+        assert.strictEqual(s.o.stdio, "ignore");
+        assert.strictEqual(s.o.env.ELECTRON_RUN_AS_NODE, "1");
+        assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(f.procDir, "supervisor.json"), "utf8")).pid, 4242);
+        assert.match(f.sent(), /"type":"user"[\s\S]*https:\/\/x\/pull\/1/);
+        h.interrupt();
+        assert.match(f.sent(), /"subtype":"interrupt"/);
+        f.out({ type: "system", subtype: "init", session_id: "s" });
+        f.out({ type: "result", subtype: "error_during_execution", is_error: true });
+        await until(() => seen.length > 0 && seen[seen.length - 1].result);
+        assert.ok(!f.inbox().includes("close"), "an interrupted turn keeps the session");
+        h.hint("check the migration");
+        assert.match(f.sent(), /check the migration/);
+        f.out({ type: "result", subtype: "success", is_error: false, result: "done" });
+        await until(() => f.inbox().includes("close"));
+        f.exit(0);
+        const o = await h.done;
+        assert.deepStrictEqual([o.exitCode, o.signal, o.timedOut, o.stopped, o.progress.result.text], [0, null, false, false, "done"]);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: Stop asks the supervisor to end claude and the outcome says stopped; past its time a run is killed and says so", async () => {
+      const f = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts);
+        h.stop();
+        assert.ok(f.inbox().includes("kill"));
+        f.exit(143, true);
+        const o = await h.done;
+        assert.deepStrictEqual([o.stopped, o.signal], [true, "SIGTERM"]);
+        assert.strictEqual(runner.cutShort(o) !== null, true, "the caller tells a Stop apart before asking cutShort");
+      } finally {
+        f.cleanup();
+      }
+      const g = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: g.dir, timeoutMs: 20 }), g.procDir, () => {}, g.opts);
+        await until(() => g.inbox().includes("kill"));
+        g.exit(143, true);
+        assert.strictEqual((await h.done).timedOut, true);
+      } finally {
+        g.cleanup();
+      }
+    });
+
+    await atest("detached run: detach lets go without ending it; a restarted app takes it up — the backlog read without telling, the awake time carried — and reads its end", async () => {
+      const f = fakeProc();
+      try {
+        let calls = 0;
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => calls++, f.opts);
+        f.out({ type: "system", subtype: "init", session_id: "sess-1" });
+        f.out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1 } });
+        await until(() => calls > 0);
+        h.detach();
+        let settled = false;
+        h.done.then(() => (settled = true));
+        h.hint("ignored after detach");
+        assert.ok(!/ignored after detach/.test(f.sent()));
+        assert.ok(!f.inbox().includes("kill"), "a detach never ends the run");
+        assert.ok(nfsA.existsSync(path.join(f.procDir, "awake.json")));
+        nfsA.writeFileSync(path.join(f.procDir, "awake.json"), JSON.stringify({ awakeMs: 59_990 }));
+        // The app is away; the session goes on.
+        f.out({ type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
+        const seen = [];
+        const a = await detached.attachDetached(f.procDir, (p) => seen.push(p), f.opts);
+        assert.strictEqual(a.state, "live");
+        assert.strictEqual(a.handle.progress().sessionId, "sess-1", "the backlog is read");
+        await new Promise((r) => setTimeout(r, 40));
+        assert.strictEqual(seen.length, 0, "…without telling: an old usage reading must not bring a hold back");
+        f.out({ type: "result", subtype: "success", is_error: false, result: "finished while the app was away" });
+        await until(() => seen.length > 0);
+        // 10 ms of the 60 s limit was left: it runs out on the first step.
+        await until(() => f.inbox().includes("kill"), 2000).catch(() => {});
+        f.exit(0);
+        const o = await a.handle.done;
+        assert.strictEqual(o.progress.result.text, "finished while the app was away");
+        assert.strictEqual(settled, false, "the detached handle never settles");
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: taken up after a restart — ended meanwhile is read to its end; a supervisor gone with no word is lost; a pid that is someone else's now is not ours", async () => {
+      const f = fakeProc();
+      try {
+        detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts).detach();
+        f.out({ type: "system", subtype: "init", session_id: "s" });
+        f.out({ type: "result", subtype: "success", is_error: false, result: "all done" });
+        f.exit(0);
+        const a = await detached.attachDetached(f.procDir, () => {}, f.opts);
+        assert.strictEqual(a.state, "ended");
+        const o = await a.handle.done;
+        assert.deepStrictEqual([o.exitCode, o.progress.result.text, o.lost], [0, "all done", undefined]);
+        assert.ok(f.inbox().includes("close"), "a finished turn in the backlog closes stdin, as it would have");
+        nfsA.rmSync(path.join(f.procDir, "exit.json"));
+        const gone = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, alive: () => false });
+        assert.strictEqual(gone.state, "lost");
+        assert.strictEqual((await gone.handle.done).lost, true);
+        const reused = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => "/usr/bin/some-other-program" });
+        assert.strictEqual(reused.state, "lost", "the pid lives, but not as this run's supervisor");
+        // The command line can't be read: the supervisor's heartbeat decides.
+        nfsA.writeFileSync(path.join(f.procDir, "alive"), "");
+        const beat = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => null });
+        assert.strictEqual(beat.state, "live");
+        beat.handle.detach();
+        const old = new Date(Date.now() - 120_000);
+        nfsA.utimesSync(path.join(f.procDir, "alive"), old, old);
+        assert.strictEqual((await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => null })).state, "lost");
+        assert.strictEqual(await detached.attachDetached(path.join(f.dir, "nothing"), () => {}, f.opts), null);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: a supervisor that dies while followed ends the run as lost, unless it wrote its exit first", async () => {
+      const f = fakeProc();
+      try {
+        let up = true;
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, { ...f.opts, alive: () => up, pollMs: 2 });
+        up = false;
+        const o = await h.done;
+        assert.strictEqual(o.lost, true);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    // The real supervisor, a real process standing in for claude: the app's side
+    // is dropped mid-run and taken up again from the files alone.
+    await atest("detached run: the real supervisor keeps a session through the app's restart — re-attached from its output, the note lands, the result is read, the exit recorded", async () => {
+      const d = nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-real-")));
+      const procDir = path.join(d, "proc");
+      const fake = path.join(d, "fake-claude.js");
+      nfsA.writeFileSync(
+        fake,
+        `const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let n = 0;
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  n += 1;
+  if (n === 1) out({ type: "system", subtype: "init", session_id: "real-1" });
+  else out({ type: "result", subtype: "success", is_error: false, result: "got: " + m.message.content });
+}).on("close", () => process.exit(0));
+`,
+      );
+      const opts = { pollMs: 20, command: { file: process.execPath, args: [fake] } };
+      let h = null;
+      try {
+        h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
+        await until(() => h.progress().sessionId === "real-1", 15_000);
+        // The app restarts: its side lets go; the supervisor and the session stay.
+        h.detach();
+        const a = await detached.attachDetached(procDir, () => {}, opts);
+        assert.strictEqual(a.state, "live");
+        assert.strictEqual(a.handle.progress().sessionId, "real-1");
+        a.handle.hint("ship it");
+        const o = await Promise.race([a.handle.done, new Promise((_, rej) => setTimeout(() => rej(new Error("no end in 20 s")), 20_000))]);
+        assert.strictEqual(o.progress.result.text, "got: A note from the user while you work: ship it");
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [0, null, undefined], `stderr: ${o.stderr}`);
+        assert.ok(nfsA.existsSync(path.join(procDir, "exit.json")));
+      } finally {
+        detached.requestRun(procDir, "kill");
+        await new Promise((r) => setTimeout(r, 300));
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+
     const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
