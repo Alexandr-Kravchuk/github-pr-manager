@@ -13000,6 +13000,18 @@ test("settings search: every section is on a real tab, every tab has a section",
     });
     const noSessions = { hasOwnSession: () => false };
 
+    test("agent policy: the merge offer can wait for at least N approvals, from anyone; 0 is off and the value is clamped", () => {
+      const s = agentOn();
+      s.scenarios.merge.requireAllReviewers = false;
+      const pr = { ...reviewPr({ role: "author" }), hasHumanApproval: true, canBeMerged: true, ciState: "success", unresolvedThreads: 0, reviewers: [{ login: "a", avatarUrl: "", reviewState: "approved" }, { login: "b", avatarUrl: "", reviewState: "pending" }] };
+      assert.strictEqual(policy.mergeBlocker(pr, s), null, "0: off");
+      s.scenarios.merge.minApprovals = 2;
+      assert.strictEqual(policy.mergeBlocker(pr, s), "1 of 2 approvals");
+      assert.strictEqual(policy.mergeBlocker({ ...pr, reviewers: [...pr.reviewers.slice(0, 1), { login: "c", avatarUrl: "", reviewState: "approved" }] }, s), null);
+      assert.strictEqual(cfg.validateAgent({ scenarios: { merge: { minApprovals: 99 } } }).scenarios.merge.minApprovals, 10);
+      assert.strictEqual(cfg.validateAgent({ scenarios: { merge: {} } }).scenarios.merge.minApprovals, 0);
+      for (const q of ["minimum approvals", "at least approvals"]) assert.ok(require(path.join(__dirname, "../dist/main/shared/settings-search.js")).searchSettings(q).some((x) => x.id === "agentScenarios"), q);
+    });
     test("agent policy: off plans nothing and says so", () => {
       const r = policy.planJobs([reviewPr()], cfg.validateAgent(undefined), noSessions);
       assert.deepStrictEqual(r.jobs, []);

@@ -426,6 +426,8 @@ export interface AgentSettings {
     merge: {
       mode: "off" | "offer";
       requireAllReviewers: boolean;
+      /** At least this many approvals, whoever gave them; 0 is off. */
+      minApprovals: number;
       requireThreadsResolved: boolean;
       requireChecksGreen: boolean;
       /** "github" takes the repository's own suggestion. */

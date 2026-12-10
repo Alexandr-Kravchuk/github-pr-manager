@@ -260,6 +260,11 @@ function ScenariosSection({ agent, setAgent, inputCls, onEditPrompts }: SectionP
                 onChange={(requireAllReviewers) => patch("merge", { requireAllReviewers })}
                 title="Every reviewer you requested by name approved"
               />
+              <div className="flex flex-wrap items-center gap-2 text-sm text-fg-secondary">
+                At least
+                <Num bound="minApprovals" value={sc.merge.minApprovals} onChange={(minApprovals) => patch("merge", { minApprovals })} unit="approvals" />
+                <span className="text-xs text-fg-faint">from anyone · 0 is off</span>
+              </div>
               <Check
                 checked={sc.merge.requireThreadsResolved}
                 onChange={(requireThreadsResolved) => patch("merge", { requireThreadsResolved })}
@@ -834,7 +839,8 @@ function Scenario({
   onLabel?: string;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  // Open by default: a folded scenario hid its options so well nobody found them.
+  const [open, setOpen] = useState(true);
   return (
     <div className="py-3">
       <div className="flex flex-wrap items-center gap-3">

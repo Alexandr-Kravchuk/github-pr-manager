@@ -425,6 +425,7 @@ export function validateAgent(raw: unknown): AgentSettings {
       merge: {
         mode: oneOf(merge.mode, ["off", "offer"] as const, d.scenarios.merge.mode),
         requireAllReviewers: bool(merge.requireAllReviewers, d.scenarios.merge.requireAllReviewers),
+        minApprovals: num(merge.minApprovals, "minApprovals", d.scenarios.merge.minApprovals),
         requireThreadsResolved: bool(merge.requireThreadsResolved, d.scenarios.merge.requireThreadsResolved),
         requireChecksGreen: bool(merge.requireChecksGreen, d.scenarios.merge.requireChecksGreen),
         method: oneOf(merge.method, ["github", "merge", "squash", "rebase"] as const, d.scenarios.merge.method),

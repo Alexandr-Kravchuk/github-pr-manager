@@ -213,6 +213,7 @@ export const AGENT_BOUNDS = {
   maxLines: { min: 1, max: 100_000 },
   maxFiles: { min: 1, max: 5_000 },
   maxAttempts: { min: 1, max: 10 },
+  minApprovals: { min: 0, max: 10 },
   // Every run in flight goes on past the usage cap, so more at a time overshoots it further.
   parallel: { min: 1, max: 5 },
   perDay: { min: 1, max: 500 },
@@ -254,6 +255,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
     merge: {
       mode: "offer",
       requireAllReviewers: true,
+      minApprovals: 0,
       requireThreadsResolved: true,
       requireChecksGreen: true,
       method: "github",

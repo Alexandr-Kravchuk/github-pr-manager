@@ -214,6 +214,8 @@ export function mergeBlocker(pr: PullRequest, s: AgentSettings): string | null {
   const hold = MERGE_HOLDS.find((h) => h.blocker && h.holds(pr));
   if (hold?.blocker) return hold.blocker(pr);
   if (m.requireAllReviewers && pr.reviewers.some((r) => r.reviewState === "pending" || r.reviewState === "changes_requested")) return "Not every requested reviewer approved";
+  const approvals = pr.reviewers.filter((r) => r.reviewState === "approved").length;
+  if (m.minApprovals > 0 && approvals < m.minApprovals) return `${approvals} of ${m.minApprovals} approval${m.minApprovals === 1 ? "" : "s"}`;
   if (m.requireThreadsResolved && pr.unresolvedThreads > 0) return `${pr.unresolvedThreads} unresolved thread${pr.unresolvedThreads === 1 ? "" : "s"}`;
   if (m.requireChecksGreen && pr.checks.length > 0 && pr.ciState !== "success") return "Not every check is green";
   return null;
