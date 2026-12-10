@@ -1515,6 +1515,22 @@ test("main.js wiring: won lock -> no quit, registers second-instance + window-al
     };
   };
 
+  test("app menu: Restart sits right above Quit on both platforms, claims no shortcut, and is absent without a restart action", () => {
+    let restarts = 0;
+    for (const platform of ["darwin", "win32"]) {
+      const { deps: d } = deps();
+      const template = buildAppMenuTemplate({ ...d, restart: () => restarts++ }, { platform });
+      const items = template[0].submenu;
+      const at = items.findIndex((item) => typeof item.label === "string" && item.label.startsWith("Restart "));
+      assert.ok(at >= 0, platform);
+      assert.strictEqual(items[at + 1].role, "quit", platform);
+      assert.strictEqual(items[at].accelerator, undefined);
+      items[at].click();
+      assert.ok(!flatten(buildAppMenuTemplate(d, { platform })).some((item) => typeof item.label === "string" && item.label.startsWith("Restart ")));
+    }
+    assert.strictEqual(restarts, 2);
+  });
+
   test("app menu: Settings sits in the macOS app menu on CmdOrCtrl+,", () => {
     const { deps: d, calls } = deps();
     const template = buildAppMenuTemplate(d, { platform: "darwin" });
@@ -14250,7 +14266,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
-    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir } = {}) => {
+    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const co = path.join(dir, "checkout");
@@ -14300,6 +14316,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           return c;
         },
         tickMs,
+        // Sessions under a stand-in detached supervisor (`detached.ts`) instead of the children above.
+        ...(detachedOpts ? { detached: detachedOpts } : {}),
         // Where a session continued with "Open in Claude" writes its transcript; never your real ~/.claude.
         claudeConfigDir: claudeConfigDir ?? path.join(dir, "claude-config"),
         // A test that waits out a delay sets the clock.
@@ -21301,6 +21319,124 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.match(nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8"), /"event":"resumed"/);
       } finally {
         g.agent.stop();
+      }
+    });
+
+    // A detached supervisor stand-in for the agent: it "starts" (the test writes
+    // the run's output and exit into the proc folder) and reads as alive and
+    // ours while `world.up` holds.
+    const fakeSupervisor = () => {
+      const world = { up: true, procs: [] };
+      world.opts = {
+        pollMs: 10,
+        platform: "darwin",
+        command: { file: "/bin/claude", args: [] },
+        spawn: (file, args) => {
+          world.procs.push(args[1]);
+          const c = new EventEmitter();
+          c.pid = 5000 + world.procs.length;
+          c.unref = () => {};
+          return c;
+        },
+        alive: () => world.up,
+        commandLine: async () => `/bin/sh ${world.procs.map((p) => `${p}/supervisor.sh ${p}`).join(" ")}`,
+      };
+      world.proc = () => world.procs[world.procs.length - 1];
+      world.out = (ev) => nfsA.appendFileSync(path.join(world.proc(), "out.jsonl"), `${JSON.stringify(ev)}\n`);
+      world.exit = (code, killed = false) => nfsA.writeFileSync(path.join(world.proc(), "exit.json"), JSON.stringify({ code, killed }));
+      world.inbox = () => (nfsA.existsSync(path.join(world.proc(), "inbox")) ? nfsA.readdirSync(path.join(world.proc(), "inbox")) : []);
+      return world;
+    };
+    const logText = (f) => nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8");
+
+    await atest("agent: an update or a Restart leaves a detached run running — still working on disk — and the next start takes it up and reads its end as the run's", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => w.procs.length === 1 && f.agent.getState().running.length === 1);
+      assert.strictEqual(f.children.length, 0, "no child of the app's");
+      w.out({ type: "system", subtype: "init", session_id: "sess-detached" });
+      const { runId, key } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8"));
+      const was = saved.items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([was.state, was.interrupted], ["working", undefined], "left running, not written down as interrupted");
+      assert.strictEqual(saved.ledger[key].state, "started");
+      assert.ok(!w.inbox().includes("kill"), "its session goes on");
+      assert.match(logText(f), /"event":"stop".*"keepRuns":true,"kept":1/);
+
+      // The new build starts.
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+        assert.strictEqual(w.procs.length, 1, "taken up, not started again");
+        assert.strictEqual(g.agent.getState().running[0].progress.sessionId, "sess-detached");
+        assert.match(logText(g), /"event":"reattached"/);
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+        await until(() => w.inbox().includes("close"));
+        w.exit(0);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted, item.headline], ["done", undefined, "Reviewed — nothing to post"]);
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a Quit still ends a detached run — the supervisor is asked to end claude and the run goes on in its session at the next start", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      f.agent.stop();
+      assert.ok(w.inbox().includes("kill"));
+      const item = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items[0];
+      assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+    });
+
+    await atest("agent: a detached run that ended while the app was away is read as ended; one whose supervisor vanished with no word goes on in its session", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g)[0].state !== "working");
+        assert.deepStrictEqual([only(g)[0].state, only(g)[0].interrupted], ["done", undefined]);
+      } finally {
+        g.agent.stop();
+      }
+
+      const w2 = fakeSupervisor();
+      const h = agentFixture({ detached: w2.opts });
+      h.agent.onSnapshot(h.snapshot);
+      await until(() => h.agent.getState().running.length === 1);
+      const { worktree } = only(h)[0];
+      w2.out({ type: "system", subtype: "init", session_id: "s2" });
+      h.agent.stop({ keepRuns: true });
+      // The computer shut down meanwhile: the supervisor is gone, and nothing says how the session ended.
+      w2.up = false;
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const k = agentFixture({ home: h.dir, detached: w2.opts });
+      try {
+        await until(() => only(k)[0].state !== "working");
+        assert.deepStrictEqual([only(k)[0].state, only(k)[0].interrupted], ["needsYou", true]);
+        assert.match(only(k)[0].headline, /while the app was closed/);
+        w2.up = true;
+        k.agent.onSnapshot(k.snapshot);
+        await until(() => w2.procs.length === 2);
+        const resumed = nfsA.readFileSync(path.join(w2.proc(), "..", "settings.json"), "utf8");
+        assert.ok(resumed.includes("PreToolUse"));
+        assert.strictEqual(only(k)[0].state, "working", "going on in its session");
+      } finally {
+        k.agent.stop();
       }
     });
 

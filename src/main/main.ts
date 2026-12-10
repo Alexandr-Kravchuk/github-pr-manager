@@ -188,6 +188,19 @@ function updateKeepAwake(): void {
   keepAwake.update(Boolean(agent && agent.getState().running.length > 0));
 }
 let systemSuspended = false;
+/**
+ * Set by an update's quit and by Restart PR Dashboard: the agent's runs are
+ * left running (they live under detached supervisors, `agent/detached.ts`)
+ * and the next start takes them up again. A plain Quit ends them.
+ */
+let keepRunsOnQuit = false;
+/** Restart PR Dashboard (the app menu): quits and starts again, leaving the agent's runs running. */
+function restartKeepingRuns(): void {
+  keepRunsOnQuit = true;
+  diag("restart from the menu: the agent's runs are left running");
+  app.relaunch();
+  app.quit();
+}
 
 // Signals the first time createWindow() assigns mainWindow. The second-instance
 // handler's deferred focus waits on THIS — a window actually existing — rather
@@ -1510,10 +1523,13 @@ function startApp(): void {
   // unit-tested rather than only wired. Installed after the window so the
   // forwarded events have somewhere to land.
   installAppMenu(
-    createMenuActions({
-      focusWindow: focusMainWindow,
-      send: (channel) => sendToRenderer(channel, undefined),
-    }),
+    {
+      ...createMenuActions({
+        focusWindow: focusMainWindow,
+        send: (channel) => sendToRenderer(channel, undefined),
+      }),
+      restart: restartKeepingRuns,
+    },
     { devItems: !app.isPackaged },
   );
 
@@ -1594,7 +1610,9 @@ if (isPrimaryInstance) {
   // instead of second-guessing the quit pipeline's event timing.
   app.on("before-quit", () => {
     trayController.markQuitting();
-    agent?.stop();
+    // A Quit ends the agent's runs; an update or a Restart leaves them running
+    // under their supervisors, and the next start takes them up (`reattach`).
+    agent?.stop({ keepRuns: keepRunsOnQuit });
   });
 
   // electron-updater's quitAndInstall: emitted on Electron's native
@@ -1602,5 +1620,9 @@ if (isPrimaryInstance) {
   // emits before-quit after they are gone — the close would be intercepted
   // and the update would never install) and, for symmetry, by
   // electron-updater's Windows path right before its app.quit().
-  nativeAutoUpdater.on("before-quit-for-update", () => trayController.markQuitting());
+  // On both it comes before before-quit, so the agent's runs outlive the update.
+  nativeAutoUpdater.on("before-quit-for-update", () => {
+    trayController.markQuitting();
+    keepRunsOnQuit = true;
+  });
 }
