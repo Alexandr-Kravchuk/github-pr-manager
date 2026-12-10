@@ -5,6 +5,7 @@ import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type Boar
 import { agentSummary, dollars, queueOrder, todayKey } from "../../../shared/agent-view";
 // Node-free too: a held write is worded once, for the card and the publish refusal alike.
 import { heldLabel, type HeldWrite, type PublishSummary } from "../../../shared/agent-publish";
+import { inlineParts, shortWhere } from "../../../shared/approval-feedback";
 import type { FindingSeverity, RunAsk, RunFinding } from "../../../shared/agent-result";
 import type { AgentAction, AgentItem, AgentState, MergeMethod, PullRequest } from "../../../shared/types";
 import { cn, relativeTime } from "../format";
@@ -355,7 +356,9 @@ function FeedbackNotes({ e, notes, checked, primary, rest, run, notice }: { e: B
           <p className="text-sm text-fg">
             <span className="font-semibold">{n.login}</span> approved with a note:
           </p>
-          {n.excerpt && <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-fg-muted">{n.excerpt}</blockquote>}
+          {n.excerpt && <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-fg-muted">
+              <Inline text={n.excerpt} />
+            </blockquote>}
           {n.points.length > 0 && (
             <div className="mt-1.5">
               <FindingsList findings={n.points} />
@@ -1011,6 +1014,30 @@ const SEVERITY_CHIP: Record<FindingSeverity, string> = {
 };
 
 /** The findings worth a glance: the most severe few, the rest one click away. */
+/**
+ * A reviewer's (or a run's) text with its markdown read — code, bold — as
+ * elements, never as HTML: the words are someone else's.
+ */
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {inlineParts(text).map((p, i) =>
+        p.code ? (
+          <code key={i} className="rounded bg-line/60 px-1 font-mono text-[0.92em]">
+            {p.text}
+          </code>
+        ) : p.bold ? (
+          <strong key={i} className="font-semibold text-fg">
+            {p.text}
+          </strong>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 function FindingsList({ findings }: { findings: RunFinding[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? findings : findings.slice(0, 3);
@@ -1020,8 +1047,12 @@ function FindingsList({ findings }: { findings: RunFinding[] }) {
         <li key={i} className="flex items-start gap-1.5 text-xs">
           <span className={cn("mt-px shrink-0 rounded border px-1 text-[10px] font-semibold uppercase leading-4", SEVERITY_CHIP[f.severity])}>{f.severity}</span>
           <span className="min-w-0 text-fg-secondary">
-            {f.text}
-            {f.where && <span className="ml-1 font-mono text-[11px] text-fg-subtle">{f.where}</span>}
+            {f.where && (
+              <span title={f.where} className="mr-1.5 font-mono text-[11px] text-fg-subtle">
+                {shortWhere(f.where)}
+              </span>
+            )}
+            <Inline text={f.text} />
           </span>
         </li>
       ))}

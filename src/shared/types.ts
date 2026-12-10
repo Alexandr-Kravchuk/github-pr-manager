@@ -642,6 +642,8 @@ export interface FeedbackPoint {
   /** The severity the item names; "note" when it names none — still a point, never dropped. */
   severity: "blocker" | "major" | "minor" | "note";
   text: string;
+  /** The `path:line` the item leads with (`<code>…</code>` or backticks), taken out of `text`; absent when it names none. */
+  where?: string;
 }
 
 /** A single status/CI check on the PR's latest commit. */

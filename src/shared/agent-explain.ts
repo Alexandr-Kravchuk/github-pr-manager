@@ -500,7 +500,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         if (minor.length > 0) {
           const n = minor.reduce((sum, f) => sum + f.points.length, 0);
           now += ` ${minor.map((f) => f.login).join(", ")} left ${plural(n, "minor point")} — non-blocking.`;
-          read.findings = minor.flatMap((f) => f.points.map((p) => ({ severity: p.severity, text: p.text, where: "" })));
+          read.findings = minor.flatMap((f) => f.points.map((p) => ({ severity: p.severity, text: p.text, where: p.where ?? "" })));
         }
         // GitHub's say-so with no offer of the agent's (merge offers off, or not made yet):
         // there is no run to merge, so the button is GitHub's — a "merge" with no run id is refused.
@@ -680,11 +680,11 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
           now += ` ${checked}`;
         }
         feedback = {
-          notes: fb.map((f) => ({ login: f.login, excerpt: f.excerpt, points: f.points.map((p) => ({ severity: p.severity, text: p.text, where: "" })), url: f.url })),
+          notes: fb.map((f) => ({ login: f.login, excerpt: f.excerpt, points: f.points.map((p) => ({ severity: p.severity, text: p.text, where: p.where ?? "" })), url: f.url })),
           checked,
         };
         read.summary = fb.map((f) => (fb.length > 1 ? `${f.login}: ${f.excerpt}` : f.excerpt)).filter(Boolean).join("\n\n") || null;
-        read.findings = points.map((p) => ({ severity: p.severity, text: p.text, where: "" }));
+        read.findings = points.map((p) => ({ severity: p.severity, text: p.text, where: p.where ?? "" }));
         ask = canStart ? "Read it, then mark it read — or let the agent check each point first." : "Read it, then mark it read.";
         const reviewUrl = fb.find((f) => f.url)?.url ?? url;
         // Always Shadow (main): what the agent makes of a reviewer's text waits for your Push.

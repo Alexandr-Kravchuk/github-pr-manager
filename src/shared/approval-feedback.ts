@@ -120,16 +120,130 @@ function withoutReviewNotes(text: string): string {
   return out + text.slice(at);
 }
 
+/** The `path:line` an item leads with — `<code>…</code>` or backticks, one word with a `/` or a `.` in it — and the separator after it. */
+const LEADING_WHERE = /^(?:<code>([^<\s]{1,300})<\/code>|`([^`\s]{1,300})`)\s*[:—–-]?\s*/i;
+
+/** Takes a leading `path:line` off a point's text, before it is clipped: a long path would eat the text's room. */
+function takeWhere(text: string): { where?: string; text: string } {
+  const m = LEADING_WHERE.exec(text);
+  const where = m?.[1] ?? m?.[2];
+  if (!m || !where || !/[/\\.]/.test(where)) return { text };
+  return { where, text: text.slice(m[0].length) };
+}
+
 /** A list item as a point: its severity when it names one, else a note — never dropped. */
 function point(line: string): FeedbackPoint {
   const text = line.replace(/\s+/g, " ").trim();
   const m = SEVERITY.exec(text);
-  if (!m) return { severity: "note", text: clip(text.replace(/\*\*/g, ""), POINT_MAX) };
+  if (!m) {
+    const t = takeWhere(text);
+    return { severity: "note", text: clip(t.text.replace(/\*\*/g, ""), POINT_MAX), ...(t.where ? { where: t.where } : {}) };
+  }
   const label = LEADING_LABEL.exec(text);
-  const rest = label ? `${label[2] ? `${label[2].slice(1, -1)} — ` : ""}${text.slice(label[0].length)}` : text;
+  const t = takeWhere(label ? text.slice(label[0].length) : text);
+  const rest = `${label?.[2] ? `${label[2].slice(1, -1)} — ` : ""}${t.text}`;
   // A Nit is the lightest point: it reads as a Minor.
   const sev = m[1].toLowerCase() === "nit" ? "minor" : m[1].toLowerCase();
-  return { severity: sev as FeedbackPoint["severity"], text: clip(rest.replace(/\*\*/g, "").trim(), POINT_MAX) };
+  return { severity: sev as FeedbackPoint["severity"], text: clip(rest.replace(/\*\*/g, "").trim(), POINT_MAX), ...(t.where ? { where: t.where } : {}) };
+}
+
+/** A piece of a reviewer's text as the card shows it: plain, code or bold. */
+export interface InlinePart {
+  text: string;
+  code?: true;
+  bold?: true;
+}
+
+const DROPPED_TAG = /<\/?(code|b|strong|em|i|details|summary|br|p)\s*\/?>/iy;
+const BLOCK_TAGS = new Set(["details", "summary", "br", "p"]);
+const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
+const decode = (s: string) => s.replace(/&(?:lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]);
+
+/**
+ * A reviewer's markdown as parts the renderer turns into elements — never HTML:
+ * `<code>…</code>` and backticks are code, `**…**` bold, a few known tags
+ * (`<details>`, `<summary>`, `<b>`…) dropped, every other character plain
+ * text. Excerpts and points are clipped, so a marker left unclosed is normal:
+ * it is dropped and its text kept. Each close is searched once per marker kind
+ * (a marker with no close is never searched again), so text a reviewer writes
+ * can't make it slow.
+ */
+export function inlineParts(source: string): InlinePart[] {
+  const s = source;
+  const lower = s.toLowerCase();
+  const parts: InlinePart[] = [];
+  const add = (text: string, flags: { code?: true; bold?: true } = {}) => {
+    if (!text) return;
+    const last = parts[parts.length - 1];
+    if (last && last.code === flags.code && last.bold === flags.bold) last.text += text;
+    else parts.push({ text, ...flags });
+  };
+  // Where the next close of each marker is, from the last search: -1 means none is left.
+  const seen = new Map<string, number>();
+  const closeOf = (marker: string, from: number): number => {
+    const known = seen.get(marker);
+    if (known !== undefined && (known === -1 || known >= from)) return known;
+    const at = (marker === "</code>" ? lower : s).indexOf(marker, from);
+    seen.set(marker, at);
+    return at;
+  };
+  let plain = "";
+  const flush = () => {
+    // A dropped tag leaves a space: two in a row read as one.
+    add(decode(plain.replace(/\s{2,}/g, " ")));
+    plain = "";
+  };
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "<" && lower.startsWith("<code>", i)) {
+      const close = closeOf("</code>", i + 6);
+      flush();
+      if (close !== -1) {
+        add(decode(s.slice(i + 6, close)), { code: true });
+        i = close + 7;
+      } else i += 6;
+      continue;
+    }
+    if (c === "`") {
+      const close = closeOf("`", i + 1);
+      flush();
+      if (close !== -1) {
+        add(decode(s.slice(i + 1, close)), { code: true });
+        i = close + 1;
+      } else i += 1;
+      continue;
+    }
+    if (c === "*" && s[i + 1] === "*") {
+      const close = closeOf("**", i + 2);
+      flush();
+      if (close !== -1) {
+        // No `**` inside, so one level deep: code within bold stays code.
+        for (const p of inlineParts(s.slice(i + 2, close))) add(p.text, p.code ? { code: true } : { bold: true });
+        i = close + 2;
+      } else i += 2;
+      continue;
+    }
+    if (c === "<") {
+      DROPPED_TAG.lastIndex = i;
+      const tag = DROPPED_TAG.exec(s);
+      if (tag) {
+        if (BLOCK_TAGS.has(tag[1].toLowerCase()) && !/\s$/.test(plain)) plain += " ";
+        i += tag[0].length;
+        continue;
+      }
+    }
+    plain += c;
+    i += 1;
+  }
+  flush();
+  return parts;
+}
+
+/** A `path:line` cut to its file name and line, for a card's narrow column; the full one goes in its tooltip. */
+export function shortWhere(where: string): string {
+  const cut = Math.max(where.lastIndexOf("/"), where.lastIndexOf("\\"));
+  return cut >= 0 && cut < where.length - 1 ? where.slice(cut + 1) : where;
 }
 
 /**
@@ -154,20 +268,23 @@ export function readApproval(body: string | undefined): ApprovalReading {
     // severity: every list item is a point, folded ones too. Clean only with no
     // item at all and a sign of no finding — a lenient round, which raises
     // only Blockers and never approves with one, or its own "no findings".
-    // Its folded "Review notes" say how the review ran, so they are no items.
-    const points = withoutReviewNotes(shown)
+    // Its folded "Review notes" say how the review ran, so they are no items —
+    // nor its words: "1 low-confidence Major(s) dismissed by the verifier"
+    // there is a Major it did NOT raise (creatio-ui#4729).
+    const said = withoutReviewNotes(shown);
+    const points = said
       .split(/\r?\n/)
       .map((l) => LIST_ITEM.exec(l)?.[1] ?? null)
       .filter((t): t is string => t !== null)
       .map(point)
       .slice(0, POINTS_MAX);
     const lenient = CREATIO_MODE.exec(raw.length > BODY_MAX ? raw.slice(0, BODY_MAX) : raw)?.[1] === "lenient";
-    const clean = points.length === 0 && !CREATIO_HAS_POINTS.test(shown) && (lenient || CREATIO_NO_FINDINGS.test(shown));
+    const clean = points.length === 0 && !CREATIO_HAS_POINTS.test(said) && (lenient || CREATIO_NO_FINDINGS.test(said));
     if (clean) return { feedback: false, points, excerpt };
     // Only Minors and Nits — every point names one, and no low-confidence
     // Major rode along: the reviewer approved, nothing holds the merge. The
     // points stay, shown beside Merge as notes (`reviewNotes`).
-    const minorOnly = points.length > 0 && points.every((p) => p.severity === "minor") && !CREATIO_LOW_MAJOR.test(shown);
+    const minorOnly = points.length > 0 && points.every((p) => p.severity === "minor") && !CREATIO_LOW_MAJOR.test(said);
     return minorOnly ? { feedback: false, points, excerpt, minorOnly } : { feedback: true, points, excerpt };
   }
   return { feedback: true, points: [], excerpt };

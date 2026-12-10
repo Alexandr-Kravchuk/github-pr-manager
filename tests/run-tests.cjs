@@ -2594,6 +2594,72 @@ test("approval body: a creatio-code-review approval with only Minors and Nits ho
   // Prose that isn't creatio-code-review's: feedback as before.
   assert.strictEqual(af.readApproval("- **Minor** rename x").feedback, true);
 });
+// creatio-ui#4729's approval by v-kozin, as GitHub served it (findings cut short).
+const CREATIO_4729 = [
+  "Review mode: full (five lenses).",
+  "",
+  "**Decision: approve (minor issues).** 3 non-blocking findings below.",
+  "",
+  "Approve with minor issues. The shared 100vh-48px dialog cap, content scroll and Playbook dialog change are covered in code.",
+  "",
+  "<details>",
+  "<summary>Non-blocking findings (3)</summary>",
+  "",
+  "- **Minor (low confidence)** <code>libs/studio-enterprise/ui/components/src/lib/dialog/components/dialog/dialog.component.scss:71</code> — overflow-y:auto on dialog content also enables horizontal scrolling.",
+  "- **Minor (medium confidence)** <code>libs/studio-enterprise/feature/expression-designer/src/lib/services/expression-designer.service.ts:7</code> — Unexplained eslint-disable of module boundaries on DialogProvider imports.",
+  "- **Minor** <code>libs/studio-enterprise/ui/components/src/lib/dialog/components/dialog/dialog.component.spec.ts:10</code> — findWorkspaceRoot recurses forever when nx.json is not found.",
+  "</details>",
+  "",
+  "<details>",
+  "<summary>Requirement coverage</summary>",
+  "",
+  "AC-1: covered — default maxHeight, min-height:0 and content overflow-y:auto; stand proof pending",
+  "AC-3: unclear — expression designer changed; other dialogs untouched, stand-only verification",
+  "</details>",
+  "",
+  "<details>",
+  "<summary>Review notes</summary>",
+  "",
+  "- Suppressed by review policy: 1 outside the task's acceptance criteria; 1 low-confidence Major(s) dismissed by the verifier.",
+  "</details>",
+  "",
+  "<!-- creatio-code-review:meta v=1 mode=full rereview=auto model=sonnet effort=high plugin=creatio-development/1.7.239 -->",
+  "<!-- creatio-code-review -->",
+].join("\n");
+test("approval body: a Major the review notes say was dismissed is no Major that rode along (creatio-ui#4729)", () => {
+  const r = af.readApproval(CREATIO_4729);
+  assert.deepStrictEqual([r.feedback, r.minorOnly], [false, true]);
+  assert.deepStrictEqual(r.points, [
+    { severity: "minor", text: "low confidence — overflow-y:auto on dialog content also enables horizontal scrolling.", where: "libs/studio-enterprise/ui/components/src/lib/dialog/components/dialog/dialog.component.scss:71" },
+    { severity: "minor", text: "medium confidence — Unexplained eslint-disable of module boundaries on DialogProvider imports.", where: "libs/studio-enterprise/feature/expression-designer/src/lib/services/expression-designer.service.ts:7" },
+    { severity: "minor", text: "findWorkspaceRoot recurses forever when nx.json is not found.", where: "libs/studio-enterprise/ui/components/src/lib/dialog/components/dialog/dialog.component.spec.ts:10" },
+  ]);
+  // The same words outside the notes are the review's own: still feedback.
+  const said = CREATIO_4729.replace("3 non-blocking findings below.", "3 non-blocking findings below. One low-confidence Major.");
+  assert.strictEqual(af.readApproval(said).feedback, true);
+  // A clean approval whose notes name a dismissed Major stays clean.
+  const clean = "Review mode: full (five lenses).\n\n**Decision: approve.** No finding.\n\n<details>\n<summary>Review notes</summary>\n\n- Suppressed by review policy: 1 low-confidence Major(s) dismissed by the verifier.\n</details>\n\n<!-- creatio-code-review:meta v=1 mode=full -->\n<!-- creatio-code-review -->";
+  assert.strictEqual(af.readApproval(clean).feedback, false);
+  // A path not in code, or a code span that is no path, stays in the text.
+  const full = (text) => `**Decision: approve (minor issues).**\n\n${text}\n\n<!-- creatio-code-review:meta v=1 mode=full -->\n<!-- creatio-code-review -->`;
+  assert.deepStrictEqual(af.readApproval(full("- **Minor** `foo` is unused")).points, [{ severity: "minor", text: "`foo` is unused" }]);
+});
+test("approval body: a reviewer's markdown is read into parts — code, bold — never HTML", () => {
+  const p = af.inlineParts;
+  assert.deepStrictEqual(p("**Decision: approve (minor issues).** 3 findings"), [{ text: "Decision: approve (minor issues).", bold: true }, { text: " 3 findings" }]);
+  assert.deepStrictEqual(p("see <code>a/b.ts:7</code> and `c.ts`"), [{ text: "see " }, { text: "a/b.ts:7", code: true }, { text: " and " }, { text: "c.ts", code: true }]);
+  assert.deepStrictEqual(p("**bold `x`**"), [{ text: "bold ", bold: true }, { text: "x", code: true }]);
+  // Clipped text leaves markers open: the marker goes, the text stays.
+  assert.deepStrictEqual(p("cut **short <code>libs/a/b…"), [{ text: "cut short libs/a/b…" }]);
+  assert.deepStrictEqual(p("<details> <summary>Findings (3)</summary>- one"), [{ text: " Findings (3) - one" }]);
+  // Any other tag is text, shown as written; entities read as GitHub shows them.
+  assert.deepStrictEqual(p('<img src=x onerror="alert(1)"> &lt;b&gt;'), [{ text: '<img src=x onerror="alert(1)"> <b>' }]);
+  assert.strictEqual(af.shortWhere("libs/a/b/dialog.component.scss:71"), "dialog.component.scss:71");
+  assert.strictEqual(af.shortWhere("x.ts:1"), "x.ts:1");
+  const t0 = Date.now();
+  p("`<code>** ".repeat(30_000));
+  assert.ok(Date.now() - t0 < 1000, "unclosed markers don't make it slow");
+});
 test("approval body: the app's own approvals are nothing for the author — its one line and a signature, nothing more", () => {
   const sig = "🤖 Prepared by the PR agent (Claude Code) on my behalf. Reply here — I read every reply.";
   for (const line of [
@@ -2624,8 +2690,8 @@ test("approval body: creatio-code-review's approval is clean only on a sign of n
   const r = af.readApproval(CREATIO_MINOR);
   assert.strictEqual(r.feedback, true);
   assert.deepStrictEqual(r.points, [
-    { severity: "major", text: "low confidence — `src/shared/agent-view.ts:566` - approvableRun picks the latest run by finishedAt." },
-    { severity: "minor", text: "`src/main/agent/index.ts:1078` - the refusal has no main-process test." },
+    { severity: "major", text: "low confidence — approvableRun picks the latest run by finishedAt.", where: "src/shared/agent-view.ts:566" },
+    { severity: "minor", text: "the refusal has no main-process test.", where: "src/main/agent/index.ts:1078" },
     { severity: "minor", text: "wording in a table that is folded away" },
   ]);
   assert.ok(!r.excerpt.includes("<!--") && r.excerpt.startsWith("Review mode: full"), "the excerpt is what a reader sees");
