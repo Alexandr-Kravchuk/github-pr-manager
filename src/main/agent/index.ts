@@ -273,6 +273,8 @@ const LEDGER_IDLE: Record<LedgerEntry["state"], string> = {
 
 /** How long after a failure the agent tries a run it planned once more: long enough for a network or a busy clone to come back. */
 export const RETRY_AFTER_MS = 10 * 60_000;
+/** How long a click right after a start waits for the dashboard's first read of GitHub. */
+export const FIRST_SNAPSHOT_WAIT_MS = 60_000;
 /** The runs a failure is tried again for — not offers, not the Jira dry run after a merge. */
 const RETRIED: ReadonlySet<AgentScenario> = new Set(["review", "brief", "rereview", "drive"]);
 
@@ -1296,6 +1298,22 @@ export function createAgent(deps: AgentDeps): Agent {
   const snapshotPr = (prId: string) => deps.getSnapshot()?.pullRequests.find((p) => p.id === prId) ?? null;
 
   /**
+   * Settles with the first snapshot after a start. The Board draws its cards
+   * from the saved state at once, while the first read of GitHub takes some
+   * seconds: a click in that time found no snapshot and was refused as "not on
+   * the dashboard any more" (crt-file-import-app#15, a Try again right after a
+   * restart). A click before it now waits for it.
+   */
+  let firstSnapshotSeen: () => void = () => {};
+  const firstSnapshot = new Promise<void>((resolve) => (firstSnapshotSeen = resolve));
+  async function untilFirstSnapshot(): Promise<void> {
+    if (deps.getSnapshot()) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([firstSnapshot, new Promise<void>((resolve) => (timer = setTimeout(resolve, FIRST_SNAPSHOT_WAIT_MS)))]);
+    if (timer) clearTimeout(timer);
+  }
+
+  /**
    * A Claude session of yours on the PR — one you started, or a run of the
    * agent's you continued in your terminal — never a run of the agent's that is
    * working now. While it is open the agent starts nothing on that PR, even
@@ -1736,6 +1754,7 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   function onSnapshot(snapshot: DashboardResponse): void {
+    firstSnapshotSeen();
     // The first snapshot after a start: drive results from before it are read again (their clone is checked against the PR's).
     if (!recovering) {
       recovering = true;
@@ -3690,7 +3709,13 @@ export function createAgent(deps: AgentDeps): Agent {
       });
     };
     try {
-      const res = await perform(action);
+      // A click before the first read of GitHub since the start waits for it.
+      const early = !deps.getSnapshot();
+      if (early) await untilFirstSnapshot();
+      let res = await perform(action);
+      if (early && !deps.getSnapshot() && !res.ok && res.error === "That PR is not on the dashboard any more.") {
+        res = { ok: false, error: "The dashboard hasn't read GitHub yet since it started — try again in a moment." };
+      }
       record(res);
       return res;
     } catch (e) {
