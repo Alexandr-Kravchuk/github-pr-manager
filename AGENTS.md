@@ -1518,10 +1518,18 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   Workflow's result. The supervisor is the OS's own shell — `/bin/sh` on
   macOS and Linux (perl and python aren't promised), Windows PowerShell 5.1
   from System32 on Windows, .NET calls only, no cmdlet (a PowerShell 7
-  `PSModulePath` breaks module loading; claude gets yours back through
-  `PRD_PSMODULEPATH`). Never the app's binary: the NSIS installer stops every
-  process whose path is under the install folder
-  (`allowOnlyOneInstallerInstance.nsh`), and Squirrel swaps the macOS bundle.
+  `PSModulePath` breaks module loading, so the supervisor runs without it).
+  On Windows it is started through WMI — `Win32_Process.Create` via
+  `[wmiclass]`, hidden (`wmiCreate`) — not as the app's child: Node puts its
+  children in a job that ends them with the app, and a detached Windows
+  PowerShell 5.1 (no console) does nothing at all (both checked on Windows
+  11). A process WMI starts gets your default environment, not the run's,
+  so the run's goes in `proc/env.bin` (NUL-separated, `windowsEnvBlock`),
+  which the supervisor reads and deletes before it starts claude with it —
+  `PSModulePath` and the session's git settings included. Never the app's
+  binary: the NSIS installer stops every process whose path is under the
+  install folder (`allowOnlyOneInstallerInstance.nsh`), and Squirrel swaps
+  the macOS bundle.
   It is dumb and file-only, in `<userData>/agent/runs/<runId>/proc` beside the
   guard file, where no restricted session writes: `inbox/<seq>.in` (stdin, in
   name order, written to a temporary name and renamed), `inbox/close` and
@@ -1544,14 +1552,22 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
     (`reattach` → `attachDetached`): its output read from the start without
     calling `onProgress` (an old usage reading would bring back a hold you
     let go of), then followed. Live means the pid is alive **and** its command
-    line names the `proc` folder (`ps`; CIM on Windows) — the heartbeat
-    decides only when the command line can't be read. Ended meanwhile, its
+    line names the `proc` folder (`readCommandLine`: `ps`; on Windows
+    Win32_Process through `[wmisearcher]` in Windows PowerShell 5.1, its
+    output set to UTF-8 first — a redirected stdout is the OEM code page
+    otherwise, and a userData path outside ASCII never matched; there the
+    folder is matched as the supervisor's line quotes it, inside a
+    PowerShell string literal with its `'` doubled, case-insensitively) —
+    the heartbeat decides only when the command line can't be read. Ended meanwhile, its
     end goes through `finishRun` like any run's, its cost spent once (the
     `counted` mark). A supervisor gone with no `exit.json` is `lost`:
-    `cutShort` calls it cut, and it goes on in its session. A re-attached
-    run's end waits for the first snapshot and reads its PR and the settings
-    then; its time limit carries on from `awake.json`; keep-awake follows the
-    `running` map, which it rejoins.
+    `cutShort` calls it cut ("its supervisor ended without saying how the
+    session ended" — also seen while the app looks on), and it goes on in its
+    session. A re-attached run's end waits for the first snapshot and reads
+    its PR and the settings then; its time limit carries on from
+    `awake.json`; keep-awake follows the `running` map, which it rejoins. A
+    run going on with your answer keeps that through the restart
+    (`answeredRun` on the item, so `stopMovedRuns` still leaves it alone).
   - **Trust.** What the session recorded through the run's wrapper while the
     app was away is trusted like a record made while the app looked on: the
     app reads the folder only at the end either way, and the same session
@@ -1567,7 +1583,23 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   - **Giving up never leaves a second session.** Every path that calls a
     taken-up run interrupted or lost writes `inbox/kill` first, and the
     settings and the PR are read at the run's end, not at the attach — right
-    after an installer they may be unreadable for a moment.
+    after an installer they may be unreadable for a moment. A supervisor
+    that is gone reads no `inbox/kill`, and its claude may live on (POSIX:
+    the background subshell outlives the sh; Windows: claude.exe outlives
+    PowerShell). So reattach's give-up, an in-run loss and every resume
+    (which wipes `proc`, `claude.pid` with it) first end that claude
+    directly (`endOrphanedClaude`): only the process in `claude.pid` that is
+    alive and whose command line names the run's session after
+    `--session-id` or `--resume` (`claudeNamesSession`) — SIGTERM, then
+    SIGKILL after a grace; `taskkill /PID <pid> /T /F` on Windows. A reused
+    pid, an unreadable command line or an item with no session is left to
+    `inbox/kill` alone; an ended one is logged `run/orphan-ended`.
+  - **Quit or keep.** `main/quit-runs.ts` holds the latch: the native
+    autoUpdater's `before-quit-for-update` and the Restart item set it,
+    `before-quit` stops the agent with it and consumes it, and the window
+    shown or focused again resets it (beside the tray's `cancelQuitting`) —
+    an aborted update's quit otherwise left a later plain Quit keeping the
+    runs. An aborted update quit while the window stays hidden is not seen.
   - **Version skew.** After an update the new build's `hook.js` and
     `capture.js` judge the old run's `guard.json` and `run.json`: keep those
     formats readable by the next build (a field added is fine, one renamed
@@ -1582,8 +1614,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   - **Downgrading while runs live is unsafe.** A build without this feature
     marks the `working` items interrupted and resumes their sessions beside
     the live ones, two sessions in one worktree. Quit first, which ends them.
-  - **Unverified on Windows** as of this change: the PowerShell supervisor
-    ran under pwsh on macOS only. Its tests run there in `npm test`.
+  - **Unverified on Windows**: a real NSIS update with a run in flight, and
+    the Restart item in the running app. The UTF-8 output of the
+    command-line read and the direct kill (`taskkill`) came after the
+    Windows 11 checks and have not run there yet.
 - **The computer's sleep doesn't end a run.** On 2026-11-26 six runs started
   in a short wake from Modern Standby, froze with the system, and were all
   "Stopped after 120 min" at the next wake — two hours of sleep and a few
