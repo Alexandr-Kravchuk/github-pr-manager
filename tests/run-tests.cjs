@@ -2696,6 +2696,10 @@ test("approval body: a folded section is read — its summary shows, and the fol
   assert.strictEqual(af.approvalBodyNeedsAttention("LGTM\n\n<details><summary>Nits</summary>\n- rename foo before merge\n</details>"), true);
   assert.strictEqual(af.approvalBodyNeedsAttention("<details><summary>2 things to fix before merging</summary>\nx\n</details>"), true);
   assert.match(af.readApproval("LGTM\n<details><summary>Nits</summary>rename foo</details>").excerpt, /Nits/);
+  // A bot's bare yes is no feedback (creatio-ui#4729); its words beyond that are.
+  assert.strictEqual(af.readApproval("🤖 Approved automatically").feedback, false);
+  assert.strictEqual(af.readApproval("Auto-approved.").feedback, false);
+  assert.strictEqual(af.readApproval("🤖 Approved automatically\n\n- rename foo").feedback, true);
 });
 test("approval body: creatio-code-review's approval is clean only on a sign of no finding; every list item is a point, folded or not", () => {
   // A lenient round raises only Blockers and never approves with one: its meta line's mode is the sign.

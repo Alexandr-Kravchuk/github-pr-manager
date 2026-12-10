@@ -39,7 +39,8 @@ export interface ApprovalReading {
   minorOnly?: boolean;
 }
 
-const PLAIN = /^(?:lgtm|looks good(?: to me)?|approved|approve|thanks|thank you|good job|nice work|ship it|✅|👍)$/;
+// A bot's bare yes counts too: "🤖 Approved automatically" carries no point — the bot's findings, if any, come as a review of their own (creatio-ui#4729).
+const PLAIN = /^(?:lgtm|looks good(?: to me)?|approved|approve|(?:approved automatically|automatically approved|auto-approved)|thanks|thank you|good job|nice work|ship it|✅|👍)$/;
 const SHA_SLOT = "\u0000";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** The app's lines as patterns: each template with its commit as any short hash. */
@@ -256,7 +257,7 @@ export function readApproval(body: string | undefined): ApprovalReading {
   const raw = body ?? "";
   const shown = visible(raw);
   const excerpt = oneLine(shown);
-  const plain = shown.toLowerCase().replace(/[.!✅👍]+$/u, "").trim();
+  const plain = shown.toLowerCase().replace(/^[\s🤖✅👍]+/u, "").replace(/[.!✅👍]+$/u, "").trim();
   if (plain === "" || PLAIN.test(plain)) return { feedback: false, points: [], excerpt };
   // The app's own: its one line first, then no more than a signature — a reviewer's words added to it are prose again.
   const [first = "", ...rest] = shown.split(/\r?\n/);
