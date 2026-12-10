@@ -893,6 +893,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
 - `npm run build` — `tsc` (main) + `vite` (renderer) → `dist/`.
 - `npm run typecheck` and `npm test` — the gate before any push.
 - `npm run package` / `npm run package:dir` — electron-builder (dmg / nsis).
+- `package:dir` goes through `scripts/package-dir.mjs`: on macOS with no
+  Developer ID in the keychain it signs with an "Apple Development" identity
+  of the release team (`RELEASE_TEAM_ID`) instead of electron-builder's
+  fallback, the first non-Apple certificate. A signature with no Team ID is
+  kept in the "PR Dashboard Safe Storage" item's partition list by its
+  cdhash, which every build changes, so each local build asked for the login
+  keychain password again; `teamid:` is the partition the release already
+  holds. Any `CSC_*` variable leaves the choice to electron-builder.
 - `npm run release:mac` — signed + notarized macOS DMG/ZIP (needs Developer ID).
 
 ## Conventions

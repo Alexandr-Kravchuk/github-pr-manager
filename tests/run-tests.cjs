@@ -24064,6 +24064,23 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     assert.deepStrictEqual(view.approvedHold(pr), { who: "#2", text: "its description says to merge #2 first", short: "waits for #2" });
   });
 
+  await atest("package-dir: a local build signs with an Apple Development identity of the release team", async () => {
+    const { identityNames, pickLocalIdentity, RELEASE_TEAM_ID } = await import(path.join(__dirname, "../scripts/package-dir.mjs"));
+    const out = [
+      '  1) 0CF0B3E7287FFB94EBF01340439E833734EF82E2 "AI Voice Editor Code Signing"',
+      '  2) F41E3CE98BD3036323A1E03718AE77774D191599 "Apple Development: Created via API (LAQQ7Y8W5T)"',
+      "     2 valid identities found",
+    ].join("\n");
+    const names = identityNames(out);
+    assert.deepStrictEqual(names, ["AI Voice Editor Code Signing", "Apple Development: Created via API (LAQQ7Y8W5T)"]);
+    const teams = { "Apple Development: Created via API (LAQQ7Y8W5T)": RELEASE_TEAM_ID, "Apple Development: Other (X)": "OTHERTEAM1" };
+    const teamOf = (n) => teams[n] ?? null;
+    assert.strictEqual(pickLocalIdentity(names, teamOf), "Apple Development: Created via API (LAQQ7Y8W5T)");
+    assert.strictEqual(pickLocalIdentity(["Apple Development: Other (X)"], teamOf), null, "another team's certificate is left alone");
+    assert.strictEqual(pickLocalIdentity([...names, "Developer ID Application: CREATIO EMEA LTD (CEXMT7WP8F)"], teamOf), null, "a Developer ID is electron-builder's own pick");
+    assert.strictEqual(pickLocalIdentity(names, () => { throw new Error("no cert"); }), null);
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
