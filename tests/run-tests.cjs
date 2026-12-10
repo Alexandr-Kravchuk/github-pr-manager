@@ -2629,6 +2629,19 @@ test("approval body: creatio-code-review's approval is clean only on a sign of n
   // creatio-development 1.7.239's spelling (creatio-playwright-tests#6491): clean too, a folded AC table with no list items included.
   assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\nApprove: the six review passes raised no findings. It is unclear whether another PR covers AC-7.\n\n<details>\n<summary>Requirement coverage</summary>\n\nAC-1: unclear — not in this repo\n</details>")).feedback, false);
   assert.strictEqual(af.readApproval(full("Decision: approve. No findings.")).feedback, false);
+  // Its folded "Review notes" say how the review ran, not what to change (creatio-playwright-tests#6398).
+  const notes = (items) => `<details>\n<summary>Review notes</summary>\n\n${items}\n</details>`;
+  assert.strictEqual(af.readApproval(full(`**Decision: approve.** No finding.\n\n${notes("- Suppressed by review policy: 2 outside the task's acceptance criteria.")}`)).feedback, false);
+  assert.strictEqual(
+    af.readApproval(`**Decision: approve.** No finding.\n\n${notes("- Proven light re-review: Jira and requirement mapping intentionally skipped; only objective Blockers may be raised.")}\n\n<!-- creatio-code-review:meta v=1 mode=lenient -->\n<!-- creatio-code-review -->`).feedback,
+    false,
+    "a lenient round with its notes",
+  );
+  const around = af.readApproval(full(`**Decision: approve.** No finding.\n\n${notes("- skipped Jira")}\n\n- rename x`));
+  assert.deepStrictEqual([around.feedback, around.points.map((p) => p.text)], [true, ["rename x"]], "an item outside the notes still counts");
+  assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\n<details>\n<summary>More</summary>\n\n- rename x\n</details>")).feedback, true, "another fold's items still count");
+  assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\n<details>\n<summary>Review notes</summary>\n\n- rename x")).feedback, true, "a fold left open hides nothing");
+  assert.strictEqual(af.readApproval(full(`Decision: approve (minor issues).\n\n${notes("- skipped Jira")}`)).feedback, true, "its own words for points still count");
   assert.strictEqual(af.readApproval(full("**Decision: approve.** No finding.\n\n- rename x")).feedback, true, "a listed item still counts");
   assert.strictEqual(af.readApproval(full("**Decision: approve.** No findingless claim; rename x.")).feedback, true, "a word that only starts with it");
   assert.strictEqual(af.readApproval(full("Decision: approve. Two Minors. No finding blocks it.")).feedback, true, "only the sentence right after the decision");

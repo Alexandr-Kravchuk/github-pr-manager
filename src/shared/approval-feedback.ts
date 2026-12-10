@@ -86,6 +86,33 @@ function visible(body: string): string {
   }
 }
 
+const REVIEW_NOTES_OPEN = /<details>\s*<summary>\s*review notes\s*<\/summary>/iy;
+
+/**
+ * creatio-code-review's folded "Review notes": how the review ran ("Proven
+ * light re-review: Jira … skipped", "Suppressed by review policy: 2 …"), not
+ * a word on the code — its items are no points. One indexOf pass, like the
+ * comment stripping: a body full of unclosed folds can't make it slow. A fold
+ * left open keeps the rest of the text, so its items still count.
+ */
+function withoutReviewNotes(text: string): string {
+  let out = "";
+  let at = 0;
+  for (let open = text.indexOf("<details>", at); open !== -1; open = text.indexOf("<details>", at)) {
+    REVIEW_NOTES_OPEN.lastIndex = open;
+    if (!REVIEW_NOTES_OPEN.test(text)) {
+      out += text.slice(at, open + 9);
+      at = open + 9;
+      continue;
+    }
+    const close = text.indexOf("</details>", REVIEW_NOTES_OPEN.lastIndex);
+    if (close === -1) break;
+    out += text.slice(at, open);
+    at = close + 10;
+  }
+  return out + text.slice(at);
+}
+
 /** A list item as a point: its severity when it names one, else a note — never dropped. */
 function point(line: string): FeedbackPoint {
   const text = line.replace(/\s+/g, " ").trim();
@@ -118,7 +145,8 @@ export function readApproval(body: string | undefined): ApprovalReading {
     // severity: every list item is a point, folded ones too. Clean only with no
     // item at all and a sign of no finding — a lenient round, which raises
     // only Blockers and never approves with one, or its own "no findings".
-    const points = shown
+    // Its folded "Review notes" say how the review ran, so they are no items.
+    const points = withoutReviewNotes(shown)
       .split(/\r?\n/)
       .map((l) => LIST_ITEM.exec(l)?.[1] ?? null)
       .filter((t): t is string => t !== null)
