@@ -142,6 +142,9 @@ export function AgentCompanion({
   const first = state.running[0];
   const firstItem = first ? state.items.find((i) => i.runId === first.runId) : undefined;
   const step = first ? currentStep(first.progress) : null;
+  // Something holds new runs (your pause, quiet hours, Claude's usage, the day's limits): the chip says so in amber,
+  // even while a run still finishes — that run is the last until the hold lets go.
+  const held = sum.block !== null;
 
   return (
     <>
@@ -151,12 +154,22 @@ export function AgentCompanion({
         onClick={onToggle}
         aria-expanded={open}
         aria-label="PR agent"
-        className={cn("flex min-w-0 max-w-[22rem] items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-left transition-colors", open ? "bg-elevated" : "hover:bg-elevated/70")}
+        title={held ? (sum.blockText ?? undefined) : undefined}
+        className={cn(
+          "flex min-w-0 max-w-[22rem] items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-left transition-colors",
+          held ? "bg-amber-500/15 ring-1 ring-amber-500/70" : "",
+          open ? "bg-elevated" : held ? "hover:bg-amber-500/25" : "hover:bg-elevated/70",
+        )}
       >
         <span className="relative">
           <StepRing steps={first?.progress.steps ?? []} active={Boolean(first)} paused={first?.paused ?? false} size={30} stroke={3}>
             <Face size={22} tone={first ? (first.paused ? "paused" : "working") : state.paused ? "paused" : "idle"} />
           </StepRing>
+          {held && (
+            <span aria-hidden className="absolute -bottom-1 -left-1 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold leading-none text-white ring-2 ring-surface">
+              ❚❚
+            </span>
+          )}
           {waiting > 0 && (
             <span
               title={`${waiting} ready for you`}
@@ -180,6 +193,11 @@ export function AgentCompanion({
               )}
             >
               {flash.tone === "ok" ? "✓" : flash.tone === "fail" ? "✕" : "■"} {flash.text}
+            </span>
+          ) : held ? (
+            <span className="block truncate text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              ⏸ {sum.blockShort}
+              {sum.queued > 0 ? ` · ${sum.queued} in line` : ""}
             </span>
           ) : (
             <span className="block truncate text-[11px] text-fg-subtle">

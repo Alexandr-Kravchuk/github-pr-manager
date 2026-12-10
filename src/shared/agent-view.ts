@@ -184,6 +184,10 @@ export interface AgentSummary {
    * budget reached ($20.40 of $20)".
    */
   blockText: string | null;
+  /** The same, short enough for the header chip: "Usage 85% · until 16:00", "Daily limit", "Quiet until 08:00". */
+  blockShort: string | null;
+  /** When the block lets go by itself (an ISO time), for a countdown; null when only you or tomorrow end it. */
+  blockUntil: string | null;
 }
 
 export function agentSummary(state: AgentState, now: Date = new Date()): AgentSummary {
@@ -212,7 +216,22 @@ export function agentSummary(state: AgentState, now: Date = new Date()): AgentSu
             : block === "budget"
               ? `Daily budget reached (${dollars(costToday)} of $${costPerDay})`
               : null;
+  const usagePct = block === "usage" ? /(\d+)%/.exec(state.heldWhy ?? "")?.[1] : undefined;
+  const blockShort =
+    block === "paused"
+      ? "Paused"
+      : block === "quiet"
+        ? `Quiet until ${state.quietUntil}`
+        : block === "usage" && state.heldUntil
+          ? `${usagePct ? `Usage ${usagePct}%` : "Usage limit"} · until ${untilClock(state.heldUntil, now)}`
+          : block === "daily"
+            ? "Daily run limit"
+            : block === "budget"
+              ? "Daily budget spent"
+              : null;
   return {
+    blockShort,
+    blockUntil: block === "usage" ? state.heldUntil : null,
     running: state.running.length,
     pausedRuns: state.running.filter((r) => r.paused).length,
     queued: state.items.filter((i) => i.state === "queued").length,

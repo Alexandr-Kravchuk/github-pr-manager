@@ -54,6 +54,7 @@ export function PrBoard({
   onOpen,
   focus,
   onClearFilters,
+  onOpenSettings,
 }: {
   /** The PRs the dashboard's filters let through. */
   prs: PullRequest[];
@@ -62,6 +63,8 @@ export function PrBoard({
   onOpen: (pr: PullRequest) => void;
   focus?: { runId: string | null; n: number };
   onClearFilters?: () => void;
+  /** Opens Settings — the Agent tab, for the hold banner's "Change limits". */
+  onOpenSettings?: () => void;
 }) {
   const { state, act } = useContext(AgentContext);
   // Asked to show an item: its card, scrolled to and flashing (a finite animation).
@@ -105,6 +108,7 @@ export function PrBoard({
 
   return (
     <div className="mx-auto max-w-4xl space-y-7 pb-10">
+      <HoldBanner state={state} run={run} onOpenSettings={onOpenSettings} />
       <Overview
         state={state}
         yours={yours.length}
@@ -181,6 +185,97 @@ function SetAside({ list, run, onOpen }: { list: BoardEntry[]; run: Run; onOpen:
   );
 }
 
+const SETTINGS_TAB_KEY = "prd:settings-tab:v1";
+
+/**
+ * What holds the agent's new runs — your pause, quiet hours, Claude's usage,
+ * the day's run limit or budget — as a banner above everything else on the
+ * Board: a line in the summary went unseen while the queue stood still.
+ */
+function HoldBanner({ state, run, onOpenSettings }: { state: AgentState; run: Run; onOpenSettings?: () => void }) {
+  const sum = agentSummary(state);
+  const until = useHoldCountdown(sum.blockUntil);
+  if (!state.enabled || !sum.block) return null;
+  const title =
+    sum.block === "paused"
+      ? "The agent is paused"
+      : sum.block === "quiet"
+        ? "The agent is in quiet hours"
+        : sum.block === "usage"
+          ? "The agent waits for Claude's usage limit"
+          : sum.block === "daily"
+            ? "The agent reached today's run limit"
+            : "The agent spent today's budget";
+  const what =
+    sum.block === "paused"
+      ? "Nothing starts, and nothing goes out on its own, until you resume."
+      : sum.block === "quiet"
+        ? `${sum.blockText} — only what you ask for starts.`
+        : sum.block === "usage"
+          ? `${sum.blockText}. New runs wait${sum.queued > 0 ? ` (${sum.queued} in line)` : ""}; a run already working finishes.`
+          : `${sum.blockText} — ${sum.queued > 0 ? `${sum.queued} in line wait` : "new runs wait"} until tomorrow.`;
+  const toLimits = () => {
+    localStorage.setItem(SETTINGS_TAB_KEY, "agent");
+    onOpenSettings?.();
+  };
+  return (
+    <section role="status" aria-label="The agent is on hold" className="flex flex-wrap items-center gap-4 rounded-xl border-2 border-amber-500 bg-amber-500/15 px-5 py-4 shadow-tile">
+      <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-full bg-amber-500 text-lg font-bold text-white">
+        ❚❚
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-lg font-semibold text-amber-900 dark:text-amber-100">
+          {title}
+          {until && <span className="ml-2 font-normal text-amber-800 dark:text-amber-200">· resumes {until}</span>}
+        </div>
+        <div className="mt-0.5 text-sm text-amber-900/90 dark:text-amber-100/90">{what}</div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {sum.block === "paused" && (
+          <button type="button" className={cn(BTN, "border-amber-600 bg-amber-500 font-medium text-white hover:bg-amber-600")} onClick={() => void run({ type: "resumeAgent" })}>
+            Resume agent
+          </button>
+        )}
+        {sum.block === "usage" && (
+          <button
+            type="button"
+            className={cn(BTN, "border-amber-600 bg-amber-500 font-medium text-white hover:bg-amber-600")}
+            onClick={() => void run({ type: "tryNow" })}
+            title="Your limit was raised or reset? One run goes first; if Claude still refuses it, the wait comes back."
+          >
+            Try now
+          </button>
+        )}
+        {sum.block !== "paused" && onOpenSettings && (
+          <button type="button" className={BTN} onClick={toLimits} title="Settings › Agent › Limits">
+            Change limits
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** "in 42 min" until a hold lets go, kept current like the settling countdown; null with no time. */
+function useHoldCountdown(at: string | null): string | null {
+  const [, tick] = useState(0);
+  const when = at ? autoStartIn(at, Date.now()) : null;
+  const next = when?.nextInMs ?? null;
+  useEffect(() => {
+    if (next === null) return;
+    const t = window.setTimeout(() => {
+      if (!document.hidden) tick((n) => n + 1);
+    }, Math.max(1_000, next));
+    const onShow = () => !document.hidden && tick((n) => n + 1);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  });
+  return when?.text ?? null;
+}
+
 /** The one sentence of what you owe, what the rest is doing, and the agent's own state. */
 function Overview({
   state,
@@ -223,7 +318,7 @@ function Overview({
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className={cn("text-xl font-semibold", yours > 0 ? "text-fg" : "text-fg-secondary")}>
-            {yours === 0 ? "Nothing needs you right now." : `${yours} ${yours === 1 ? "thing needs" : "things need"} you.`}
+            {yours === 0 ? (sum.block && state.enabled ? "Nothing needs you — but the agent is on hold." : "Nothing needs you right now.") : `${yours} ${yours === 1 ? "thing needs" : "things need"} you.`}
           </div>
           <div className="mt-1 text-sm text-fg-muted">{rest.length > 0 ? `${rest.join(" · ").replace(/^./, (c) => c.toUpperCase())}.` : "The agent has nothing in hand."}</div>
         </div>
@@ -240,26 +335,6 @@ function Overview({
         ) : (
           <>
             {yours > 0 && <span>Nothing in Your turn has gone out: it goes out only when you press its button.</span>}
-            {sum.block === "paused" && <span className="font-medium text-amber-700 dark:text-amber-300">Paused — nothing starts, and nothing goes out on its own.</span>}
-            {sum.block === "quiet" && <span className="text-amber-700 dark:text-amber-300">{sum.blockText} — only what you ask for starts.</span>}
-            {sum.block === "usage" && (
-              <span className="text-amber-700 dark:text-amber-300">
-                {sum.blockText} — runs wait (Settings › Agent › Limits).{" "}
-                <button
-                  type="button"
-                  className="font-medium underline"
-                  onClick={() => void run({ type: "tryNow" })}
-                  title="Your limit was raised or reset? One run goes first; if Claude still refuses it, the wait comes back."
-                >
-                  Try now
-                </button>
-              </span>
-            )}
-            {(sum.block === "daily" || sum.block === "budget") && (
-              <span className="text-amber-700 dark:text-amber-300">
-                {sum.blockText} — {sum.queued > 0 ? `${sum.queued} in line wait` : "new runs wait"} until tomorrow (Settings › Agent › Limits).
-              </span>
-            )}
             <span>
               Runs today {state.runsToday} of {state.perDay}
               {(state.costToday ?? 0) > 0 || (state.costPerDay ?? 0) > 0

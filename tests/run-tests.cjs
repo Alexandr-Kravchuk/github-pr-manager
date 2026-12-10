@@ -2660,6 +2660,19 @@ test("approval body: a reviewer's markdown is read into parts — code, bold —
   p("`<code>** ".repeat(30_000));
   assert.ok(Date.now() - t0 < 1000, "unclosed markers don't make it slow");
 });
+test("agent summary: a hold has short words for the header chip and a time to count down to", () => {
+  const view = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+  const now = new Date(2026, 11, 10, 15, 18);
+  const at = new Date(2026, 11, 10, 16, 0).toISOString();
+  const base = { items: [], running: [], paused: false, quietUntil: null, heldUntil: null, heldWhy: null, perDay: 100, runsToday: 0 };
+  const usage = view.agentSummary({ ...base, heldUntil: at, heldWhy: "Claude's session usage at 85% (agent cap 80%)" }, now);
+  assert.deepStrictEqual([usage.block, usage.blockShort, usage.blockUntil], ["usage", "Usage 85% · until 16:00", at]);
+  assert.strictEqual(view.agentSummary({ ...base, heldUntil: at, heldWhy: "Claude's session limit reached" }, now).blockShort, "Usage limit · until 16:00");
+  assert.deepStrictEqual([view.agentSummary({ ...base, paused: true }, now).blockShort, view.agentSummary({ ...base, paused: true }, now).blockUntil], ["Paused", null]);
+  assert.strictEqual(view.agentSummary({ ...base, quietUntil: "08:00" }, now).blockShort, "Quiet until 08:00");
+  assert.strictEqual(view.agentSummary({ ...base, runsToday: 100 }, now).blockShort, "Daily run limit");
+  assert.deepStrictEqual([view.agentSummary(base, now).block, view.agentSummary(base, now).blockShort], [null, null]);
+});
 test("approval body: the app's own approvals are nothing for the author — its one line and a signature, nothing more", () => {
   const sig = "🤖 Prepared by the PR agent (Claude Code) on my behalf. Reply here — I read every reply.";
   for (const line of [
