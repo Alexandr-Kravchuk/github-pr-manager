@@ -550,7 +550,13 @@ already has keeps the ledger's reason
   switch-off — so no reason waits for the next poll. A drive's result
   from before the app last started is marked `needsRerun` at start: its
   push and its answer are checked against what the app took in memory
-  (`pushTo`, never on disk). While its worktree is still there,
+  (`pushTo`, never on disk). A drive the app's closing cut short goes on
+  in its own session and worktree like a review (`recoverInterrupted`):
+  its start rebuilds `pushTo` with `recoverPushTo` before the session runs
+  again, so it is `recovered` and pushed only on your click; one whose
+  place can't be rebuilt (`not-resumed` in the log) and one with no
+  checkout recorded start over as a new run, as before.
+  While its worktree is still there,
   `recoverDrives` (and a followed turn) rebuild `pushTo` from the clone's
   side — the worktree's git folder from `<commonDir>/worktrees/*/gitdir`,
   not the worktree's own `.git` file, the clone's push URL, a fingerprint
@@ -1197,7 +1203,7 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   failure card: it is `interrupted` (`usageRefused`, not counted as a cut —
   the hold keeps it from hitting the wall again), put back in line by the
   plan at once and `resumed` in its own session when the hold ends, like a
-  run a restart cut short (a drive starts over); a failure with a `retryAt`
+  run a restart cut short; a failure with a `retryAt`
   only ran into the same wall. It goes on with `LIMIT_RESUME_PROMPT` (`afterLimit`
   set at the requeue), which also tells it to start its review workflow
   again with `resumeFromRunId` — the `wf_…` its launch printed under

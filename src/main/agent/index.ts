@@ -1010,11 +1010,12 @@ export function createAgent(deps: AgentDeps): Agent {
 
   /**
    * Runs the app's closing cut short go on by themselves — they are not a
-   * decision of yours. A review, a brief or the Jira run picks its session up
-   * again where its folder is still there; a drive starts over as a new run
-   * (its push is checked against what the app read before any session worked
-   * in its folder), as does anything whose session or folder is gone. One
-   * whose PR has left the dashboard ends as a note.
+   * decision of yours. A review, a brief, the Jira run and a drive pick their
+   * session up again where their folder is still there — a drive's push place
+   * rebuilt from the clone's side before its session goes on (`recoverPushTo`)
+   * and marked recovered, so it is pushed only on your click; anything whose
+   * session or folder is gone starts over as a new run. One whose PR has left
+   * the dashboard ends as a note.
    */
   function recoverInterrupted(snapshot: DashboardResponse, s: AgentSettings): void {
     for (const item of store.data.items) {
@@ -1043,7 +1044,18 @@ export function createAgent(deps: AgentDeps): Agent {
         }
       }
       const busy = store.data.items.some((i) => i.prId === item.prId && i !== item && (i.state === "queued" || i.state === "working"));
-      if (!moved && !busy && item.scenario !== "drive" && item.sessionId && dir && fs.existsSync(dir)) {
+      // Your ask, not the agent's own run — nor one of its own a restart took up before (`notAsked`).
+      const asked = item.key.endsWith("|asked") && !item.notAsked;
+      // A self-review the agent started on its own, with self-reviews switched off since: nothing to take up again.
+      if (item.scenario === "drive" && isSelfReviewOnly(item.reasons) && !asked && s.scenarios.selfReview.mode === "off") {
+        void closeAs(item, item.headline);
+        continue;
+      }
+      // A drive goes on too, in its own worktree and session: what it committed before the
+      // restart stays its work. Its push place is rebuilt as it starts (`recoverPushTo`, before
+      // the session runs again) and marked recovered — pushed only on your click.
+      const resumable = item.scenario !== "drive" || Boolean(item.checkout);
+      if (!moved && !busy && resumable && item.sessionId && dir && fs.existsSync(dir)) {
         item.state = "queued";
         item.interrupted = undefined;
         item.resumeSession = true;
@@ -1071,9 +1083,6 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       const reasons = item.scenario === "drive" ? askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false) : item.reasons;
-      // Your ask, not the agent's own run — nor one of its own a restart took up before (`notAsked`).
-      const asked = item.key.endsWith("|asked") && !item.notAsked;
-      // A self-review the agent started on its own, with self-reviews switched off since: nothing to take up again.
       if (item.scenario === "drive" && isSelfReviewOnly(reasons) && !asked && s.scenarios.selfReview.mode === "off") {
         void closeAs(item, item.headline);
         continue;
@@ -2001,6 +2010,26 @@ export function createAgent(deps: AgentDeps): Agent {
       item.resumeSession = undefined;
       return fail("Can't resume — its folder is gone; run it again");
     }
+    // A drive going on after a restart: where it pushes is rebuilt now, before its session
+    // works again, from the clone the app finds for the PR — and pushed only on your click.
+    if (resume && kind === "drive" && !item.pushTo) {
+      try {
+        await recoverPushTo(item);
+      } catch (e) {
+        item.resumeSession = undefined;
+        // Nothing vouches for where it would push: it starts over as a new run, as every
+        // drive did before (a clone whose config redirects a push is refused here each time).
+        logRun(item, "not-resumed", { detail: `its push place couldn't be rebuilt: ${(e as Error).message} — starts over` });
+        if (pr) {
+          const asked = item.key.endsWith("|asked") && !item.notAsked;
+          const reasons = askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false);
+          const from = carried(item, true);
+          await closeAs(item, AGENT_CLOSED.rerun);
+          if (enqueueAsked(pr, s, "drive", reasons, undefined, from, asked ? "asked" : "own").ok) return;
+        }
+        return fail("Couldn't take the drive up again after the restart", (e as Error).message);
+      }
+    }
     if (item.scenario !== "afterMerge" && !resume) {
       if (!pr) return;
       checkout = knownCheckout(pr, all.claude);
@@ -2058,8 +2087,9 @@ export function createAgent(deps: AgentDeps): Agent {
 
     let dir: string;
     if (resume && resumeDir) {
-      // A drive resumes only to take your answer, in the same worktree, and
-      // pushes with what its first start prepared (`pushTo`, kept on the item).
+      // A drive resumes in the same worktree: to take your answer, pushing with what its
+      // first start prepared (`pushTo`, kept on the item), or after a restart with the
+      // place rebuilt above (`recovered`: pushed only on your click).
       dir = resumeDir;
       checkout = item.checkout ?? null;
     } else if (pr && checkout && remote) {
