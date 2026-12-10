@@ -103,7 +103,7 @@ Three layers:
   host your teams' orgs — each OR-ed in parentheses; the classic search reads
   `OR` as a word and finds nothing), and on a server without advanced search
   one search per member, one request each (GHE answered them aliased into one
-  request with a 502). It reads each PR's `reviews`, not `latestReviews`: a
+  request with a 502), five at a time (`DROPPED_FALLBACK_PARALLEL`). It reads each PR's `reviews`, not `latestReviews`: a
   teammate's later reply in a thread is their latest review and names no
   team. What it finds joins the memory as remembered entries
   (`addTeamRequests`), under the 50-PR cap — as "found now" a search past

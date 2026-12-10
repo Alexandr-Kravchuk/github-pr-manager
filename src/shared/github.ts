@@ -1748,19 +1748,33 @@ async function findDroppedTeamRequests(
     }
   }
   // A server without advanced search: one request per teammate, like the main
-  // searches (GHE answered such searches aliased into one request with a 502).
-  const settled = await Promise.allSettled(
-    logins.map((login) =>
-      postSearch(host, droppedSearchQuery("ISSUE"), {
-        q: [buildSearchQuery(repos, `reviewed-by:${login}`), ...("orgs" in scope ? scope.orgs.map((o) => `org:${o}`) : []), "sort:updated-desc"].join(" "),
-      }),
-    ),
+  // searches (GHE answered such searches aliased into one request with a 502),
+  // DROPPED_FALLBACK_PARALLEL at a time: five teams are up to 150 searches, and
+  // all at once would trip the secondary rate limit.
+  const settled = await settleInBatches(logins, DROPPED_FALLBACK_PARALLEL, (login) =>
+    postSearch(host, droppedSearchQuery("ISSUE"), { q: teammateReviewedClassicQuery(scope, login) }),
   );
   settled.forEach((result, i) => {
     if (result.status === "fulfilled") collect(result.value);
     else console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
   });
   return { found, budgets };
+}
+
+/** Classic searches in flight at once in the fallback. */
+export const DROPPED_FALLBACK_PARALLEL = 5;
+
+/** `run` over `items`, `size` at a time; results in the order of `items`. */
+async function settleInBatches<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+  const out: PromiseSettledResult<R>[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.allSettled(items.slice(i, i + size).map(run))));
+  return out;
+}
+
+/** The classic-search query for open PRs `login` reviewed, in the repos or orgs (classic search ORs repeated `repo:`/`org:`). Pure. */
+export function teammateReviewedClassicQuery(scope: { repos: string[] } | { orgs: string[] }, login: string): string {
+  const where = "repos" in scope ? scope.repos.map((r) => `repo:${r}`) : scope.orgs.map((o) => `org:${o}`);
+  return ["is:open is:pr", ...where, `reviewed-by:${login}`, "sort:updated-desc"].join(" ");
 }
 
 /** Hosts whose GraphQL has no `ISSUE_ADVANCED` search (an older Enterprise Server), for the app run. */
