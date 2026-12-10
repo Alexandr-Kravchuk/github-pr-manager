@@ -17338,6 +17338,10 @@ test("settings search: every section is on a real tab, every tab has a section",
       const pendingReviewer = mine({ reviewers: [{ login: "x", avatarUrl: "", reviewState: "pending" }] });
       assert.match(policy.mergeBlocker(pendingReviewer, agentOn()), /every requested reviewer/);
       assert.strictEqual(policy.mergeBlocker(pendingReviewer, agentOn({ scenarios: { merge: { requireAllReviewers: false } } })), null);
+      // As GitHub reports it: a pending request also sets awaitingReview. With the switch off it holds nothing.
+      const stillAsked = mine({ awaitingReview: true, reviewers: [{ login: "x", avatarUrl: "", reviewState: "pending" }, { login: "y", avatarUrl: "", reviewState: "approved" }] });
+      assert.match(policy.mergeBlocker(stillAsked, agentOn()), /reviewers/);
+      assert.strictEqual(policy.mergeBlocker(stillAsked, agentOn({ scenarios: { merge: { requireAllReviewers: false } } })), null);
       assert.match(policy.mergeBlocker(mine({ unresolvedThreads: 2 }), agentOn()), /2 unresolved threads/);
       assert.strictEqual(policy.mergeBlocker(mine({ unresolvedThreads: 2 }), agentOn({ scenarios: { merge: { requireThreadsResolved: false } } })), null);
       assert.match(policy.planJobs([mine({ isDraft: true })], agentOn(), noSessions).idle.get("PR_R"), /^Yours — draft/);

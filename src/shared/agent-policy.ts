@@ -211,7 +211,10 @@ export function mergeBlocker(pr: PullRequest, s: AgentSettings): string | null {
   if (pr.hasConflicts) return "Has conflicts";
   if (pr.ciState === "failure") return "CI is red";
   // The rest in the one order the Board's "With reviewers" card names them too (`MERGE_HOLDS`).
-  const hold = MERGE_HOLDS.find((h) => h.blocker && h.holds(pr));
+  // A pending review request holds the offer only while you ask every requested reviewer to answer:
+  // with that switch off GitHub's own readiness decides (creatio-playwright-tests#6509 waited on three
+  // requests GitHub didn't need, the switch off).
+  const hold = MERGE_HOLDS.find((h) => h.blocker && (h.key !== "reviewers" || m.requireAllReviewers) && h.holds(pr));
   if (hold?.blocker) return hold.blocker(pr);
   if (m.requireAllReviewers && pr.reviewers.some((r) => r.reviewState === "pending" || r.reviewState === "changes_requested")) return "Not every requested reviewer approved";
   const approvals = pr.reviewers.filter((r) => r.reviewState === "approved").length;
