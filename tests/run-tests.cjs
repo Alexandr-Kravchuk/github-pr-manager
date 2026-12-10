@@ -7473,6 +7473,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     assert.strictEqual(jira.jiraErrorDetail("\n  <html><body><h1>Bad gateway</h1></body></html>"), "");
     assert.strictEqual(jira.jiraErrorDetail("<HTML><HEAD><TITLE>\n 502  <b>Proxy</b> Error\n</TITLE>"), " — 502 Proxy Error");
     assert.strictEqual(jira.jiraErrorDetail('{"errorMessages":["Issue does not exist"]}'), ' — {"errorMessages":["Issue does not exist"]}');
+    assert.strictEqual(jira.jiraErrorDetail('<?xml version="1.0"?><html><head><title>Gateway Timeout</title></head></html>'), " — Gateway Timeout");
+    assert.strictEqual(jira.jiraErrorDetail("<!-- edge 7 --><html><head><title>Bad gateway</title></head></html>"), " — Bad gateway");
+    // An "<html" past the first 1000 characters of a non-markup body is text, not a page.
+    const late = "a".repeat(1000) + "<html><title>t</title>";
+    assert.strictEqual(jira.jiraErrorDetail(late), " — " + "a".repeat(200));
     assert.strictEqual(jira.jiraErrorDetail("x".repeat(300)), " — " + "x".repeat(200));
     assert.strictEqual(jira.jiraErrorDetail(""), "");
     assert.strictEqual(jira.jiraErrorDetail("   "), "");
