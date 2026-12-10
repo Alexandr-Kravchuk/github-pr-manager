@@ -2302,7 +2302,12 @@ export function createAgent(deps: AgentDeps): Agent {
     // A review whose workflow stopped before reviewing (a failed preflight)
     // ends like a review with nothing to post — and that one offers your
     // approval. Claude Code's own record of the workflow's end says which.
-    const workflowStopped = succeeded && (item.scenario === "review" || item.scenario === "rereview") ? reviewWorkflowStop(outcome.progress) : null;
+    const stoppedAt = succeeded && (item.scenario === "review" || item.scenario === "rereview") ? reviewWorkflowStop(outcome.progress) : null;
+    // Stopped at publish-failed over a review it recorded through the app's
+    // wrapper: the publish agent misread "recorded" as a failed write. What
+    // goes out is the app's to decide from the recorded plan, as after any
+    // review — not a failure (ai-instructions#643, twice).
+    const workflowStopped = stoppedAt?.reason === "publish-failed" && folder && recordedReview(readPlanText(folder.runDir)) ? null : stoppedAt;
     let publishNow = false;
     let pushNow = false;
     // Why the run-end thread check couldn't run, when it couldn't: the log tells it from "nothing held".
@@ -3955,6 +3960,11 @@ const WORKFLOW_OUTPUT_MAX = 1_000_000;
  * file it names — read only inside the session's own `tasks` folder. Null
  * when no workflow ended, when it ran through, or when the file can't be read.
  */
+/** The run's wrapper recorded a review event: what a review's publish step is for. */
+export function recordedReview(planText: string): boolean {
+  return readPlanLines(planText).some((step) => step.kind === "review");
+}
+
 export function reviewWorkflowStop(progress: RunProgress): WorkflowStop | null {
   const end = progress.workflowEnd;
   if (!end) return null;

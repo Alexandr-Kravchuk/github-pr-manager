@@ -12040,10 +12040,10 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       p = stream.applyStreamEvent(p, { type: "system", subtype: "task_notification", status: "completed", output_file: "/t/s/tasks/w.output", workflow_progress: [] });
       assert.deepStrictEqual(p.workflowEnd, { status: "completed", outputFile: "/t/s/tasks/w.output" });
       const aborted = JSON.stringify({ result: { mode: "pr", aborted: true, reason: "preflight-unverified", message: "Preflight command failed" } });
-      assert.deepStrictEqual(stream.workflowAbort("completed", aborted), { text: "the review workflow stopped at preflight-unverified: Preflight command failed", atPreflight: true });
+      assert.deepStrictEqual(stream.workflowAbort("completed", aborted), { text: "the review workflow stopped at preflight-unverified: Preflight command failed", atPreflight: true, reason: "preflight-unverified" });
       assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true } })), { text: "the review workflow stopped", atPreflight: false });
       // Past the preflight: the field says so, not the wording.
-      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", message: "stopped at preflight? no" } })), { text: "the review workflow stopped at publish-failed: stopped at preflight? no", atPreflight: false });
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", message: "stopped at preflight? no" } })), { text: "the review workflow stopped at publish-failed: stopped at preflight? no", atPreflight: false, reason: "publish-failed" });
       for (const text of [JSON.stringify({ result: { mode: "pr", posted: false } }), JSON.stringify({ result: { aborted: "yes" } }), "not json", "[]", null]) {
         assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
       }
@@ -14668,6 +14668,51 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
           f.agent.stop();
         }
       }
+    });
+
+    await atest("agent: a review whose workflow stopped at publish-failed over a review its wrapper recorded is a prepared review, not a failure (ai-instructions#643)", async () => {
+      const tmp = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wf-"));
+      const tasks = path.join(tmp, "proj", "s", "tasks");
+      nfsA.mkdirSync(tasks, { recursive: true });
+      const out = path.join(tasks, "w1.output");
+      nfsA.writeFileSync(out, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "publish-failed", message: "pr-review-publish.sh returned state RECORDED (id 0)" } }));
+      const replies = [];
+      const session = (record) => (c) => {
+        if (record) {
+          const outDir = c.args[c.args.indexOf("--add-dir") + 1];
+          const runDir = path.dirname(outDir);
+          const run = JSON.parse(nfsA.readFileSync(path.join(runDir, "run.json"), "utf8"));
+          const file = path.join(outDir, "review.json");
+          nfsA.writeFileSync(file, JSON.stringify({ event: "APPROVE", body: "Looks good", comments: [] }));
+          const r = spawnSync(process.execPath, [captureJs, runDir, "review", run.repo, String(run.number), file], { encoding: "utf8" });
+          if (r.status !== 0) throw new Error(r.stderr);
+          replies.push(JSON.parse(r.stdout));
+        }
+        emit(c, { type: "system", subtype: "init", session_id: "s" });
+        emit(c, { type: "system", subtype: "task_notification", task_id: "w1", status: "completed", output_file: out, workflow_progress: [] });
+        emit(c, { type: "result", subtype: "success", is_error: false, result: "Publish failed.\n\n```prd-result\n{\"summary\": \"Approve\", \"findings\": [], \"asks\": []}\n```" });
+        setImmediate(() => c.emit("exit", 0));
+      };
+      for (const [what, record, headline, state] of [
+        ["recorded", true, "Would post: approve", "needsYou"],
+        ["nothing recorded", false, "The review didn't finish", "error"],
+      ]) {
+        const f = agentFixture({ script: session(record), captureScript: captureJs, agent: { scenarios: { review: "shadow" } } });
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          await until(() => only(f).some((i) => i.state === "needsYou" || i.state === "error" || i.state === "done"));
+          const [item] = only(f);
+          assert.deepStrictEqual([item.headline, item.state], [headline, state], what);
+        } finally {
+          f.agent.stop();
+        }
+      }
+      // The wrapper answers like GitHub for the event: "RECORDED" read as a failed write.
+      assert.strictEqual(replies[0].state, "APPROVED");
+      const { captureReply } = require(captureJs);
+      assert.strictEqual(JSON.parse(captureReply({ kind: "review", event: "REQUEST_CHANGES", body: "b", comments: [] })).state, "CHANGES_REQUESTED");
+      assert.strictEqual(JSON.parse(captureReply({ kind: "review", event: "COMMENT", body: "b", comments: [] })).state, "COMMENTED");
+      assert.strictEqual(JSON.parse(captureReply({ kind: "reply", replyTo: 1, body: "b" })).state, undefined);
     });
 
     await atest("agent: an idle PR says how its head's run ended — at once, and never 'Running' with no run live", async () => {

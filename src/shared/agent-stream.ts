@@ -329,6 +329,8 @@ export interface WorkflowStop {
   text: string;
   /** It stopped at its preflight, so nothing was reviewed yet. */
   atPreflight: boolean;
+  /** The workflow's own reason code ("publish-failed", "preflight-…"), when it gave one. */
+  reason?: string;
 }
 
 export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
@@ -344,7 +346,11 @@ export function workflowAbort(status: string, outputText: string | null): Workfl
   if (!res || res.aborted !== true) return null;
   const reason = shorten(str(res.reason), 80);
   const message = shorten(str(res.message), 200);
-  return { text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`, atPreflight: str(res.reason).startsWith("preflight") };
+  return {
+    text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`,
+    atPreflight: str(res.reason).startsWith("preflight"),
+    ...(str(res.reason) ? { reason: str(res.reason) } : {}),
+  };
 }
 
 export function readUsage(info: Obj): UsageReading {

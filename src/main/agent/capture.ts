@@ -67,12 +67,22 @@ export function captureCall(run: CaptureRun, args: readonly string[]): { step: P
   return step.ok ? { step: step.value } : { error: step.error };
 }
 
-/** What the session reads back: shaped like the API's answer, and saying plainly that nothing was posted yet. */
+/** GitHub's state for a submitted review of each event. */
+const SUBMITTED_STATE: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
+
+/**
+ * What the session reads back: shaped like the API's answer to a submitted
+ * review, with a note that the app posts it. A review's state is the one
+ * GitHub would give its event: a "RECORDED" state with id 0 read to the
+ * review workflow's publish agent as a write that failed, and the workflow
+ * then stopped at publish-failed over a review it had recorded
+ * (ai-instructions#643, twice).
+ */
 export function captureReply(step: PublishStep): string {
-  const note = "Recorded by PR Dashboard for publishing: the app posts it after this session (in Shadow, once you press Publish). Nothing was posted from here.";
+  const note = "Accepted for publishing by PR Dashboard. Nothing was posted from here: the app posts it to GitHub after this session ends (in Shadow, once the user presses Publish). Treat this write as done — do not retry it or post another way.";
   if (step.kind === "resolve") return JSON.stringify({ data: { resolveReviewThread: { thread: { id: step.threadId, isResolved: true } } }, note });
   if (step.kind === "escalate") return JSON.stringify({ escalated: step.replyTo, note: "Handed back to the user: the app holds any reply to this thread and asks them." });
-  return JSON.stringify({ id: 0, state: step.kind === "review" ? "RECORDED" : undefined, note });
+  return JSON.stringify({ id: 0, state: step.kind === "review" ? (SUBMITTED_STATE[step.event] ?? "COMMENTED") : undefined, note });
 }
 
 function main(): void {
