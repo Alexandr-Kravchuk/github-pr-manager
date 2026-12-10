@@ -251,7 +251,10 @@ export async function applyActivity(
       // otherwise go unnoticed forever. This term reacts to `isResolved` alone,
       // so it isn't gated by `trackComments` and doesn't carry the
       // `!(isAuthor && pr.awaitingReview)` exception the gated term above does.
-      pr.needsAttention = isPassiveReviewed(pr)
+      // A PR listed only for a team request a teammate already answered
+      // (no role of its own) is as passive as one you reviewed: its red CI or
+      // open threads wait on others, not on you.
+      pr.needsAttention = isPassiveReviewed(pr) || pr.roles.length === 0
         ? pr.returnedToMe || pr.myReReviewDue
         : pr.roles.includes("reviewer") ||
           pr.returnedToMe ||

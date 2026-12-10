@@ -118,7 +118,7 @@ const SORT_LABELS: Record<SortKey, string> = {
  * the same exhaustiveness guarantee `notify.ts` gets from `_priorityIsExhaustive`,
  * with the label as the thing that must be supplied.
  *
- * Two labels per role: the short one fits four segments side by side, the long
+ * Two labels per role: the short one fits five segments side by side, the long
  * one carries the meaning and goes to `title` + `aria-label`, so the shortening
  * costs nothing to a screen reader or to someone who hovers.
  */
@@ -127,12 +127,14 @@ const ROLE_FILTER_LABELS: Record<RoleFilter, string> = {
   author: "Mine",
   reviewer: "To review",
   reviewed: "Reviewed",
+  team: "Team",
 };
 const ROLE_FILTER_TITLES: Record<RoleFilter, string> = {
   all: "All roles",
   author: "I'm the author",
   reviewer: "Waiting for my review",
   reviewed: "I already reviewed",
+  team: "Asked of my team — also after a teammate reviewed it",
 };
 const ROLE_FILTERS = Object.keys(ROLE_FILTER_LABELS) as RoleFilter[];
 
@@ -1248,7 +1250,7 @@ export function App() {
               </div>
 
               {/* Role is one exclusive choice, so it is a segmented switch rather
-                  than chips: four buttons in one bordered group read as "pick one"
+                  than chips: five buttons in one bordered group read as "pick one"
                   where separate chips would read as "combine these". It was a
                   <select> until the two clicks and the hidden labels made the one
                   filter you flip most often the slowest one to reach. */}

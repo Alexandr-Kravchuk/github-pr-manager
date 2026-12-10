@@ -235,6 +235,7 @@ export function toUpsourcePrs(
       reviewerRepliedAt: null,
       reviewRequestedAt: null,
       requestedOfMe: myRole === "reviewer",
+      teamRequests: [],
       issueKey: issueKeyOf(r.title, reviewId),
       issueSummary: null,
       parentKey: null,

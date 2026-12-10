@@ -1393,6 +1393,7 @@ function startApp(): void {
     toHostConfigs,
     statePath: seenStatePath(),
     ignoredStatePath: ignoredStatePath(),
+    teamRequestsPath: path.join(app.getPath("userData"), "team-requests.json"),
     appVersion: app.getVersion(),
     // No real Jira calls in fixture mode; the mock overrides below win anyway.
     enrichJira: isMockMode() ? undefined : buildJiraEnricher(loadSettings),

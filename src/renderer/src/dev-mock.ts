@@ -55,6 +55,7 @@ function pr(overrides: Partial<PullRequest>): PullRequest {
     changedFiles: 6,
     mergeMethods: { suggested: "squash", allowed: ["merge", "squash", "rebase"] },
     requestedOfMe: (overrides.roles ?? []).includes("reviewer"),
+    teamRequests: [],
     isCrossRepository: false,
     authorRepliedAt: null,
     reviewerRepliedAt: null,
@@ -216,6 +217,28 @@ const FIXTURES: Record<string, PullRequest[]> = {
   // Exercises the sort/filter/group work: reviewer requests (some untouched,
   // one returned-to-me), a nobody-reviewed-yet PR, and two PRs of one ticket.
   review: [
+    // The Team segment: one asked of your team now, one a teammate already
+    // reviewed — GitHub dropped the team's request, the poller remembered it.
+    pr({
+      title: "ENG-106649: Excel import — decide what happens to rows with errors",
+      repo: "acme/file-import",
+      number: 15,
+      issueKey: "ENG-106649",
+      roles: ["reviewer"],
+      teamRequests: ["acme/user-custom"],
+      author: { login: "teammate", avatarUrl: "https://avatars.githubusercontent.com/u/9919?v=4" },
+    }),
+    pr({
+      title: "ENG-106700: Import wizard keeps the column mapping between steps",
+      repo: "acme/file-import",
+      number: 16,
+      issueKey: "ENG-106700",
+      roles: [],
+      teamRequests: ["acme/user-custom"],
+      author: { login: "teammate", avatarUrl: "https://avatars.githubusercontent.com/u/9919?v=4" },
+      hasNoReviews: false,
+      reviewDecision: "CHANGES_REQUESTED",
+    }),
     // Muted PRs for the Ignored chip and its `only` half: one plain, one a
     // draft — an ignored draft is Ignored's alone, never Drafts'.
     pr({

@@ -49,7 +49,8 @@
  */
 
 import { ConfigError } from "../shared/config";
-import { fetchHost, RateLimitedError } from "../shared/github";
+import { fetchHost, RateLimitedError, sameTeamRequests, type TeamRequestMemory } from "../shared/github";
+import { loadTeamRequests, saveTeamRequests, type TeamRequestStore } from "./team-requests";
 import type { PollPlan } from "../shared/idle-gate";
 import { JIRA_ERROR_DETAIL_SEP } from "../shared/jira";
 import { applyIgnored } from "../shared/ignored";
@@ -78,6 +79,11 @@ export interface PollerOptions {
   statePath: string;
   /** Path of the "ignored" state store (hidden PRs). */
   ignoredStatePath: string;
+  /**
+   * Path of the remembered team review requests (`main/team-requests.ts`),
+   * kept across restarts. Omitted → they are remembered for the app run only.
+   */
+  teamRequestsPath?: string;
   /** Running app version, stamped into each snapshot. */
   appVersion: string;
   /** Called with each changed snapshot. */
@@ -570,11 +576,41 @@ export class Poller {
   private rebuildPending = false;
   private readonly firstReady: Promise<void>;
   private resolveFirst: () => void = () => {};
+  /** Remembered team review requests per host (`graphqlUrl`); loaded on first use. */
+  private teamRequests: TeamRequestStore | null = null;
 
   constructor(private readonly options: PollerOptions) {
     this.firstReady = new Promise<void>((resolve) => {
       this.resolveFirst = resolve;
     });
+  }
+
+  private teamStore(): TeamRequestStore {
+    if (this.teamRequests === null) {
+      const file = this.options.teamRequestsPath;
+      this.teamRequests = file ? loadTeamRequests(file) : {};
+    }
+    return this.teamRequests;
+  }
+
+  /**
+   * Keeps a host's team requests after a read, and writes them out only when
+   * their PRs or teams changed: `seenAt` moves on every read while a team
+   * request is open, and a write per poll buys nothing but the cap's order.
+   */
+  private rememberTeamRequests(graphqlUrl: string, memory: TeamRequestMemory | undefined): void {
+    if (!memory) return;
+    const store = this.teamStore();
+    const changed = !sameTeamRequests(store[graphqlUrl] ?? {}, memory);
+    store[graphqlUrl] = memory;
+    if (!changed) return;
+    const file = this.options.teamRequestsPath;
+    if (!file) return;
+    try {
+      saveTeamRequests(file, store);
+    } catch (e) {
+      this.options.log?.(`team requests: write failed: ${(e as Error).message}`);
+    }
   }
 
   start(): void {
@@ -853,7 +889,7 @@ export class Poller {
     }
 
     const results = await Promise.allSettled(
-      due.map((h) => (this.options.fetchHostFn ?? fetchHost)(h)),
+      due.map((h) => (this.options.fetchHostFn ?? fetchHost)(h, this.teamStore()[h.graphqlUrl] ?? {})),
     );
     const fetchedNow = new Date().toISOString();
     // A host's spacing counts from when its fetch ended: a wait to a budget's
@@ -864,6 +900,7 @@ export class Poller {
       const host = due[i];
       const prev = this.hostSlots.get(host.graphqlUrl);
       if (result.status === "fulfilled") {
+        this.rememberTeamRequests(host.graphqlUrl, result.value.teamRequests);
         const prs = result.value.pullRequests;
         const rateLimit = searchesHost(host) ? result.value.rateLimit : null;
         const prsHash = hostPrsHash(prs);
