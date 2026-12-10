@@ -1380,7 +1380,11 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `checkPreflight` / `preflightReadable` allow exactly: reading that one
   JSON file, reading inside a payload folder right under the run's temp
   folder, `node <helper> [--request-sha256 <64 hex>] < <request file>` and
-  `node <helper> --digest <payload folder>` — paths followed through links,
+  `node <helper> --digest <payload folder>`, and `node <helper>
+  --file-list-part <payload folder> <n>` (since creatio-development 1.7.236
+  the whole-diff Blocker hunt reads the helper's file list back this way;
+  refused, it planned on the Context agent's list, and on crt-file-import-app
+  #15 every run aborted with `review-failed`) — paths followed through links,
   any other `node` call refused. The request file is in the run's payload
   folder, or — since creatio-development 1.7.225, whose workflow writes it
   "to the system temp directory" as `creatio-preflight-<16 hex>.json` and

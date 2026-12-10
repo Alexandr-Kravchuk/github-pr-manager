@@ -12721,6 +12721,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         for (const cmd of [
           `node "${HELPER}" --digest "${TMP}/creatio-rereview-payload-AbC123"`,
           `node.exe "${HELPER}" --digest /c/T/prd-agent/r/tmp/creatio-rereview-payload-x`,
+          `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-AbC123" 0`,
+          `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-AbC123" 12`,
         ]) assert.deepStrictEqual(bash(kind, cmd), { allow: true }, `${kind}: ${cmd}`);
       }
 
@@ -12836,6 +12838,13 @@ test("settings search: every section is on a real tab, every tab has a section",
         `node "${HELPER}" --digest "C:/Users/me/AppData/Local/Temp/creatio-rereview-payload-x"`,
         `node "${HELPER}" --digest "${TMP}/creatio-rereview-payload-x" more`,
         `node "${HELPER}" --digest relative/creatio-rereview-payload-x`,
+        `node "${HELPER}" --file-list-part "${TMP}/other-dir" 0`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x/sub" 0`,
+        `node "${HELPER}" --file-list-part relative/creatio-rereview-payload-x 0`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x"`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" -1`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" 0 more`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" 0 > "${TMP}/x"`,
         // Where the stdin split and shellWords could read a command differently.
         `node "${HELPER}" \\< "C:/T/prd-agent/r/out/q.json"`,
         `node "${HELPER}" "<" "C:/T/prd-agent/r/out/q.json"`,
