@@ -495,6 +495,13 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
       case "merge": {
         const approved = pr?.reviewers.filter((r) => r.reviewState === "approved").map((r) => r.login) ?? [];
         now = `Ready to merge${approved.length > 0 ? ` — approved by ${approved.join(", ")}` : ""}${pr?.ciState === "success" ? ", CI green" : ""}.`;
+        // Minor points in an approval hold nothing; they are there to read, not to answer.
+        const minor = pr?.reviewNotes ?? [];
+        if (minor.length > 0) {
+          const n = minor.reduce((sum, f) => sum + f.points.length, 0);
+          now += ` ${minor.map((f) => f.login).join(", ")} left ${plural(n, "minor point")} — non-blocking.`;
+          read.findings = minor.flatMap((f) => f.points.map((p) => ({ severity: p.severity, text: p.text, where: "" })));
+        }
         // GitHub's say-so with no offer of the agent's (merge offers off, or not made yet):
         // there is no run to merge, so the button is GitHub's — a "merge" with no run id is refused.
         if (!item) {

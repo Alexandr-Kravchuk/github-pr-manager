@@ -663,9 +663,15 @@ export function mapPr(
   // (`readApproval`) and that the author hasn't marked read with 👀 since its
   // last edit: what the Board's "Approved with feedback" card lists.
   const reviewFeedback: ReviewFeedback[] = [];
+  // Approvals whose points are all Minors or Nits: nothing to mark read, only notes beside Merge.
+  const reviewNotes: ReviewFeedback[] = [];
   for (const r of pr.latestOpinionatedReviews.nodes) {
     if (r.state !== "APPROVED" || r.author?.__typename !== "User" || r.author.login === authorLogin) continue;
     const reading = readApproval(r.body);
+    if (reading.minorOnly) {
+      reviewNotes.push({ reviewId: r.id ?? null, login: r.author.login, url: r.url ?? null, submittedAt: r.submittedAt, updatedAt: r.updatedAt ?? null, ackBeforeEdit: false, points: reading.points, excerpt: reading.excerpt });
+      continue;
+    }
     if (!reading.feedback) continue;
     const authorEyes = (r.reactions?.nodes ?? []).filter((reaction) =>
       authorLogin != null && reaction.content === "EYES" &&
@@ -927,6 +933,7 @@ export function mapPr(
     hasUnaddressedComments,
     hasUnaddressedReviewFeedback,
     reviewFeedback,
+    ...(reviewNotes.length > 0 ? { reviewNotes } : {}),
     hasHumanApproval,
     hasConflicts,
     isBehindBase: pr.mergeStateStatus === "BEHIND",

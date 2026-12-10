@@ -951,6 +951,12 @@ export interface PullRequest {
    */
   reviewFeedback?: ReviewFeedback[];
   /**
+   * Approvals from creatio-code-review whose points are all Minors or Nits
+   * (`minorOnly` in `readApproval`): they hold nothing — the Merge card shows
+   * them as notes. Absent when there are none.
+   */
+  reviewNotes?: ReviewFeedback[];
+  /**
    * At least one non-bot reviewer's latest review is an approval. This is what
    * marks a PR "good to go" — a single human approve is enough, independent of
    * the host's branch-protection `reviewDecision` (which stays null/REVIEW_REQUIRED

@@ -2582,6 +2582,18 @@ const CREATIO_LENIENT =
   "Review mode: lenient re-review (verification of earlier threads and a Blocker hunt in the delta).\n\nRe-review round. I scanned the delta for objective Blockers such as crashes. With no remaining Blockers or Majors from either source, this round approves the PR as it stands.\n\n**Requirement Coverage**\n\nre-review round — coverage as per the first review\n\n<!-- creatio-code-review:meta v=1 mode=lenient rereview=auto plugin=creatio-development/1.7.195 -->\n<!-- creatio-code-review -->";
 const CREATIO_MINOR =
   "Review mode: full (six lenses).\n\nDecision: approve (minor issues). One low-confidence Major.\n\n### Other findings\n\n- **Major (low confidence)** `src/shared/agent-view.ts:566` - approvableRun picks the latest run by finishedAt.\n- **Minor** `src/main/agent/index.ts:1078` - the refusal has no main-process test.\n\n<details><summary>Checklist</summary>\n\n- Minor wording in a table that is folded away\n\n</details>\n\n<!-- creatio-code-review:meta v=1 mode=full -->\n<!-- creatio-code-review -->";
+test("approval body: a creatio-code-review approval with only Minors and Nits holds nothing — its points are notes (creatio-ui#4729)", () => {
+  const full = (text) => `Review mode: full (five lenses).\n\n${text}\n\n<!-- creatio-code-review:meta v=1 mode=full -->\n<!-- creatio-code-review -->`;
+  const r = af.readApproval(full("**Decision: approve (minor issues).** 1 non-blocking finding below.\n\n- **Minor** (medium confidence) `dialog.component.spec.ts:111` — brittle nine-level relative path.\n- **Nit** rename the helper"));
+  assert.deepStrictEqual([r.feedback, r.minorOnly], [false, true]);
+  assert.deepStrictEqual(r.points.map((p) => p.severity), ["minor", "minor"]);
+  // A low-confidence Major, a Major, a point with no severity: still feedback.
+  assert.strictEqual(af.readApproval(CREATIO_MINOR).feedback, true);
+  assert.strictEqual(af.readApproval(full("Decision: approve (minor issues). One low-confidence Major.\n\n- **Minor** x")).feedback, true);
+  assert.strictEqual(af.readApproval(full("Decision: approve.\n\n- **Minor** x\n- y without a severity")).feedback, true);
+  // Prose that isn't creatio-code-review's: feedback as before.
+  assert.strictEqual(af.readApproval("- **Minor** rename x").feedback, true);
+});
 test("approval body: the app's own approvals are nothing for the author — its one line and a signature, nothing more", () => {
   const sig = "🤖 Prepared by the PR agent (Claude Code) on my behalf. Reply here — I read every reply.";
   for (const line of [

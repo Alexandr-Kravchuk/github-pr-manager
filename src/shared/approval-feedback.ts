@@ -32,6 +32,11 @@ export interface ApprovalReading {
   points: FeedbackPoint[];
   /** The text as GitHub shows it, cut short: no hidden comments. */
   excerpt: string;
+  /**
+   * A creatio-code-review approval whose every point is a Minor or a Nit: no
+   * feedback that holds the merge, its points only notes to read beside it.
+   */
+  minorOnly?: boolean;
 }
 
 const PLAIN = /^(?:lgtm|looks good(?: to me)?|approved|approve|thanks|thank you|good job|nice work|ship it|✅|👍)$/;
@@ -46,11 +51,13 @@ const SIGNATURE_MAX = 300;
 /** GitHub caps a review body at 65,536 characters; nothing past that is read. */
 const BODY_MAX = 65_536;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/;
-const SEVERITY = /\b(blocker|major|minor)\b/i;
+const SEVERITY = /\b(blocker|major|minor|nit)\b/i;
 /** A point's leading label — "**Major (low confidence)**", "Minor:" — read off its text. */
-const LEADING_LABEL = /^\*{0,2}(blocker|major|minor)\b\s*(\([^)]*\))?\s*\*{0,2}\s*[:—–-]?\s*/i;
+const LEADING_LABEL = /^\*{0,2}(blocker|major|minor|nit)\b\s*(\([^)]*\))?\s*\*{0,2}\s*[:—–-]?\s*/i;
 /** creatio-code-review's own words for an approval that still lists points. */
 const CREATIO_HAS_POINTS = /approve \(minor issues\)|low-confidence major/i;
+/** A Major it let through at low confidence: a point to read before merging, whatever its list says. */
+const CREATIO_LOW_MAJOR = /low-confidence major/i;
 /**
  * …and for one with none. A positive sign, never a default. Two spellings:
  * "approve (no findings)", and since creatio-development 1.7.239
@@ -120,7 +127,9 @@ function point(line: string): FeedbackPoint {
   if (!m) return { severity: "note", text: clip(text.replace(/\*\*/g, ""), POINT_MAX) };
   const label = LEADING_LABEL.exec(text);
   const rest = label ? `${label[2] ? `${label[2].slice(1, -1)} — ` : ""}${text.slice(label[0].length)}` : text;
-  return { severity: m[1].toLowerCase() as FeedbackPoint["severity"], text: clip(rest.replace(/\*\*/g, "").trim(), POINT_MAX) };
+  // A Nit is the lightest point: it reads as a Minor.
+  const sev = m[1].toLowerCase() === "nit" ? "minor" : m[1].toLowerCase();
+  return { severity: sev as FeedbackPoint["severity"], text: clip(rest.replace(/\*\*/g, "").trim(), POINT_MAX) };
 }
 
 /**
@@ -154,7 +163,12 @@ export function readApproval(body: string | undefined): ApprovalReading {
       .slice(0, POINTS_MAX);
     const lenient = CREATIO_MODE.exec(raw.length > BODY_MAX ? raw.slice(0, BODY_MAX) : raw)?.[1] === "lenient";
     const clean = points.length === 0 && !CREATIO_HAS_POINTS.test(shown) && (lenient || CREATIO_NO_FINDINGS.test(shown));
-    return { feedback: !clean, points, excerpt };
+    if (clean) return { feedback: false, points, excerpt };
+    // Only Minors and Nits — every point names one, and no low-confidence
+    // Major rode along: the reviewer approved, nothing holds the merge. The
+    // points stay, shown beside Merge as notes (`reviewNotes`).
+    const minorOnly = points.length > 0 && points.every((p) => p.severity === "minor") && !CREATIO_LOW_MAJOR.test(shown);
+    return minorOnly ? { feedback: false, points, excerpt, minorOnly } : { feedback: true, points, excerpt };
   }
   return { feedback: true, points: [], excerpt };
 }
