@@ -261,7 +261,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
       method: "github",
       deleteBranch: true,
     },
-    selfReview: { mode: "on" },
+    // Off: a self-review usually doubles one done while working on the task (the SDLC flow), at a review's cost.
+    selfReview: { mode: "off" },
     driveCi: { mode: "on", maxAttempts: 2 },
     driveComments: { mode: "on" },
     reapprove: { mode: "on", askReviewers: true },

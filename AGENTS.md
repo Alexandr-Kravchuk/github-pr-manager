@@ -396,7 +396,13 @@ Three layers:
   (the Agent tab's defaults and bounds: off until switched on, then every
   scenario On — the settings the agent is run with day to day, so a fresh
   install works without a round of tuning; Shadow is a per-scenario choice
-  and a merge is only ever offered. Those defaults fill only settings with
+  and a merge is only ever offered. Self-review is the exception, Off: it
+  usually doubles the self-review done while working on the task (the SDLC
+  flow) at a review's cost. A drive a closed app cut short and
+  `recoverInterrupted` takes up again goes through `enqueueAsked` but is no
+  ask: its card reads "… again — the app closed while it ran" and its
+  `run/queued` says `asked: false, recovered: true`; an automatic self-review
+  is not taken up at all once self-reviews are off. Those defaults fill only settings with
   no agent saved at all: in saved ones a posting scenario's mode that is
   missing or unknown is Shadow (`validateAgent`), since falling back to On
   would post and approve under your name unchosen. Model and effort are per

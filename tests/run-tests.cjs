@@ -10111,7 +10111,8 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(a, cfg.validateAgent(undefined));
       assert.deepStrictEqual(a, ad.DEFAULT_AGENT_SETTINGS);
       // The settings the agent is run with day to day: a fresh install works without a round of tuning.
-      for (const k of ["review", "rereview", "selfReview", "driveCi", "driveComments", "reapprove"]) assert.strictEqual(a.scenarios[k].mode, "on", k);
+      for (const k of ["review", "rereview", "driveCi", "driveComments", "reapprove"]) assert.strictEqual(a.scenarios[k].mode, "on", k);
+      assert.strictEqual(a.scenarios.selfReview.mode, "off", "a self-review usually doubles the one done while working on the task");
       assert.strictEqual(a.scenarios.brief.mode, "on");
       assert.strictEqual(a.scenarios.merge.mode, "offer", "a merge waits for your click, always");
       assert.strictEqual(a.cloneMissing, true);
@@ -19028,7 +19029,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.ok(ad.DEFAULT_AGENT_TOOLS.drive.includes("Bash(twg *)"));
       const migrated = cfg.validateAgent({ permissions: { tools: { drive: ["Read"] }, toolsVersion: 2 } });
       assert.deepStrictEqual(migrated.permissions.tools.drive, ["Read", "Bash(twg *)"], "only what came after the version it was saved at");
-      assert.strictEqual(cfg.validateAgent(undefined).scenarios.selfReview.mode, "on");
+      assert.strictEqual(cfg.validateAgent(undefined).scenarios.selfReview.mode, "off", "self-reviews are off by default");
     });
 
     test("agent tools: a re-review reads Jira, so rereview lists twg; a list saved before gets it", () => {
@@ -21791,6 +21792,24 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
+    await atest("agent: an interrupted self-review the agent started itself isn't taken up again once self-reviews are off", async () => {
+      const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
+      const runId = "00000000-0000-4000-8000-0000000000d2";
+      const st = agentStore.emptyStore("2026-11-05");
+      st.items = [{ prId: "PR_R", prNumber: 7, repo: "a/b", url: "https://github.com/a/b/pull/7", title: "t", hostLabel: "GH", mode: "on", state: "working", headline: "h", queuedAt: "2026-11-05T00:00:00Z", runId, key: "PR_R|drive|aaa111|self", scenario: "drive", reasons: ["self"], sessionId: "11111111-1111-4111-8111-111111111111", worktree: home }];
+      agentStore.writeFileAtomic(path.join(home, "agent", "state.json"), JSON.stringify(st));
+      const g = agentFixture({ home, script: keepWorking, agent: { scenarios: { selfReview: { mode: "off" } } } });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state === "done");
+        await new Promise((r) => setTimeout(r, 50));
+        assert.ok(!only(g).some((i) => i.key.endsWith("|asked")), "not taken up again");
+        assert.ok(!only(g).some((i) => i.runId !== runId && i.scenario === "drive"), "no new self-review");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
     await atest("agent: an interrupted re-review over the threads only that starts over stays one — not a full re-review of a head that had its own", async () => {
       const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const runId = "00000000-0000-4000-8000-0000000000d2";
@@ -21807,7 +21826,9 @@ test("settings search: every section is on a real tab, every tab has a section",
         await until(() => g.children.length > 0);
         const again = only(g).find((i) => i.key === "PR_R|rereview|aaa111|asked");
         const queued = readLog(g).find((l) => l.event === "queued" && l.runId === again.runId);
-        assert.deepStrictEqual([again.threadsOnly, queued.detail, queued.data.rereview], [true, "Queued: re-review of your threads only (asked by you)", "threads"]);
+        assert.deepStrictEqual([again.threadsOnly, queued.detail, queued.data.rereview], [true, "Queued: re-review of your threads only again — the app closed while it ran", "threads"]);
+        assert.strictEqual(queued.data.asked, false, "taken up after a restart: nobody asked");
+        assert.strictEqual(queued.data.recovered, true);
         const rules = g.children[0].args[g.children[0].args.indexOf("--append-system-prompt") + 1];
         assert.ok(rules.includes(agentCore.THREADS_ONLY_RULE));
       } finally {

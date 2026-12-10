@@ -33,6 +33,7 @@ import {
   cardKey,
   cleanSelfReview,
   nothingToFix,
+  isSelfReviewOnly,
   isFeedbackOnly,
   keyHead,
   NO_CHECKOUT_WHY,
@@ -1070,9 +1071,14 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       const reasons = item.scenario === "drive" ? askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false) : item.reasons;
+      // A self-review the agent started on its own, with self-reviews switched off since: nothing to take up again.
+      if (item.scenario === "drive" && isSelfReviewOnly(reasons) && !item.key.endsWith("|asked") && s.scenarios.selfReview.mode === "off") {
+        void closeAs(item, item.headline);
+        continue;
+      }
       // Cut short while it cloned: your yes to the clone goes on with it, or it would be refused for the missing checkout.
       // A run over the threads only stays one: going on is not a new full re-review of a head that had its own.
-      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true));
+      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true), true);
       void closeAs(item, queued.ok ? AGENT_CLOSED.rerun : item.headline);
     }
   }
@@ -1301,7 +1307,12 @@ export function createAgent(deps: AgentDeps): Agent {
       ? `Your Claude session "${x.name}" is on this PR, paused in Claude Desktop — carry on there, or archive it first.`
       : `Your Claude session "${x.name}" is on this PR — carry on there, or end it first.`;
 
-  function newItem(job: Pick<AgentJob, "key" | "prId" | "prNumber" | "repo" | "url" | "scenario" | "mode" | "reasons" | "threadsOnly">, pr: PullRequest, headline: string): AgentItemRecord {
+  function newItem(
+    job: Pick<AgentJob, "key" | "prId" | "prNumber" | "repo" | "url" | "scenario" | "mode" | "reasons" | "threadsOnly">,
+    pr: PullRequest,
+    headline: string,
+    recovered = false,
+  ): AgentItemRecord {
     const item: AgentItemRecord = {
       runId: randomUUID(),
       key: job.key,
@@ -1329,7 +1340,9 @@ export function createAgent(deps: AgentDeps): Agent {
         ...(job.reasons ? { reasons: job.reasons } : {}),
         // A full re-review, or one over your threads only — the log tells them apart.
         ...(job.scenario === "rereview" ? { rereview: job.threadsOnly ? "threads" : "full" } : {}),
-        asked: job.key.endsWith("|asked"),
+        // A run the app took up again after it closed went through the asked path, yet nobody asked.
+        asked: job.key.endsWith("|asked") && !recovered,
+        ...(recovered ? { recovered: true } : {}),
         size: { additions: pr.additions, deletions: pr.deletions, files: pr.changedFiles },
       },
     });
@@ -3563,6 +3576,7 @@ export function createAgent(deps: AgentDeps): Agent {
     reasons?: string[],
     before?: string | null,
     from?: Pick<AgentItem, "brief" | "clone" | "threadsOnly" | "feedbackShown">,
+    recovered = false,
   ): AgentActionResult {
     if (store.data.items.some((i) => i.prId === pr.id && (i.state === "queued" || i.state === "working"))) {
       return { ok: false, error: "The agent is already on this PR." };
@@ -3598,7 +3612,9 @@ export function createAgent(deps: AgentDeps): Agent {
     const what =
       { brief: "a brief", rereview: threadsOnly ? "re-review of your threads only" : "re-review", drive: reasons?.includes("self") ? "self-review" : `drive — ${describeReasons(reasons ?? [])}` }[scenario as string] ?? "review";
     const others = store.data.items.filter((i) => i.state === "queued");
-    const item = newItem({ key, prId: pr.id, prNumber: pr.number, repo: pr.repo, url: pr.url, scenario, mode, reasons, threadsOnly }, pr, `Queued: ${what} (asked by you)`);
+    // Taken up again after the app closed under it (`recoverInterrupted`): nobody asked, so the card doesn't say so.
+    const headline = recovered ? `Queued: ${what} again — the app closed while it ran` : `Queued: ${what} (asked by you)`;
+    const item = newItem({ key, prId: pr.id, prNumber: pr.number, repo: pr.repo, url: pr.url, scenario, mode, reasons, threadsOnly }, pr, headline, recovered);
     // Dropped in front of a queued run: it takes that place.
     if (before) {
       const rank = rankBefore(others, before);
