@@ -85,16 +85,33 @@ export function PrBoard({
   // A refusal, with the PR it is about: shown on that PR's open card, where
   // the click was — at the top it read as a click that did nothing.
   const [notice, setNotice] = useState<{ text: string; prId: string | null } | null>(null);
+  // PRs whose approvals you marked read (👀 posted) while the snapshot still shows the feedback:
+  // the card would come back with Mark as read until the next poll. Shown as read until the
+  // snapshot agrees — or until it shows other feedback than the one marked.
+  const [marked, setMarked] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const stale = Object.keys(marked).filter((id) => {
+      const pr = all.find((p) => p.id === id);
+      return !pr || !pr.hasUnaddressedReviewFeedback || feedbackSig(pr) !== marked[id];
+    });
+    if (stale.length > 0) setMarked((m) => Object.fromEntries(Object.entries(m).filter(([id]) => !stale.includes(id))));
+  }, [all, marked]);
 
   if (!state) {
     return <div className="rounded-lg border border-line bg-surface/40 p-8 text-center text-sm text-fg-subtle">The PR agent isn&apos;t available here.</div>;
   }
-  const { entries, earlier, hiddenReady, aside } = explainBoard(prs, all, state, { today: todayKey(new Date()), idle: state.idle, orchestrated: state.orchestrated });
+  const asRead = (list: PullRequest[]) =>
+    Object.keys(marked).length === 0 ? list : list.map((p) => (marked[p.id] !== undefined ? { ...p, hasUnaddressedReviewFeedback: false, reviewFeedback: [] } : p));
+  const { entries, earlier, hiddenReady, aside } = explainBoard(asRead(prs), asRead(all), state, { today: todayKey(new Date()), idle: state.idle, orchestrated: state.orchestrated });
   const first = queueOrder(state.items.filter((i) => i.state === "queued"))[0]?.runId ?? null;
   const run: Run = async (action) => {
     const res = await act(action);
     const prId = "prId" in action ? action.prId : "runId" in action ? (state.items.find((i) => i.runId === action.runId)?.prId ?? null) : null;
     setNotice(res.ok ? null : { text: res.error, prId });
+    if (res.ok && action.type === "markFeedbackRead") {
+      const pr = all.find((p) => p.id === action.prId);
+      if (pr?.hasUnaddressedReviewFeedback) setMarked((m) => ({ ...m, [pr.id]: feedbackSig(pr) }));
+    }
     // An approval changes GitHub's state: read it again so the card moves now.
     // Mark as read either way: done, the card moves; refused for feedback the card didn't show yet, it shows it.
     if ((res.ok && (action.type === "approveAgain" || action.type === "approve")) || action.type === "markFeedbackRead") void window.api.refresh().catch(() => {});
@@ -1229,4 +1246,9 @@ function YourCall({ item, asks, canAnswer, run }: { item: AgentItem; asks: RunAs
       </div>
     </div>
   );
+}
+
+/** Which approvals a PR's feedback is, by review and version: a change means feedback you haven't marked read. */
+function feedbackSig(pr: PullRequest): string {
+  return (pr.reviewFeedback ?? []).map((f) => `${f.reviewId}@${f.updatedAt}`).join(",");
 }

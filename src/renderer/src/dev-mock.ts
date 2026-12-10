@@ -1178,12 +1178,14 @@ function settleMock(prs: readonly PullRequest[]): Pick<AgentState, "settling"> {
 }
 
 const agentListeners = new Set<(s: AgentState) => void>();
+/** PRs marked read whose feedback the next poll shows gone, as GitHub's would. */
+const readOnNextPoll = new Set<string>();
 let agentState: AgentState =
   mood === "agent"
     ? mockAgentState()
     : { enabled: false, items: [], running: [], idle: {}, runsToday: 0, perDay: 30, parallel: 2, heldUntil: null, headerChip: true, trayState: true, paused: false, quietUntil: null, acceptedUnchanged: 0, suggestOn: false };
 
-function mockAgentAction(action: AgentAction): { ok: true } | { ok: false; error: string } {
+async function mockAgentAction(action: AgentAction): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!agentState.enabled) return { ok: false, error: "The agent is off: switch it on in Settings > Agent." };
   const items = agentState.items.map((i) => ({ ...i }));
   const at = new Date().toISOString();
@@ -1222,7 +1224,9 @@ function mockAgentAction(action: AgentAction): { ok: true } | { ok: false; error
   if (action.type === "markFeedbackRead") {
     const pr = snapshot.pullRequests.find((p) => p.id === action.prId);
     if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
-    Object.assign(pr, { hasUnaddressedReviewFeedback: false, reviewFeedback: [], canBeMerged: !pr.isDraft && pr.ciState !== "failure" && !pr.hasConflicts });
+    // As in the app: the 👀 goes out (a moment), and only the next poll shows the feedback gone.
+    await new Promise((r) => setTimeout(r, 1500));
+    readOnNextPoll.add(pr.id);
     for (const l of agentListeners) l(agentState);
     return { ok: true };
   }
@@ -1337,6 +1341,13 @@ const snapshotListeners = new Set<(s: typeof snapshot) => void>();
 const api: PrManagerApi = {
   getDashboard: async () => ({ ok: true, snapshot }),
   refresh: async () => {
+    if (readOnNextPoll.size > 0) {
+      await new Promise((r) => setTimeout(r, 4000));
+      for (const p of snapshot.pullRequests) {
+        if (readOnNextPoll.has(p.id)) Object.assign(p, { hasUnaddressedReviewFeedback: false, reviewFeedback: [], canBeMerged: !p.isDraft && p.ciState !== "failure" && !p.hasConflicts });
+      }
+      readOnNextPoll.clear();
+    }
     const fresh = { ...snapshot, pullRequests: snapshot.pullRequests.map((p) => ({ ...p })) };
     for (const l of snapshotListeners) l(fresh);
     return { ok: true, snapshot: fresh };
