@@ -1412,18 +1412,22 @@ export async function fetchHost(
   );
 
   const fullById = new Map<string, RawPr>();
-  const readIds = async (list: string[]) => {
+  const chunksOf = (list: string[]) => {
     const chunks: string[][] = [];
     for (let i = 0; i < list.length; i += HYDRATE_CHUNK) chunks.push(list.slice(i, i + HYDRATE_CHUNK));
-    const hydrated = await Promise.all(chunks.map((chunk) => hydrate(host, chunk)));
-    for (const data of hydrated) {
-      readBudget(data);
-      // A null entry is a PR that went away (or out of reach) between the search
-      // and the read; dropping it is what the next search would do anyway.
-      for (const node of (data.hydrated as HydratedNodes | undefined) ?? []) {
-        if (isRawPr(node)) fullById.set(node.id, node);
-      }
+    return chunks;
+  };
+  const keepRead = (data: NonNullable<RawResponse["data"]>) => {
+    readBudget(data);
+    // A null entry is a PR that went away (or out of reach) between the search
+    // and the read; dropping it is what the next search would do anyway.
+    for (const node of (data.hydrated as HydratedNodes | undefined) ?? []) {
+      if (isRawPr(node)) fullById.set(node.id, node);
     }
+  };
+  const readIds = async (list: string[]) => {
+    const hydrated = await Promise.all(chunksOf(list).map((chunk) => hydrate(host, chunk)));
+    for (const data of hydrated) keepRead(data);
   };
 
   // Every distinct PR the searches found, read in full once. Unlike a failed
@@ -1436,15 +1440,15 @@ export async function fetchHost(
 
   // The remembered team requests no search listed, read apart and best-effort
   // like the team searches: a node GitHub refuses (SAML, an IP allow list)
-  // fails the whole read, and in the required one it would fail the host on
-  // every poll from then on. On a failure they are kept, unlisted this time.
-  const rememberedOnly = Object.keys(teamMemory).filter((id) => !searchIds.has(id));
-  let rememberedUnread = false;
-  try {
-    await readIds(rememberedOnly);
-  } catch (e) {
-    rememberedUnread = true;
-    console.warn(`[github] reading remembered team requests failed for "${host.label}": ${(e as Error).message}`);
+  // fails the whole `nodes(ids:)` read it is in, and in the required one it
+  // would fail the host on every poll from then on.
+  const { unread, refused } = await readRememberedTeamPrs(
+    Object.keys(teamMemory).filter((id) => !searchIds.has(id)),
+    async (chunk) => keepRead(await hydrate(host, chunk)),
+    HYDRATE_CHUNK,
+  );
+  if (unread.size > 0) {
+    console.warn(`[github] ${unread.size} remembered team request(s) could not be read for "${host.label}"`);
   }
 
   // Merge authored + reviewing, unioning roles.
@@ -1498,9 +1502,10 @@ export async function fetchHost(
   // closed, went out of reach or turned out yours is forgotten.
   // So is one of a repository the host no longer lists.
   for (const id of Object.keys(teamMemory)) {
-    if (rememberedUnread && !searchIds.has(id)) continue;
+    if (unread.has(id)) continue;
     const full = fullById.get(id);
     if (
+      refused.has(id) ||
       !full ||
       (full.state !== undefined && full.state !== "OPEN") ||
       isOwnLogin(full.author?.login) ||
@@ -1554,6 +1559,42 @@ export function rememberTeamRequests(
     .sort(([, a], [, b]) => (a.seenAt < b.seenAt ? 1 : a.seenAt > b.seenAt ? -1 : 0))
     .slice(0, MAX_REMEMBERED_TEAM_PRS);
   return Object.fromEntries([...Object.entries(out).filter(([id]) => foundIds.has(id)), ...older]);
+}
+
+/**
+ * Reads the remembered team PRs no search listed, chunk by chunk, each chunk
+ * on its own: a chunk that fails is read again one PR at a time, so one PR
+ * GitHub refuses unlists that PR alone. A PR whose own read fails while
+ * another of its chunk reads fine is `refused` — out of reach like a null
+ * node, and forgotten, or it would be tried on every poll for good. When every
+ * PR of a failed chunk fails alone too, nothing tells a refusal from a
+ * network fault: they are `unread`, kept and left unlisted this time.
+ */
+export async function readRememberedTeamPrs(
+  ids: string[],
+  read: (chunk: string[]) => Promise<void>,
+  chunkSize: number,
+): Promise<{ unread: Set<string>; refused: Set<string> }> {
+  const unread = new Set<string>();
+  const refused = new Set<string>();
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += chunkSize) chunks.push(ids.slice(i, i + chunkSize));
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        await read(chunk);
+        return;
+      } catch {
+        // Read again one by one, below.
+      }
+      const failed = (
+        await Promise.all(chunk.map((id) => read([id]).then(() => null, () => id)))
+      ).filter((id): id is string => id !== null);
+      const into = failed.length < chunk.length ? refused : unread;
+      for (const id of failed) into.add(id);
+    }),
+  );
+  return { unread, refused };
 }
 
 /** `memory` with only the teams in `teams`; a PR left with none is dropped. Pure. */

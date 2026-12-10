@@ -6369,6 +6369,90 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     assert.deepStrictEqual(result.teamRequests, remembered);
   });
 
+  // A stub host for the remembered-read tests: `/user/teams` answers `teams`
+  // (or HTTP 500 when null), every search is empty, and a hydrate that names
+  // a refused id answers GitHub's partial data plus a FORBIDDEN error.
+  async function fetchRemembered({ teams, pool, refusedIds = [] }, remembered) {
+    const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
+    const reads = [];
+    global.fetch = async (url, init) => {
+      if (url.includes("/user/teams")) {
+        if (teams === null) return { ok: false, status: 500, statusText: "Server Error", json: async () => ({}) };
+        const list = teams.map((slug) => ({ slug: slug.split("/")[1], organization: { login: slug.split("/")[0] } }));
+        return { ok: true, status: 200, statusText: "OK", json: async () => list };
+      }
+      const body = JSON.parse(init.body);
+      if (isHydrate(body)) {
+        reads.push(body.variables.ids);
+        const hit = body.variables.ids.filter((id) => refusedIds.includes(id));
+        if (hit.length > 0) {
+          return {
+            ok: true, status: 200, statusText: "OK",
+            json: async () => ({
+              data: {
+                rateLimit: { remaining: 4990, cost: 1, resetAt: "" },
+                hydrated: body.variables.ids.map((id) => (hit.includes(id) ? null : pool.find((pr) => pr.id === id) ?? null)),
+              },
+              errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement." }],
+            }),
+          };
+        }
+        return hydrateResponse(body, pool);
+      }
+      const alias = /\n  (\w+): search\(/.exec(body.query)[1];
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({ data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, viewer: { login: "me" }, [alias]: { nodes: [] } } }),
+      };
+    };
+    const result = await github.fetchHost({ label: "H", graphqlUrl, repos: ["a/b"], token: "t" }, remembered);
+    return { result, reads };
+  }
+
+  await atest("fetchHost: one remembered PR GitHub refuses unlists that PR alone, and is forgotten", async () => {
+    const seen = "2026-12-09T00:00:00Z";
+    const remembered = { PR_saml: { teams: ["a/t1"], seenAt: seen }, PR_ok: { teams: ["a/t1"], seenAt: seen } };
+    const { result, reads } = await fetchRemembered(
+      { teams: ["a/t1"], pool: [rawPr({ id: "PR_ok", state: "OPEN" })], refusedIds: ["PR_saml"] },
+      remembered,
+    );
+    assert.deepStrictEqual(result.pullRequests.map((p) => p.id), ["PR_ok"]);
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, ["a/t1"]);
+    assert.deepStrictEqual(Object.keys(result.teamRequests), ["PR_ok"], "the refused PR is out of reach: forgotten");
+    // The chunk failed, then each PR was read on its own.
+    assert.deepStrictEqual(reads[0].slice().sort(), ["PR_ok", "PR_saml"]);
+    assert.deepStrictEqual(reads.slice(1).map((ids) => ids.join()).sort(), ["PR_ok", "PR_saml"]);
+    assert.strictEqual(reads.length, 3);
+  });
+
+  await atest("fetchHost: a team list that can't be read keeps every remembered team request", async () => {
+    const remembered = { PR_t: { teams: ["a/t1", "a/t2"], seenAt: "2026-12-09T00:00:00Z" } };
+    const { result } = await fetchRemembered({ teams: null, pool: [rawPr({ id: "PR_t", state: "OPEN" })] }, remembered);
+    assert.deepStrictEqual(result.pullRequests.map((p) => p.id), ["PR_t"]);
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, ["a/t1", "a/t2"]);
+    assert.deepStrictEqual(result.teamRequests, remembered);
+  });
+
+  await atest("readRememberedTeamPrs: a chunk that fails is read PR by PR; refused vs unread", async () => {
+    const readOk = new Set();
+    const bad = new Set(["B"]);
+    const out = await github.readRememberedTeamPrs(
+      ["A", "B", "C"],
+      async (chunk) => {
+        if (chunk.some((id) => bad.has(id))) throw new Error("FORBIDDEN");
+        for (const id of chunk) readOk.add(id);
+      },
+      2,
+    );
+    assert.deepStrictEqual([...out.refused], ["B"]);
+    assert.deepStrictEqual([...out.unread], []);
+    assert.deepStrictEqual([...readOk].sort(), ["A", "C"]);
+    // Every PR of a chunk failing alone too: no telling a refusal from a fault.
+    const down = await github.readRememberedTeamPrs(["A", "B"], async () => { throw new Error("502"); }, 25);
+    assert.deepStrictEqual([...down.unread].sort(), ["A", "B"]);
+    assert.deepStrictEqual([...down.refused], []);
+  });
+
   await atest("fetchHost: your own PR found by a team search is not remembered", async () => {
     const own = rawPr({ id: "PR_own", author: { login: "me", avatarUrl: "" } });
     const { result } = await runFetchHost({ teams: ["a/t1"], team0: [own], authored: [own] });

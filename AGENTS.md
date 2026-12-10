@@ -84,7 +84,10 @@ Three layers:
   rest), reads the ones no search listed by id in a read of their own —
   best-effort like the team searches, since a node GitHub refuses (SAML, an IP
   allow list) fails a whole `nodes(ids:)` read and would otherwise fail the host
-  on every poll — lists such a PR with no role at all (passive for
+  on every poll; `readRememberedTeamPrs` reads a failed chunk again PR by PR,
+  forgets one that fails while others of its chunk read (`refused`) and keeps,
+  unlisted, a chunk that fails whole (`unread`) — lists such a PR with no role
+  at all (passive for
   `needsAttention`, like a PR you only reviewed), and forgets it once it
   closes, turns out yours or leaves the host's repos; a team you left goes
   once the team list was read (`keepTeams`). The poller keeps that memory per
