@@ -20006,6 +20006,68 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
+    await atest("agent restart: a drive the app's closing cut short goes on in its own session and worktree; its push place is rebuilt first and pushed only on your click", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+      nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+      const state = { commits: [] };
+      const f = agentFixture({ pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+      let again;
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.children.length > 0 && only(f)[0]?.state === "working");
+        const first = only(f)[0];
+        assert.strictEqual(first.scenario, "drive");
+        f.agent.stop();
+        assert.ok(only(f)[0].interrupted, "cut short by the app's closing");
+        listWorktree(commonDir, first.worktree);
+        // The fake git makes no folder; a real worktree is one.
+        nfsA.mkdirSync(first.worktree, { recursive: true });
+        again = agentFixture({ home: f.dir, pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+        again.agent.onSnapshot(again.snapshot);
+        await until(() => again.children.length > 0);
+        const args = again.children[0].args;
+        assert.ok(args.includes("--resume") && args.includes(first.sessionId), "its own session again");
+        assert.strictEqual(again.children[0].cwd, first.worktree, "in its own worktree");
+        const item = only(again).find((i) => i.runId === first.runId);
+        assert.ok(item, "the same run, not a new one");
+        assert.strictEqual(item.pushTo.recovered, true, "rebuilt before the session went on: pushed only on your click");
+        assert.ok(!only(again).some((i) => i.runId !== first.runId && i.scenario === "drive"), "no drive started over");
+      } finally {
+        f.agent.stop();
+        again?.agent.stop();
+      }
+    });
+
+    await atest("agent restart: a cut-short drive whose push place can't be rebuilt doesn't go on — it fails with why, and no session runs", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+      nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+      const state = { commits: [] };
+      const f = agentFixture({ pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+      let again;
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.children.length > 0 && only(f)[0]?.state === "working");
+        const first = only(f)[0];
+        f.agent.stop();
+        // The worktree is there, but the clone doesn't list it: nothing vouches for where it pushes.
+        nfsA.mkdirSync(first.worktree, { recursive: true });
+        again = agentFixture({ home: f.dir, pr: mine, script: keepWorking, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+        again.agent.onSnapshot(again.snapshot);
+        await until(() => only(again).find((i) => i.runId === first.runId)?.state === "error");
+        const item = only(again).find((i) => i.runId === first.runId);
+        assert.strictEqual(item.headline, "Couldn't take the drive up again after the restart");
+        assert.ok(!item.pushTo, "no push place");
+        assert.ok(!again.children.some((c) => c.args.includes("--resume")), "its session didn't go on");
+      } finally {
+        f.agent.stop();
+        again?.agent.stop();
+      }
+    });
+
     await atest("agent clone: a drive in the agent's own clone prefetches after the base fetch, and its push place is rebuilt after a restart", async () => {
       const A = "a".repeat(40);
       const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
