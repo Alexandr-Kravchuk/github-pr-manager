@@ -13860,6 +13860,24 @@ test("settings search: every section is on a real tab, every tab has a section",
       );
     });
 
+    if (process.platform !== "win32")
+      test("agent runner: the hook fails closed through a shell — a binary that can't start and a hook that fails give 2, an allow stays 0", () => {
+        const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-hookcmd-"));
+        try {
+          const script = (name, code) => {
+            const f = path.join(dir, name);
+            nfsA.writeFileSync(f, `process.exit(${code});\n`);
+            return f;
+          };
+          const status = (execPath, hook) => spawnSync("/bin/sh", ["-c", runner.hookCommand(execPath, hook, "review", "https://github.com/a/b/pull/7")], { stdio: "ignore" }).status;
+          assert.strictEqual(status(path.join(dir, "no-such-binary"), script("ok.js", 0)), 2, "can't start (127) → refused");
+          assert.strictEqual(status(process.execPath, script("ok.js", 0)), 0, "an allow stays an allow");
+          assert.strictEqual(status(process.execPath, script("crash.js", 1)), 2, "a crash → refused");
+        } finally {
+          nfsA.rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
     const fakeChild = () => {
       const c = new EventEmitter();
       c.stdin = new PassThrough();
