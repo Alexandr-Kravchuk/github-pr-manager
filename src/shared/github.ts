@@ -1616,7 +1616,7 @@ export const DROPPED_TEAM_SEARCH_MS = 10 * 60 * 1000;
 const droppedSearchAt = new Map<string, number>();
 /** A team bigger than this is an org-wide group, not a review team. */
 export const MAX_DROPPED_TEAM_SIZE = 30;
-/** At most this many `reviewed-by:` searches per round. */
+/** At most this many teammates are searched for per round. */
 export const MAX_DROPPED_SEARCHES = 30;
 
 /**
@@ -1675,8 +1675,8 @@ export function teamsReviewedFor(reviews: RawOnBehalfReviews | null | undefined,
  * team's request away the moment any member reviews, and no search finds a
  * request that is gone — but the member's review stays, and it says which
  * team it was made for (`onBehalfOf`, what GitHub's Reviewers box nests the
- * reviewer under). So: a `reviewed-by:<login>` search per teammate, each PR
- * with its latest reviews' teams. Your own PRs are left
+ * reviewer under). So: one advanced search for the open PRs any teammate
+ * reviewed, each with its latest reviews' teams. Your own PRs are left
  * out, as in the team searches. At most once per `DROPPED_TEAM_SEARCH_MS` per
  * host, whether it worked or not.
  */
@@ -1710,34 +1710,65 @@ async function findDroppedTeamRequests(
   }
   if (members.size === 0) return { found: [], budgets: [] };
 
-  // One request per teammate, like the main searches: GHE answered several
-  // `reviewed-by:` searches aliased into one request with a 502.
-  const QUERY = `query DroppedTeamRequests($q: String!) {
-  rateLimit { remaining cost resetAt limit }
-  teammateReviewed: search(query: $q, type: ISSUE, first: 25) {
-    nodes { ... on PullRequest { id author { login } latestReviews(first: 10) { nodes { onBehalfOf(first: 3) { nodes { combinedSlug } } } } } }
-  }
-}`;
   const logins = [...members].sort().slice(0, MAX_DROPPED_SEARCHES);
-  const settled = await Promise.allSettled(
-    logins.map((login) => postSearch(host, QUERY, { q: buildSearchQuery(repos, `reviewed-by:${login} sort:updated-desc`) })),
-  );
   const found: Array<{ id: string; team: string }> = [];
   const budgets: Array<NonNullable<RawResponse["data"]>> = [];
-  settled.forEach((result, i) => {
-    if (result.status === "rejected") {
-      console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
-      return;
-    }
-    budgets.push(result.value);
+  const collect = (data: NonNullable<RawResponse["data"]>) => {
+    budgets.push(data);
     const nodes =
-      (result.value.teammateReviewed as { nodes?: Array<{ id?: string; author?: { login?: string } | null; latestReviews?: RawOnBehalfReviews } | null> } | undefined)?.nodes ?? [];
+      (data.teammateReviewed as { nodes?: Array<{ id?: string; author?: { login?: string } | null; latestReviews?: RawOnBehalfReviews } | null> } | undefined)?.nodes ?? [];
     for (const n of nodes) {
       if (typeof n?.id !== "string" || n.author?.login?.toLowerCase() === viewerLogin.toLowerCase()) continue;
       for (const team of teamsReviewedFor(n.latestReviews, teams)) found.push({ id: n.id, team });
     }
+  };
+
+  // Every teammate in one search: advanced search takes `OR` (the classic one
+  // reads it as a word and finds nothing), its repos OR-ed as well.
+  if (!hostsWithoutAdvancedSearch.has(host.graphqlUrl)) {
+    try {
+      collect(await postSearch(host, droppedSearchQuery("ISSUE_ADVANCED", 100), { q: teammatesReviewedQuery(repos, logins) }));
+      return { found, budgets };
+    } catch (e) {
+      if (!/ISSUE_ADVANCED/.test((e as Error)?.message ?? "")) throw e;
+      hostsWithoutAdvancedSearch.add(host.graphqlUrl);
+    }
+  }
+  // A server without advanced search: one request per teammate, like the main
+  // searches (GHE answered such searches aliased into one request with a 502).
+  const settled = await Promise.allSettled(
+    logins.map((login) =>
+      postSearch(host, droppedSearchQuery("ISSUE", 25), { q: buildSearchQuery(repos, `reviewed-by:${login} sort:updated-desc`) }),
+    ),
+  );
+  settled.forEach((result, i) => {
+    if (result.status === "fulfilled") collect(result.value);
+    else console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
   });
   return { found, budgets };
+}
+
+/** Hosts whose GraphQL has no `ISSUE_ADVANCED` search (an older Enterprise Server), for the app run. */
+const hostsWithoutAdvancedSearch = new Set<string>();
+
+function droppedSearchQuery(type: "ISSUE" | "ISSUE_ADVANCED", first: number): string {
+  return `query DroppedTeamRequests($q: String!) {
+  rateLimit { remaining cost resetAt limit }
+  teammateReviewed: search(query: $q, type: ${type}, first: ${first}) {
+    nodes { ... on PullRequest { id author { login } latestReviews(first: 10) { nodes { onBehalfOf(first: 3) { nodes { combinedSlug } } } } } }
+  }
+}`;
+}
+
+/** The advanced-search query for open PRs any of `logins` reviewed, in any of `repos` (none: anywhere). Pure. */
+export function teammatesReviewedQuery(repos: string[], logins: string[]): string {
+  const anyOf = (terms: string[]) => (terms.length === 1 ? terms[0] : `(${terms.join(" OR ")})`);
+  return [
+    "is:pr is:open",
+    anyOf(logins.map((l) => `reviewed-by:${l}`)),
+    ...(repos.length > 0 ? [anyOf(repos.map((r) => `repo:${r}`))] : []),
+    "sort:updated-desc",
+  ].join(" ");
 }
 
 /** `memory` with only the teams in `teams`; a PR left with none is dropped. Pure. */
