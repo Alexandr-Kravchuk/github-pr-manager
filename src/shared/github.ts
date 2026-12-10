@@ -461,9 +461,9 @@ export interface HostFetchResult {
 export type TeamRequestMemory = Record<string, { teams: string[]; seenAt: string }>;
 
 /**
- * At most this many remembered team requests per host, the latest seen kept:
- * each is read by id every poll (~1.2 points), and a team in a busy org is
- * asked on far more PRs than anyone follows.
+ * At most this many remembered team requests per host that no search lists
+ * now, the latest seen kept: each is read by id every poll (~1.2 points), and
+ * a team in a busy org is asked on far more PRs than anyone follows.
  */
 export const MAX_REMEMBERED_TEAM_PRS = 50;
 
@@ -1272,10 +1272,14 @@ export async function fetchHost(
   // so we fall back to no team searches.
   const repoOrgs = new Set(host.repos.map((r) => r.split("/")[0]));
   let teamSlugs: string[] = [];
+  // Whether `teamSlugs` is the viewer's real list: only then are remembered
+  // requests of other teams (left, or of an org no longer configured) dropped.
+  let teamsKnown = false;
   try {
     teamSlugs = (await fetchViewerTeams(host)).filter(
       (slug) => allRepos || repoOrgs.has(slug.split("/")[0]),
     );
+    teamsKnown = true;
   } catch (e) {
     console.warn(`[github] team discovery failed for "${host.label}": ${(e as Error).message}`);
   }
@@ -1386,14 +1390,16 @@ export async function fetchHost(
     if (search?.nodes) nodesByAlias.set(spec.alias, search.nodes);
   });
 
-  const isOwnPr = (node: RawSearchPr) =>
-    viewerLogin != null && node.author?.login.toLowerCase() === viewerLogin.toLowerCase();
+  const isOwnLogin = (login: string | undefined) =>
+    viewerLogin != null && login?.toLowerCase() === (viewerLogin as string).toLowerCase();
+  const isOwnPr = (node: RawSearchPr) => isOwnLogin(node.author?.login);
 
   // The team requests found now, joined with those remembered from earlier
-  // reads. Your own PR is never remembered: a team asked of it is no review of
-  // yours. A failed team search finds nothing, and its remembered PRs stay.
+  // reads (minus teams you are no longer in, when the team list was read). Your
+  // own PR is never remembered: a team asked of it is no review of yours. A
+  // failed team search finds nothing, and its remembered PRs stay.
   const teamMemory = rememberTeamRequests(
-    rememberedTeams,
+    teamsKnown ? keepTeams(rememberedTeams, new Set(teamSlugs)) : rememberedTeams,
     specs.flatMap((spec) =>
       spec.team === undefined
         ? []
@@ -1405,29 +1411,40 @@ export async function fetchHost(
     new Date().toISOString(),
   );
 
-  // Every distinct PR the searches found, and every remembered team request,
-  // read in full once. Unlike a failed team search, a failed hydrate fails the
-  // host: the searches only say which PRs exist, and writing them out without
-  // their data would blank every card.
-  const ids = [
-    ...new Set([
-      ...specs.flatMap((spec) => (nodesByAlias.get(spec.alias) ?? []).filter(isSearchPr).map((n) => n.id)),
-      ...Object.keys(teamMemory),
-    ]),
-  ];
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += HYDRATE_CHUNK) chunks.push(ids.slice(i, i + HYDRATE_CHUNK));
-  const hydrated = await Promise.all(
-    chunks.map((chunk) => hydrate(host, chunk)),
-  );
   const fullById = new Map<string, RawPr>();
-  for (const data of hydrated) {
-    readBudget(data);
-    // A null entry is a PR that went away (or out of reach) between the search
-    // and the read; dropping it is what the next search would do anyway.
-    for (const node of (data.hydrated as HydratedNodes | undefined) ?? []) {
-      if (isRawPr(node)) fullById.set(node.id, node);
+  const readIds = async (list: string[]) => {
+    const chunks: string[][] = [];
+    for (let i = 0; i < list.length; i += HYDRATE_CHUNK) chunks.push(list.slice(i, i + HYDRATE_CHUNK));
+    const hydrated = await Promise.all(chunks.map((chunk) => hydrate(host, chunk)));
+    for (const data of hydrated) {
+      readBudget(data);
+      // A null entry is a PR that went away (or out of reach) between the search
+      // and the read; dropping it is what the next search would do anyway.
+      for (const node of (data.hydrated as HydratedNodes | undefined) ?? []) {
+        if (isRawPr(node)) fullById.set(node.id, node);
+      }
     }
+  };
+
+  // Every distinct PR the searches found, read in full once. Unlike a failed
+  // team search, a failed hydrate fails the host: the searches only say which
+  // PRs exist, and writing them out without their data would blank every card.
+  const searchIds = new Set(
+    specs.flatMap((spec) => (nodesByAlias.get(spec.alias) ?? []).filter(isSearchPr).map((n) => n.id)),
+  );
+  await readIds([...searchIds]);
+
+  // The remembered team requests no search listed, read apart and best-effort
+  // like the team searches: a node GitHub refuses (SAML, an IP allow list)
+  // fails the whole read, and in the required one it would fail the host on
+  // every poll from then on. On a failure they are kept, unlisted this time.
+  const rememberedOnly = Object.keys(teamMemory).filter((id) => !searchIds.has(id));
+  let rememberedUnread = false;
+  try {
+    await readIds(rememberedOnly);
+  } catch (e) {
+    rememberedUnread = true;
+    console.warn(`[github] reading remembered team requests failed for "${host.label}": ${(e as Error).message}`);
   }
 
   // Merge authored + reviewing, unioning roles.
@@ -1479,11 +1496,16 @@ export async function fetchHost(
   // A remembered team request no search lists any more — a teammate reviewed
   // it — is listed with no role of its own, under the `Team` segment. One that
   // closed, went out of reach or turned out yours is forgotten.
+  // So is one of a repository the host no longer lists.
   for (const id of Object.keys(teamMemory)) {
+    if (rememberedUnread && !searchIds.has(id)) continue;
     const full = fullById.get(id);
-    const me = viewerLogin as string | null;
-    const ownPr = me != null && full?.author?.login.toLowerCase() === me.toLowerCase();
-    if (!full || (full.state !== undefined && full.state !== "OPEN") || ownPr) {
+    if (
+      !full ||
+      (full.state !== undefined && full.state !== "OPEN") ||
+      isOwnLogin(full.author?.login) ||
+      (!allRepos && !host.repos.includes(full.repository.nameWithOwner))
+    ) {
       delete teamMemory[id];
       continue;
     }
@@ -1508,8 +1530,10 @@ export async function fetchHost(
 }
 
 /**
- * `remembered` with `found` added (each PR's teams joined, `seenAt` = `now`),
- * trimmed to the `MAX_REMEMBERED_TEAM_PRS` seen last. Pure; a new object.
+ * `remembered` with `found` added (each PR's teams joined, `seenAt` = `now`).
+ * Every PR found now is kept; of the rest, the `MAX_REMEMBERED_TEAM_PRS` seen
+ * last — a cap over all of them would drop PRs a search lists right now
+ * whenever the searches find more. Pure; a new object.
  */
 export function rememberTeamRequests(
   remembered: TeamRequestMemory,
@@ -1524,10 +1548,29 @@ export function rememberTeamRequests(
     entry.seenAt = now;
     out[id] = entry;
   }
-  const kept = Object.entries(out)
+  const foundIds = new Set(found.map((f) => f.id));
+  const older = Object.entries(out)
+    .filter(([id]) => !foundIds.has(id))
     .sort(([, a], [, b]) => (a.seenAt < b.seenAt ? 1 : a.seenAt > b.seenAt ? -1 : 0))
     .slice(0, MAX_REMEMBERED_TEAM_PRS);
-  return Object.fromEntries(kept);
+  return Object.fromEntries([...Object.entries(out).filter(([id]) => foundIds.has(id)), ...older]);
+}
+
+/** `memory` with only the teams in `teams`; a PR left with none is dropped. Pure. */
+export function keepTeams(memory: TeamRequestMemory, teams: ReadonlySet<string>): TeamRequestMemory {
+  const out: TeamRequestMemory = {};
+  for (const [id, entry] of Object.entries(memory)) {
+    const kept = entry.teams.filter((t) => teams.has(t));
+    if (kept.length > 0) out[id] = { teams: kept, seenAt: entry.seenAt };
+  }
+  return out;
+}
+
+/** Whether two memories name the same PRs and teams — `seenAt` aside, which moves every read. */
+export function sameTeamRequests(a: TeamRequestMemory, b: TeamRequestMemory): boolean {
+  const key = (m: TeamRequestMemory) =>
+    JSON.stringify(Object.keys(m).sort().map((id) => [id, m[id].teams]));
+  return key(a) === key(b);
 }
 
 /**

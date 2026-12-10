@@ -80,11 +80,16 @@ Three layers:
   aside — and overlaps the others. GitHub drops a team's request, and the PR
   from `team-review-requested:`, the moment any member reviews, so
   `fetchHost` takes the host's remembered requests (`TeamRequestMemory`, PR id
-  → teams, the latest `MAX_REMEMBERED_TEAM_PRS` seen), reads them by id beside
-  the searches' PRs, lists one no search found with no role at all (passive
-  for `needsAttention`, like a PR you only reviewed) and forgets it once it
-  closes; the poller keeps that memory per host in
-  `userData/team-requests.json` (`main/team-requests.ts`)),
+  → teams; every PR found now plus the latest `MAX_REMEMBERED_TEAM_PRS` of the
+  rest), reads the ones no search listed by id in a read of their own —
+  best-effort like the team searches, since a node GitHub refuses (SAML, an IP
+  allow list) fails a whole `nodes(ids:)` read and would otherwise fail the host
+  on every poll — lists such a PR with no role at all (passive for
+  `needsAttention`, like a PR you only reviewed), and forgets it once it
+  closes, turns out yours or leaves the host's repos; a team you left goes
+  once the team list was read (`keepTeams`). The poller keeps that memory per
+  host in `userData/team-requests.json` (`main/team-requests.ts`), rewritten
+  only when its PRs or teams change (`sameTeamRequests`), not for `seenAt`),
   `issue-key.ts` (the Jira issue-link builder used by `PrCard.tsx`),
   `hotkeys.ts` (the F5 refresh
   decision and the forced-refresh cooldown shared with CmdOrCtrl+R and the

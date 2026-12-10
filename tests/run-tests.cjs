@@ -4773,11 +4773,14 @@ const ROLE_MIXED = [
   ...REVIEW_DUE,
   mkPr({ roles: ["author", "reviewed"], hostLabel: "GHE", title: "mine, replied" }),
   mkPr({ roles: ["reviewed"], myReReviewDue: true, isDraft: true, title: "draft re-review due" }),
+  mkPr({ roles: [], teamRequests: ["o/x"], title: "team, answered" }),
+  mkPr({ roles: ["reviewer"], teamRequests: ["o/x"], isDraft: true, title: "team draft" }),
+  mkPr({ roles: ["reviewed"], teamRequests: ["o/x"], viewerApproved: true, title: "team, I approved" }),
 ];
 for (const [i, state] of FACET_STATES.entries()) {
   test(`roleFacetCounts equals filterPrs under each role [state ${i}]`, () => {
     const counts = prFilter.roleFacetCounts(ROLE_MIXED, state);
-    for (const role of ["all", "author", "reviewer", "reviewed"]) {
+    for (const role of ["all", "author", "reviewer", "reviewed", "team"]) {
       assert.strictEqual(counts[role], prFilter.filterPrs(ROLE_MIXED, { ...state, role }).length);
     }
   });
@@ -6318,6 +6321,54 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     assert.deepStrictEqual(result.teamRequests, {});
   });
 
+  await atest("fetchHost: a remembered team request of a repo the host no longer lists is forgotten", async () => {
+    const remembered = { PR_x: { teams: ["a/t1"], seenAt: "2026-12-09T00:00:00Z" } };
+    const elsewhere = rawPr({ id: "PR_x", state: "OPEN", repository: { nameWithOwner: "a/other", defaultBranchRef: { name: "main" } } });
+    const { result } = await runFetchHost({ teams: ["a/t1"], extra: [elsewhere] }, {}, remembered);
+    assert.deepStrictEqual(result.pullRequests, []);
+    assert.deepStrictEqual(result.teamRequests, {});
+  });
+
+  await atest("fetchHost: a team you left is dropped from the memory once the team list is read", async () => {
+    const remembered = { PR_t: { teams: ["a/left", "a/t1"], seenAt: "2026-12-09T00:00:00Z" }, PR_l: { teams: ["a/left"], seenAt: "2026-12-09T00:00:00Z" } };
+    const { result } = await runFetchHost({ teams: ["a/t1"], extra: [rawPr({ id: "PR_t", state: "OPEN" }), rawPr({ id: "PR_l", state: "OPEN" })] }, {}, remembered);
+    assert.deepStrictEqual(result.pullRequests.map((p) => p.id), ["PR_t"]);
+    assert.deepStrictEqual(result.pullRequests[0].teamRequests, ["a/t1"]);
+    assert.deepStrictEqual(Object.keys(result.teamRequests), ["PR_t"]);
+  });
+
+  await atest("fetchHost: a remembered PR GitHub refuses to read keeps the host up and stays remembered", async () => {
+    const graphqlUrl = `https://api.stub${++hostSeq}.test/graphql`;
+    const remembered = { PR_saml: { teams: ["a/t1"], seenAt: "2026-12-09T00:00:00Z" } };
+    const mine = rawPr({ id: "PR_a", author: { login: "me", avatarUrl: "" } });
+    global.fetch = async (url, init) => {
+      if (url.includes("/user/teams")) {
+        return { ok: true, status: 200, statusText: "OK", json: async () => [{ slug: "t1", organization: { login: "a" } }] };
+      }
+      const body = JSON.parse(init.body);
+      if (isHydrate(body)) {
+        if (body.variables.ids.includes("PR_saml")) {
+          return {
+            ok: true, status: 200, statusText: "OK",
+            json: async () => ({
+              data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, hydrated: [null] },
+              errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement." }],
+            }),
+          };
+        }
+        return hydrateResponse(body, [mine]);
+      }
+      const alias = /\n  (\w+): search\(/.exec(body.query)[1];
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => ({ data: { rateLimit: { remaining: 4990, cost: 1, resetAt: "" }, viewer: { login: "me" }, [alias]: { nodes: alias === "authored" ? [mine] : [] } } }),
+      };
+    };
+    const result = await github.fetchHost({ label: "H", graphqlUrl, repos: ["a/b"], token: "t" }, remembered);
+    assert.deepStrictEqual(result.pullRequests.map((p) => p.id), ["PR_a"]);
+    assert.deepStrictEqual(result.teamRequests, remembered);
+  });
+
   await atest("fetchHost: your own PR found by a team search is not remembered", async () => {
     const own = rawPr({ id: "PR_own", author: { login: "me", avatarUrl: "" } });
     const { result } = await runFetchHost({ teams: ["a/t1"], team0: [own], authored: [own] });
@@ -6341,6 +6392,20 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const kept = github.rememberTeamRequests(many, [], now);
     assert.strictEqual(Object.keys(kept).length, github.MAX_REMEMBERED_TEAM_PRS);
     assert.ok(!("P0" in kept) && `P${github.MAX_REMEMBERED_TEAM_PRS + 4}` in kept, "the oldest seen go first");
+    // Every PR a search finds now stays, however many: the cap is for the rest.
+    const found = Array.from({ length: github.MAX_REMEMBERED_TEAM_PRS + 10 }, (_, i) => ({ id: `F${i}`, team: "o/x" }));
+    const all = github.rememberTeamRequests(many, found, now);
+    assert.strictEqual(Object.keys(all).length, 2 * github.MAX_REMEMBERED_TEAM_PRS + 10);
+    assert.ok(found.every((f) => f.id in all));
+  });
+
+  await atest("keepTeams / sameTeamRequests: teams you left go, and seenAt alone is no change", () => {
+    assert.deepStrictEqual(
+      github.keepTeams({ A: { teams: ["o/a", "o/b"], seenAt: "t" }, B: { teams: ["o/b"], seenAt: "t" } }, new Set(["o/a"])),
+      { A: { teams: ["o/a"], seenAt: "t" } },
+    );
+    assert.strictEqual(github.sameTeamRequests({ A: { teams: ["o/a"], seenAt: "1" } }, { A: { teams: ["o/a"], seenAt: "2" } }), true);
+    assert.strictEqual(github.sameTeamRequests({ A: { teams: ["o/a"], seenAt: "1" } }, { A: { teams: ["o/b"], seenAt: "1" } }), false);
   });
 
   await atest("fetchHost: searchLimit sets each search's page size", async () => {
@@ -8268,6 +8333,56 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     second.stop();
     assert.deepStrictEqual(seen[2], memory, "read back from disk after a restart");
     assert.deepStrictEqual(teamRequests.loadTeamRequests(file), { [url]: memory });
+
+    // A read that only moves `seenAt` writes nothing; a failed read keeps the memory.
+    let restamped = { PR_t: { teams: ["a/t1"], seenAt: "2026-12-10T09:00:00Z" } };
+    let fail = false;
+    const third = new poller.Poller(opts(async (_h, remembered) => {
+      seen.push(remembered);
+      if (fail) throw new Error("boom");
+      return { ...answer, teamRequests: restamped };
+    }));
+    await third.refresh(); // loads the file: same PRs and teams as on disk
+    fsSync.rmSync(file);
+    restamped = { PR_t: { teams: ["a/t1"], seenAt: "2026-12-10T09:05:00Z" } };
+    await third.refresh();
+    assert.strictEqual(fsSync.existsSync(file), false, "seenAt alone is not written");
+    fail = true;
+    await third.refresh();
+    fail = false;
+    await third.refresh();
+    third.stop();
+    assert.deepStrictEqual(seen[seen.length - 1], restamped, "a failed read leaves the memory as it was");
+    fsSync.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await atest("Poller: a team-request file that can't be written is logged, the poll goes on", async () => {
+    const fsSync = require("node:fs");
+    const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), "prd-team-"));
+    const blocker = path.join(dir, "not-a-folder");
+    fsSync.writeFileSync(blocker, "x");
+    const lines = [];
+    const url = "https://api.github.com/graphql";
+    const p = new poller.Poller({
+      loadSettings: () => ({ pollIntervalSeconds: 60, hosts: [{ label: "GH", graphqlUrl: url, repos: ["a/b"] }], staleAfterDays: 30 }),
+      toHostConfigs: () => [{ label: "GH", graphqlUrl: url, repos: ["a/b"], token: "t" }],
+      statePath: path.join(dir, "seen.json"),
+      ignoredStatePath: path.join(dir, "ignored.json"),
+      teamRequestsPath: path.join(blocker, "team-requests.json"),
+      appVersion: "test",
+      onSnapshot: () => {},
+      onConfigError: () => {},
+      log: (line) => lines.push(line),
+      fetchHostFn: async () => ({
+        pullRequests: [],
+        rateLimit: { hostLabel: "GH", remaining: 5000, cost: 1, resetAt: "" },
+        teamRequests: { PR_t: { teams: ["a/t1"], seenAt: "t" } },
+      }),
+    });
+    await p.refresh();
+    p.stop();
+    assert.ok(lines.some((l) => l.startsWith("team requests: write failed")), lines.join("\n"));
+    assert.ok(p.getSnapshot(), "the snapshot still went out");
     fsSync.rmSync(dir, { recursive: true, force: true });
   });
 

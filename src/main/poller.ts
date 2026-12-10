@@ -49,7 +49,7 @@
  */
 
 import { ConfigError } from "../shared/config";
-import { fetchHost, RateLimitedError, type TeamRequestMemory } from "../shared/github";
+import { fetchHost, RateLimitedError, sameTeamRequests, type TeamRequestMemory } from "../shared/github";
 import { loadTeamRequests, saveTeamRequests, type TeamRequestStore } from "./team-requests";
 import type { PollPlan } from "../shared/idle-gate";
 import { JIRA_ERROR_DETAIL_SEP } from "../shared/jira";
@@ -593,12 +593,17 @@ export class Poller {
     return this.teamRequests;
   }
 
-  /** Keeps a host's team requests after a read, and writes them out only when they changed. */
+  /**
+   * Keeps a host's team requests after a read, and writes them out only when
+   * their PRs or teams changed: `seenAt` moves on every read while a team
+   * request is open, and a write per poll buys nothing but the cap's order.
+   */
   private rememberTeamRequests(graphqlUrl: string, memory: TeamRequestMemory | undefined): void {
     if (!memory) return;
     const store = this.teamStore();
-    if (JSON.stringify(store[graphqlUrl] ?? {}) === JSON.stringify(memory)) return;
+    const changed = !sameTeamRequests(store[graphqlUrl] ?? {}, memory);
     store[graphqlUrl] = memory;
+    if (!changed) return;
     const file = this.options.teamRequestsPath;
     if (!file) return;
     try {
