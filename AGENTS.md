@@ -537,8 +537,8 @@ already has keeps the ledger's reason
   in its own session and worktree like a review (`recoverInterrupted`):
   its start rebuilds `pushTo` with `recoverPushTo` before the session runs
   again, so it is `recovered` and pushed only on your click; one whose
-  place can't be rebuilt fails with why ("Couldn't take the drive up again
-  after the restart"), one with no checkout recorded starts over as before.
+  place can't be rebuilt (`not-resumed` in the log) and one with no
+  checkout recorded start over as a new run, as before.
   While its worktree is still there,
   `recoverDrives` (and a followed turn) rebuild `pushTo` from the clone's
   side — the worktree's git folder from `<commonDir>/worktrees/*/gitdir`,
