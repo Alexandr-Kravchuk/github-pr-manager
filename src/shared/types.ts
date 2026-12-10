@@ -1263,6 +1263,12 @@ export interface AgentItem {
   /** Your answer to its question, queued: the next run continues the session with it. */
   answer?: string;
   /**
+   * The run in flight goes on with your answer: a new head doesn't stop it
+   * (`stopMovedRuns`). On disk so a run a restart left running keeps it when
+   * it is taken up again (`reattach`); cleared at the run's end.
+   */
+  answeredRun?: boolean;
+  /**
    * An older release's brief questions for the author, which went into the
    * review's prompt. No longer read: they had the review session check the
    * code itself beside its workflow. Kept so a state.json that has it loads.

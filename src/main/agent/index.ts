@@ -2102,9 +2102,10 @@ export function createAgent(deps: AgentDeps): Agent {
     // What an earlier run of this item showed (Resume, an answer) gives way to this run's.
     // Read before it goes: a session going on after Claude's usage limit is told to take its workflow up from its cache.
     const afterLimit = resume !== null && item.afterLimit === true;
-    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow"] as const) delete item[k];
+    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow", "answeredRun"] as const) delete item[k];
     const answer = item.answer;
     item.answer = undefined;
+    if (answer) item.answeredRun = true;
     if (!resume) item.checkout = checkout ?? undefined;
     void store.save();
     changed();
@@ -2385,7 +2386,8 @@ export function createAgent(deps: AgentDeps): Agent {
    */
   async function reattach(item: AgentItemRecord): Promise<void> {
     attaching.add(item.runId);
-    const entry = newEntry();
+    // Going on with your answer before the restart: a new head still doesn't stop it.
+    const entry = newEntry(item.answeredRun ? { answered: true } : {});
     // Set once the run is the app's again; until then nothing it reads is told.
     let listen: ((p: RunProgress) => void) | null = null;
     let attached: Awaited<ReturnType<typeof attachDetached>> = null;
@@ -2522,6 +2524,8 @@ export function createAgent(deps: AgentDeps): Agent {
       pr = snapshotPr(item.prId);
       all = loadAll() ?? all;
     }
+    // Its session has ended: nothing in flight carries your answer any more.
+    delete item.answeredRun;
     if (!all) {
       // Its session has ended: going on in it later is safe.
       markInterrupted(item, stamp(), "the settings couldn't be read after the restart");

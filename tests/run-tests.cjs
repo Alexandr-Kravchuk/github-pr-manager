@@ -21616,6 +21616,39 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: a run going on with your answer, left running by a restart, is taken up still carrying it — a new head doesn't stop it; one without an answer stops", async () => {
+      for (const answered of [true, false]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const { runId } = only(f)[0];
+        w.out({ type: "system", subtype: "init", session_id: "s" });
+        f.agent.stop({ keepRuns: true });
+        // As run() leaves it when it goes on with your answer (asserted in the answer test).
+        const file = path.join(f.dir, "agent", "state.json");
+        const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+        if (answered) state.items.find((i) => i.runId === runId).answeredRun = true;
+        nfsA.writeFileSync(file, JSON.stringify(state));
+        const first = w.procs[0];
+        const killAsked = () => nfsA.readdirSync(path.join(first, "inbox")).includes("kill");
+        const g = agentFixture({ home: f.dir, detached: w.opts, pr: reviewPr({ headOid: "bbb222" }) });
+        try {
+          await until(() => g.agent.getState().running.some((r) => r.runId === runId));
+          g.agent.onSnapshot(g.snapshot);
+          if (answered) {
+            await new Promise((r) => setTimeout(r, 50));
+            assert.ok(!killAsked(), "your answer goes on with it");
+            assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+          } else {
+            await until(killAsked);
+          }
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
     await atest("agent: a lost run's claude whose command line names another session — a reused pid — is never killed; the kill request is still written", async () => {
       const w = fakeSupervisor();
       const f = agentFixture({ detached: w.opts });
@@ -23259,10 +23292,15 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         if (args[0] === "remote") return "https://github.com/a/b.git\n";
         return "";
       };
-      const f = agentFixture({ pr: mine, script: succeed(text), git: gitImpl });
+      // Whether the run going on with the answer carried the mark while it ran (read on every change).
+      let carried = false;
+      let fx = null;
+      const f = agentFixture({ pr: mine, script: succeed(text), git: gitImpl, onChange: () => (carried ||= Boolean(fx?.agent.getState().items.some((i) => i.state === "working" && i.answeredRun))) });
+      fx = f;
       try {
         f.agent.onSnapshot(f.snapshot);
         await until(() => only(f).some((i) => i.state === "needsYou"));
+        assert.ok(!carried, "a run with no answer carries none");
         const item = only(f)[0];
         assert.deepStrictEqual([item.result.summary, item.result.asks[0].question, item.output], ["One finding is a product decision.", "Make the threshold configurable?", "Prose."]);
         assert.strictEqual(actionLabel(item), "Your call");
@@ -23276,6 +23314,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.match(c.written, /The user answered from the app: Q: Make the threshold configurable\?\\nA: No/);
         assert.match(nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8"), /"event":"answered"/);
         assert.strictEqual(only(f)[0].answer, undefined, "the answer is used once");
+        assert.ok(carried, "the run going on with your answer is marked on disk (`answeredRun`)");
+        assert.strictEqual(only(f)[0].answeredRun, undefined, "cleared at its end");
         // Discard: it closes.
         assert.deepStrictEqual(await f.agent.act({ type: "skip", runId: item.runId }), { ok: true });
         assert.strictEqual(only(f)[0].state, "done");
