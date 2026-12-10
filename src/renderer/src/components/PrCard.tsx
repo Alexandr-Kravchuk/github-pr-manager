@@ -448,11 +448,9 @@ export function PrCard({
         <ReviewReadinessButton pr={pr} />
       </div>
 
-      {/* What the PR agent is doing with it; nothing while it has nothing here. */}
-      <AgentStatusLine pr={pr} />
-      {/* Last row, pinned to the card's bottom edge (`mt-auto`: a card in a grid
-          row is as tall as the tallest one): the reviewers, and when the PR
-          last changed in the corner.
+      {/* Pinned to the card's bottom edge (`mt-auto`: a card in a grid row is
+          as tall as the tallest one): the reviewers, and when the PR last
+          changed in the corner — then the agent's line, the card's last.
           The avatar rings say who has not reviewed yet, so no separate
           "Waiting for" pill repeats it. */}
       <div className="mt-auto flex items-center justify-between gap-2">
@@ -470,6 +468,8 @@ export function PrCard({
           {relativeTime(pr.updatedAt)}
         </span>
       </div>
+      {/* What the PR agent is doing with it — the card's last row, where the eye ends; nothing while it has nothing here. */}
+      <AgentStatusLine pr={pr} />
     </div>
   );
 }
