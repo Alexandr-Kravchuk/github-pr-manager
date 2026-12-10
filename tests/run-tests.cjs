@@ -14112,7 +14112,25 @@ test("settings search: every section is on a real tab, every tab has a section",
       const a = detached.windowsSupervisorArgs("C:\\Users\\O'Neil\\proc", 86_400_000);
       assert.deepStrictEqual(a.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
       assert.strictEqual(a[4], "& ([ScriptBlock]::Create([IO.File]::ReadAllText('C:\\Users\\O''Neil\\proc\\supervisor.ps1'))) 'C:\\Users\\O''Neil\\proc' 86400000");
-      assert.ok(!detached.WINDOWS_SUPERVISOR.match(/\b(Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content)\b/), "no cmdlet: a PSModulePath from PowerShell 7 breaks module loading");
+      // No cmdlet — New-Object is one too: a PSModulePath from PowerShell 7 breaks module loading.
+      const cmdlets = /\b(New-Object|Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content|Stop-Process|Start-Process|Get-CimInstance|Get-WmiObject)\b/;
+      for (const [name, script] of [["supervisor", detached.WINDOWS_SUPERVISOR], ["command-line read", detached.windowsCommandLineScript(1)]]) {
+        assert.ok(!cmdlets.test(script), `no cmdlet in the ${name}: ${script.match(cmdlets)?.[0]}`);
+        assert.ok(!/[^\x00-\x7f]/.test(script), `the ${name} is ASCII: Windows PowerShell reads a file's text by its code page`);
+      }
+    });
+    test("detached run: the Windows supervisor ends claude's whole tree — System32 taskkill /T /F through ProcessStartInfo, Kill() only as the fallback", () => {
+      const sup = detached.WINDOWS_SUPERVISOR;
+      assert.match(sup, /\[Diagnostics\.ProcessStartInfo\]::new\(\[IO\.Path\]::Combine\(\$root, 'System32', 'taskkill\.exe'\), '\/PID ' \+ \$proc\.Id \+ ' \/T \/F'\)/);
+      assert.match(sup, /\$root = \$env:SystemRoot/, "by its full path, from SystemRoot — never taskkill from PATH or the working folder");
+      // Every kill — Stop, Quit, the time limit and the 24 h cap alike — goes through it.
+      assert.deepStrictEqual(sup.match(/KillTree \$p/g), ["KillTree $p"]);
+      assert.match(sup, /\(\[IO\.File\]::Exists\(\[IO\.Path\]::Combine\(\$inbox, 'kill'\)\) -or \[DateTime\]::UtcNow -gt \$deadline\)\) \{ KillTree \$p; \$killed = \$true \}/);
+      // Process.Kill() appears only inside KillTree: the fallback, and taskkill's own when it hangs.
+      const killTree = sup.slice(sup.indexOf("function KillTree"), sup.indexOf("\ntry {", sup.indexOf("function KillTree")));
+      assert.match(killTree, /if \(-not \$proc\.WaitForExit\(2000\)\) \{ \$proc\.Kill\(\) \}/);
+      const code = sup.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+      assert.strictEqual(code.split(".Kill()").length - 1, killTree.split(".Kill()").length - 1, "no Kill() outside KillTree");
     });
     await atest("detached run: Windows starts the supervisor through WMI — outside the app's job — with the run's folder on its command line and the run's environment in a file", async () => {
       assert.deepStrictEqual(detached.parseWmiCreate("0 4242"), { pid: 4242 });
@@ -14191,7 +14209,7 @@ test("settings search: every section is on a real tab, every tab has a section",
 
     test("detached run: the Windows command-line read writes UTF-8 — Windows PowerShell's redirected stdout is the OEM code page otherwise — and stays a cmdlet-free [wmisearcher] query", () => {
       const script = detached.windowsCommandLineScript(4242);
-      assert.match(script, /^try \{ \[Console\]::OutputEncoding = New-Object Text\.UTF8Encoding\(\$false\) \} catch \{ \}; /, "set first, before anything is written");
+      assert.match(script, /^try \{ \[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\) \} catch \{ \}; /, "set first, before anything is written");
       assert.match(script, /\[wmisearcher\]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=4242'/);
       assert.ok(!/Get-CimInstance|Get-WmiObject/.test(script));
     });

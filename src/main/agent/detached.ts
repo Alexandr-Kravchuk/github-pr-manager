@@ -19,8 +19,10 @@ import { awakeDeadline, buildClaudeArgs, endsInput, interruptRequest, runEnv, us
 // folder (`allowOnlyOneInstallerInstance.nsh`), and on macOS the update swaps
 // the app's bundle under it. macOS and Linux: `/bin/sh` (POSIX, always there —
 // perl and python are not promised). Windows: Windows PowerShell 5.1 from
-// System32, .NET only, no cmdlet (a PSModulePath inherited from PowerShell 7
-// breaks module loading).
+// System32, .NET only, no cmdlet — not even New-Object: objects through
+// [Type]::new (PowerShell 5.0+) — since a PSModulePath inherited from
+// PowerShell 7 breaks module loading. Its kill ends claude's whole process
+// tree (taskkill /T /F), as Node's job object did for a child of the app.
 //
 // It is kept dumb, and the same on both: files in the run's `proc` folder,
 // beside its guard file, where no session writes.
@@ -107,15 +109,30 @@ export const WINDOWS_SUPERVISOR = `$ErrorActionPreference = 'Stop'
 $dir = $args[0]
 $capMs = [double]$args[1]
 $inbox = [IO.Path]::Combine($dir, 'inbox')
-$utf8 = New-Object Text.UTF8Encoding($false)
+$utf8 = [Text.UTF8Encoding]::new($false)
 $errLog = [IO.Path]::Combine($dir, 'err.log')
 function Finish([string]$json) {
   $tmp = [IO.Path]::Combine($dir, 'exit.json.tmp')
   [IO.File]::WriteAllText($tmp, $json, $utf8)
   [IO.File]::Move($tmp, [IO.Path]::Combine($dir, 'exit.json'))
 }
+# Ends claude and every process it started (its Bash and tool processes): taskkill /T walks the
+# tree by parent process. Process.Kill() alone ends claude.exe only - the fallback when taskkill
+# can't start or doesn't end it.
+function KillTree($proc) {
+  try {
+    $root = $env:SystemRoot
+    if (-not $root) { $root = 'C:\\Windows' }
+    $tk = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine($root, 'System32', 'taskkill.exe'), '/PID ' + $proc.Id + ' /T /F')
+    $tk.UseShellExecute = $false
+    $tk.CreateNoWindow = $true
+    $k = [Diagnostics.Process]::Start($tk)
+    if (-not $k.WaitForExit(15000)) { try { $k.Kill() } catch { } }
+  } catch { }
+  try { if (-not $proc.WaitForExit(2000)) { $proc.Kill() } } catch { }
+}
 try {
-  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi = [Diagnostics.ProcessStartInfo]::new()
   $psi.FileName = [IO.File]::ReadAllText([IO.Path]::Combine($dir, 'exe.txt'), $utf8)
   $psi.Arguments = [IO.File]::ReadAllText([IO.Path]::Combine($dir, 'args.txt'), $utf8)
   $psi.WorkingDirectory = [Environment]::CurrentDirectory
@@ -138,9 +155,9 @@ try {
   exit 1
 }
 [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'claude.pid'), [string]$p.Id, $utf8)
-$share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-$out = New-Object IO.FileStream([IO.Path]::Combine($dir, 'out.jsonl'), [IO.FileMode]::Append, [IO.FileAccess]::Write, $share, 1)
-$err = New-Object IO.FileStream($errLog, [IO.FileMode]::Append, [IO.FileAccess]::Write, $share, 1)
+$share = [IO.FileShare]([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+$out = [IO.FileStream]::new([string][IO.Path]::Combine($dir, 'out.jsonl'), [IO.FileMode]::Append, [IO.FileAccess]::Write, $share, [int]1)
+$err = [IO.FileStream]::new([string]$errLog, [IO.FileMode]::Append, [IO.FileAccess]::Write, $share, [int]1)
 $t1 = $p.StandardOutput.BaseStream.CopyToAsync($out)
 $t2 = $p.StandardError.BaseStream.CopyToAsync($err)
 $stdin = $p.StandardInput.BaseStream
@@ -157,7 +174,7 @@ while (-not $p.HasExited) {
       try { [IO.File]::Delete($f) } catch { }
     }
     if (-not $closed -and [IO.File]::Exists([IO.Path]::Combine($inbox, 'close'))) { try { $stdin.Close() } catch { }; $closed = $true }
-    if (-not $killed -and ([IO.File]::Exists([IO.Path]::Combine($inbox, 'kill')) -or [DateTime]::UtcNow -gt $deadline)) { try { $p.Kill() } catch { }; $killed = $true }
+    if (-not $killed -and ([IO.File]::Exists([IO.Path]::Combine($inbox, 'kill')) -or [DateTime]::UtcNow -gt $deadline)) { KillTree $p; $killed = $true }
     if (($n % 10) -eq 0) { [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'alive'), '', $utf8) }
   } catch { }
   $n++
@@ -311,7 +328,7 @@ const defaultAlive = (pid: number): boolean => {
  * goes on as before.
  */
 export function windowsCommandLineScript(pid: number): string {
-  return `try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }; foreach ($p in ([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${Math.trunc(pid)}').Get()) { [Console]::Out.Write([string]$p.CommandLine) }`;
+  return `try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }; foreach ($p in ([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${Math.trunc(pid)}').Get()) { [Console]::Out.Write([string]$p.CommandLine) }`;
 }
 
 /**
