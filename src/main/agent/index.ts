@@ -32,6 +32,7 @@ import {
   budgetSpent,
   cardKey,
   cleanSelfReview,
+  nothingToFix,
   isFeedbackOnly,
   keyHead,
   NO_CHECKOUT_WHY,
@@ -2407,6 +2408,8 @@ export function createAgent(deps: AgentDeps): Agent {
             publishNow = item.mode === "on" && (item.result?.asks.length ?? 0) === 0;
           } else if (cleanSelfReview(item)) {
             item.headline = "Self-reviewed — nothing to fix";
+          } else if (nothingToFix(item)) {
+            item.headline = "Comments already addressed — waits for reviewers";
           } else {
             item.headline = "No commits — see what it found";
           }

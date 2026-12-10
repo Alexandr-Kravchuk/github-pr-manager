@@ -1,4 +1,4 @@
-import { cleanSelfReview, laneOfScenario } from "./agent-view";
+import { laneOfScenario, nothingToFix } from "./agent-view";
 import type { AgentItem } from "./types";
 
 // When an item of the agent's stops being worth your attention, decided in one
@@ -67,13 +67,14 @@ export function supersededBy(items: readonly AgentItem[], fresh: Pick<AgentItem,
  * A review or re-review that prepared nothing to post, asks you nothing and
  * found nothing major: no decision is left, so it goes straight to Done today.
  * A drive that made no commits does not — CI is still red, and you should see
- * why — unless it was a clean self-review (`cleanSelfReview`), whose answer is
- * "nothing to fix"; nor a review without its publish folder, whose text is
+ * why — unless it was a clean self-review or a drive on reviewers' comments
+ * that found them all addressed (`nothingToFix`), whose answer is "nothing to
+ * fix" and whose PR just waits for its reviewers; nor a review without its publish folder, whose text is
  * yours to post.
  */
 export function nothingForYou(item: Pick<AgentItem, "scenario" | "plan" | "result" | "runFolder" | "reasons" | "drive">): boolean {
-  // A self-review with nothing to commit, send or answer: done, like a clean review.
-  if (item.scenario === "drive") return !item.plan && !!item.drive && item.drive.commits.length === 0 && cleanSelfReview(item);
+  // A self-review, or comments already addressed, with nothing to commit, send or answer: done, like a clean review.
+  if (item.scenario === "drive") return !item.plan && !!item.drive && item.drive.commits.length === 0 && nothingToFix(item);
   if (item.scenario !== "review" && item.scenario !== "rereview") return false;
   if (!item.runFolder || item.plan) return false;
   const card = item.result;

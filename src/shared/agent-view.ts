@@ -546,8 +546,8 @@ export function resultAction(item: AgentItem, lane: BoardLane, headOid: string |
       // An approval's feedback checked and nothing in it held: an answer, not a failure — the
       // feedback card (GitHub's say-so) comes back with the run's words, and Mark as read on it.
       if (n === 0 && isFeedbackOnly(item.reasons)) return null;
-      // A self-review that found nothing to fix: an answer, not a failure — GitHub places the card.
-      if (n === 0 && replies === 0 && cleanSelfReview(item)) return null;
+      // A self-review, or comments already addressed, with nothing to fix: an answer, not a failure — GitHub places the card.
+      if (n === 0 && replies === 0 && nothingToFix(item)) return null;
       // It ran to the end and has nothing to push: it couldn't do it.
       return item.drive ? fix() : null;
     }
@@ -1024,6 +1024,26 @@ export function cleanSelfReview(item: Pick<AgentItem, "scenario" | "reasons" | "
   return !card.findings.some((f) => f.severity === "blocker" || f.severity === "major");
 }
 
+/** A drive on reviewers' thread comments and nothing else: no CI, no conflict, no approval's feedback (which you asked for and want answered). */
+export function isCommentsOnly(reasons: readonly string[] | undefined): boolean {
+  return !!reasons && reasons.length > 0 && reasons.every((r) => r === "comments");
+}
+
+/**
+ * A drive whose clean answer is "nothing to fix": a clean self-review
+ * (`cleanSelfReview`), or a drive on reviewers' comments that found every one
+ * already addressed — its own `prd-result` block, a findings list read in
+ * full, no question for you, no Blocker or Major. With no commits and nothing
+ * to send, the PR just waits for its reviewers: not your move, not a failure.
+ */
+export function nothingToFix(item: Pick<AgentItem, "scenario" | "reasons" | "result">): boolean {
+  if (cleanSelfReview(item)) return true;
+  if (item.scenario !== "drive" || !isCommentsOnly(item.reasons)) return false;
+  const card = item.result;
+  if (!card?.structured || !card.findingsChecked || card.asks.length > 0) return false;
+  return !card.findings.some((f) => f.severity === "blocker" || f.severity === "major");
+}
+
 /** A drive on what reviewers wrote — thread comments, an approval's feedback — and nothing else: no CI, no conflict. */
 export function answersReviewers(reasons: readonly string[] | undefined): boolean {
   return !!reasons && reasons.length > 0 && reasons.every((r) => r === "comments" || r === "feedback");
@@ -1199,6 +1219,9 @@ export function agentNoticeTitle(kind: "needsYou" | "failed" | "finished", item:
   }
   if (!action && cleanSelfReview(item) && (item.drive?.commits.length ?? 0) === 0) {
     return `Self-review found nothing to fix: ${pr}`;
+  }
+  if (!action && nothingToFix(item) && (item.drive?.commits.length ?? 0) === 0) {
+    return `Reviewers' comments already addressed — waits for reviewers: ${pr}`;
   }
   switch (action?.kind) {
     case "send":

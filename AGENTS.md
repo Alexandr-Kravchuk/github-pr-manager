@@ -787,7 +787,12 @@ already has keeps the ledger's reason
   or changed after the click is not its work; a run that changed nothing is
   the card's answer, not a failure — `isFeedbackOnly` / `answersReviewers`
   in `shared/agent-view.ts` say which runs those are) and the review on
-  GitHub. Which text is feedback is `shared/approval-feedback.ts`
+  GitHub. A drive on reviewers' comments alone (`isCommentsOnly`) that ends
+  with no commits, nothing to send, its own `prd-result` read in full, no
+  question and no Blocker or Major found them all addressed: like a clean
+  self-review (`nothingToFix`, which covers both) it goes to Done and the PR
+  waits for its reviewers — never "couldn't finish" in Your turn
+  (creatio-ai-app-development-toolkit#332). Which text is feedback is `shared/approval-feedback.ts`
   (`readApproval`, Node-free): a plain yes, the app's own approvals (one of
   `APP_APPROVAL_LINES` first — the same source main posts them from — and
   nothing after it longer than a signature) and a creatio-code-review

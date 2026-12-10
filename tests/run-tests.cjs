@@ -16017,6 +16017,13 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(view.resultAction({ ...selfClean, reasons: ["self", "ci"] }, "mine", null).kind, "fix");
       assert.strictEqual(view.resultAction({ ...selfClean, result: { ...selfClean.result, asks: [{ question: "q", options: [] }] } }, "mine", null).kind, "decide");
       assert.strictEqual(view.resultAction({ ...selfClean, drive: drive(1) }, "mine", null).kind, "push");
+      // A drive on reviewers' comments that found them all addressed: the PR waits for its reviewers, not on you (creatio-ai-app-development-toolkit#332).
+      const commentsClean = { ...selfClean, reasons: ["comments"] };
+      assert.strictEqual(view.resultAction(commentsClean, "mine", null), null);
+      assert.strictEqual(view.agentNoticeTitle("needsYou", commentsClean, null), "Reviewers' comments already addressed — waits for reviewers: #1");
+      assert.strictEqual(view.resultAction({ ...commentsClean, reasons: ["comments", "conflicts"] }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...commentsClean, result: { ...commentsClean.result, findingsChecked: false } }, "mine", null).kind, "fix");
+      assert.strictEqual(view.resultAction({ ...commentsClean, result: { ...commentsClean.result, findings: [{ severity: "blocker", text: "b", where: "" }] } }, "mine", null).kind, "fix");
       // Red CI comes first; its card names the feedback too.
       const red = { ...pr, ciState: "failure", failingChecks: [] };
       assert.deepStrictEqual(where(stage(red)), ["mine", "you", "fixYourself", "Open on GitHub", false]);
@@ -22437,6 +22444,15 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(reconcile.nothingForYou(selfRun({ reasons: ["ci"] })), false, "a CI drive");
       assert.strictEqual(reconcile.nothingForYou(selfRun({ result: card({ findingsChecked: true, findings: [{ severity: "blocker", text: "t", where: "" }] }) })), false, "a blocker");
       assert.strictEqual(reconcile.nothingForYou(selfRun({ result: card({}) })), false, "a findings list it couldn't read in full");
+      const commentsRun = (o) => selfRun({ reasons: ["comments"], ...o });
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({})), true, "reviewers' comments already addressed: waits for reviewers");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ result: card({ findingsChecked: true, findings: [{ severity: "note", text: "t", where: "" }] }) })), true, "notes only");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ reasons: ["comments", "ci"] })), false, "CI is red too");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ reasons: ["feedback"] })), false, "approval feedback you asked about stays an answer to read");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ result: card({ findingsChecked: true, asks: [{ question: "q", options: [] }] }) })), false, "it asks you");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ result: card({ findingsChecked: true, findings: [{ severity: "major", text: "t", where: "" }] }) })), false, "a major finding");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ result: card({}) })), false, "a findings list it couldn't read in full");
+      assert.strictEqual(reconcile.nothingForYou(commentsRun({ plan: { replies: [] } })), false, "replies to send");
       assert.strictEqual(reconcile.nothingForYou(r({ runFolder: undefined })), false, "a plain dry run's text is yours to post");
       assert.strictEqual(reconcile.nothingForYou(r({ result: undefined })), false);
     });
