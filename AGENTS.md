@@ -533,13 +533,13 @@ already has keeps the ledger's reason
   switch-off — so no reason waits for the next poll. A drive's result
   from before the app last started is marked `needsRerun` at start: its
   push and its answer are checked against what the app took in memory
-  (`pushTo`, never on disk). While its worktree is still there,
-  A drive the app's closing cut short goes on in its own session and
-  worktree like a review (`recoverInterrupted`): its start rebuilds `pushTo`
-  with `recoverPushTo` before the session runs again, so it is `recovered`
-  and pushed only on your click; one whose place can't be rebuilt fails
-  with why ("Couldn't take the drive up again after the restart"), and one
-  with no checkout recorded starts over as before.
+  (`pushTo`, never on disk). A drive the app's closing cut short goes on
+  in its own session and worktree like a review (`recoverInterrupted`):
+  its start rebuilds `pushTo` with `recoverPushTo` before the session runs
+  again, so it is `recovered` and pushed only on your click; one whose
+  place can't be rebuilt fails with why ("Couldn't take the drive up again
+  after the restart"), one with no checkout recorded starts over as before.
+  While its worktree is still there,
   `recoverDrives` (and a followed turn) rebuild `pushTo` from the clone's
   side — the worktree's git folder from `<commonDir>/worktrees/*/gitdir`,
   not the worktree's own `.git` file, the clone's push URL, a fingerprint
