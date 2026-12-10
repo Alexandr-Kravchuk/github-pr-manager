@@ -71,6 +71,7 @@ import {
   hostFlag,
   planHash,
   prepareRunFolder,
+  runFolderAt,
   publishedCount,
   publishPlan,
   readPlanText,
@@ -2427,7 +2428,7 @@ export function createAgent(deps: AgentDeps): Agent {
     logRun(item, "reattached", { sessionId: item.sessionId, data: { state: attached.state } });
     changed();
     const runDir = path.join(deps.dir, "runs", item.runId);
-    const folder: RunFolder | null = item.runFolder && fs.existsSync(item.runFolder) ? { runDir: item.runFolder, outDir: path.join(item.runFolder, "out"), wrapperPath: path.join(item.runFolder, "bin", "pr-review-publish.sh") } : null;
+    const folder: RunFolder | null = item.runFolder && fs.existsSync(item.runFolder) ? runFolderAt(item.runFolder) : null;
     // The PR and the settings are read at its end (`finishRun`): right after an update the
     // settings file may be unreadable for a moment, and the session needs neither meanwhile.
     await finishRun(item, entry, {

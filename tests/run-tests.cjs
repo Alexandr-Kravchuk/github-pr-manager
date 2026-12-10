@@ -17983,6 +17983,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const f = publishMod.prepareRunFolder([bad, good], runId, { repo: "a/b", number: 7 }, "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", "C:\\app\\capture.js");
       assert.ok(f && f.runDir.startsWith(good), "a root with a space is skipped");
       assert.ok(pub.isUsableWrapperPath(f.wrapperPath));
+      assert.deepStrictEqual(publishMod.runFolderAt(f.runDir), f, "a restart that takes the run up again (`reattach`) finds the same folders");
       const script = nfsA.readFileSync(f.wrapperPath, "utf8");
       assert.match(script, /^#!\/bin\/sh\n/);
       assert.ok(script.includes(`ELECTRON_RUN_AS_NODE=1 exec 'C:/Program Files/PR Dashboard/PR Dashboard.exe' 'C:/app/capture.js' '${f.runDir.replace(/\\/g, "/")}' "$@"`), script);
