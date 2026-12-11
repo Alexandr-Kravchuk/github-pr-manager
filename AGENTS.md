@@ -1557,13 +1557,19 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   guard file, where no restricted session writes: `inbox/<seq>.in` (stdin, in
   name order, written to a temporary name and renamed), `inbox/close` and
   `inbox/kill`, `out.jsonl`, `err.log`, `claude.pid`, `alive` (every ~2 s),
-  `exit.json` (`{code, killed}`, its last write); the app writes
+  `exit.json` (`{code, killed, reason}`, its last write; `reason`, when it
+  killed: `kill` — the app asked through `inbox/kill` — or `cap`); the app writes
   `supervisor.json` and `awake.json`. The app decides when stdin closes
   (`endsInput`, the child's rule), so a turn that ends while the app is away
   waits for it. claude is found on PATH by full path, absolute entries only,
   `.exe`/`.com` only on Windows (a `.cmd` would run through cmd.exe); its
   Windows command line is built with `quoteWindowsArg` into `args.txt`. A
   run the app never comes back to is killed after `SUPERVISOR_CAP_MS` (24 h).
+  The follower reads that kill as timed out (`killEndsAsTimeout`), as it does a
+  `kill` it never asked for itself — the time limit's kill a Restart overtook
+  before `exit.json` — so neither is cut short and resumed; a kill it asked for
+  (Stop, its own limit) keeps what it set, and an `exit.json` with no `reason`
+  (a supervisor from an older build) reads as before.
   - **Stop.** A Quit (`agent.stop()`) asks every supervisor to kill and marks
     the runs interrupted, as before — they go on in their session
     (`recoverInterrupted`). Windows' `session-end` does the same. An update's

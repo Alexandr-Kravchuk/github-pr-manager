@@ -32,7 +32,10 @@ import { awakeDeadline, buildClaudeArgs, endsInput, interruptRequest, runEnv, us
 //   inbox/kill       end claude (Stop, the time limit, a Quit);
 //   out.jsonl        claude's stdout as it came, err.log its stderr;
 //   claude.pid       claude's process id; alive — touched every ~2 s;
-//   exit.json        {code, killed} once claude has ended — the last write.
+//   exit.json        {code, killed, reason} once claude has ended — the last
+//                    write; reason, when killed: "kill" (the app asked through
+//                    inbox/kill) or "cap" (its own cap ran out). A supervisor
+//                    from before reason writes none.
 // The app writes supervisor.json (pid, start, time limit) and awake.json (the
 // awake time the run's limit has used, `awakeDeadline`) beside them.
 
@@ -87,17 +90,25 @@ relay() {
   wait $!
   echo $? >"$dir/code.tmp" && mv -f "$dir/code.tmp" "$dir/code"
 ) &
-killed=0; n=0; limit=$((cap * 5))
+# Why it killed: "kill" when the app asked (inbox/kill), "cap" when its own cap ran out.
+killed=0; reason=; n=0; limit=$((cap * 5))
 while [ ! -e "$dir/code" ]; do
   n=$((n + 1))
-  if [ $killed = 0 ] && { [ -e "$inbox/kill" ] || [ $n -ge $limit ]; } && [ -s "$dir/claude.pid" ]; then
-    kill -TERM "$(cat "$dir/claude.pid")" 2>/dev/null
-    killed=1
+  if [ $killed = 0 ] && [ -s "$dir/claude.pid" ]; then
+    if [ -e "$inbox/kill" ]; then reason=kill; elif [ $n -ge $limit ]; then reason=cap; fi
+    if [ -n "$reason" ]; then
+      kill -TERM "$(cat "$dir/claude.pid")" 2>/dev/null
+      killed=1
+    fi
   fi
   [ $((n % 10)) = 1 ] && : >"$dir/alive"
   sleep 0.2
 done
-finish "{\\"code\\":$(cat "$dir/code"),\\"killed\\":$([ $killed = 1 ] && echo true || echo false)}"
+if [ $killed = 1 ]; then
+  finish "{\\"code\\":$(cat "$dir/code"),\\"killed\\":true,\\"reason\\":\\"$reason\\"}"
+else
+  finish "{\\"code\\":$(cat "$dir/code"),\\"killed\\":false}"
+fi
 `;
 
 /**
@@ -164,6 +175,7 @@ $t2 = $p.StandardError.BaseStream.CopyToAsync($err)
 $stdin = $p.StandardInput.BaseStream
 $closed = $false
 $killed = $false
+$reason = ''
 $deadline = [DateTime]::UtcNow.AddMilliseconds($capMs)
 $n = 0
 while (-not $p.HasExited) {
@@ -175,7 +187,11 @@ while (-not $p.HasExited) {
       try { [IO.File]::Delete($f) } catch { }
     }
     if (-not $closed -and [IO.File]::Exists([IO.Path]::Combine($inbox, 'close'))) { try { $stdin.Close() } catch { }; $closed = $true }
-    if (-not $killed -and ([IO.File]::Exists([IO.Path]::Combine($inbox, 'kill')) -or [DateTime]::UtcNow -gt $deadline)) { KillTree $p; $killed = $true }
+    if (-not $killed) {
+      # Why it kills: 'kill' when the app asked (inbox/kill), 'cap' when its own cap ran out.
+      if ([IO.File]::Exists([IO.Path]::Combine($inbox, 'kill'))) { $reason = 'kill' } elseif ([DateTime]::UtcNow -gt $deadline) { $reason = 'cap' }
+      if ($reason) { KillTree $p; $killed = $true }
+    }
     if (($n % 10) -eq 0) { [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'alive'), '', $utf8) }
   } catch { }
   $n++
@@ -188,7 +204,8 @@ try { $out.Dispose() } catch { }
 try { $err.Dispose() } catch { }
 $code = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$p.ExitCode), 0)
 $k = 'false'
-if ($killed) { $k = 'true' }
+if ($killed) { $k = 'true,"reason":"' + $reason + '"' }
+# {"code":N,"killed":false} or {"code":N,"killed":true,"reason":"kill"|"cap"}
 Finish ('{"code":' + $code + ',"killed":' + $k + '}')
 `;
 
@@ -474,14 +491,29 @@ export function readSupervisor(procDir: string): SupervisorRecord | null {
 interface ExitRecord {
   code: number | null;
   killed: boolean;
+  /** Why the supervisor killed: the app asked ("kill"), or its cap ran out ("cap"). None from a supervisor before it. */
+  reason?: "kill" | "cap";
 }
 function readExit(procDir: string): ExitRecord | null {
   try {
-    const r = JSON.parse(fs.readFileSync(path.join(procDir, F.exit), "utf8")) as { code?: unknown; killed?: unknown };
-    return { code: typeof r.code === "number" ? r.code : null, killed: r.killed === true };
+    const r = JSON.parse(fs.readFileSync(path.join(procDir, F.exit), "utf8")) as { code?: unknown; killed?: unknown; reason?: unknown };
+    const reason = r.reason === "kill" || r.reason === "cap" ? r.reason : undefined;
+    return { code: typeof r.code === "number" ? r.code : null, killed: r.killed === true, ...(reason ? { reason } : {}) };
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a supervisor's kill ends the run as timed out: its own cap, or a kill this follower
+ * never asked for — asked before a restart (the time limit, then a Restart before exit.json),
+ * or by nobody it knows. Either way the run was meant to end, not to be cut short and resumed.
+ * A kill the follower asked for (Stop, its time limit) keeps what it set; a supervisor from
+ * before `reason` keeps the old reading.
+ */
+export function killEndsAsTimeout(rec: ExitRecord, asked: boolean): boolean {
+  if (!rec.killed) return false;
+  return rec.reason === "cap" || (rec.reason === "kill" && !asked);
 }
 
 /** An exit record as Node reports a child's end: a POSIX shell's 128+N is signal N. */
@@ -636,6 +668,13 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
     resolveDone({ progress, exitCode, signal, timedOut, stopped, stderr, ...(extra.lost ? { lost: true } : {}) });
   };
 
+  /** The run's end as its supervisor wrote it. */
+  const finishWith = (exit: ExitRecord) => {
+    if (killEndsAsTimeout(exit, stopped || timedOut)) timedOut = true;
+    const { exitCode, signal } = exitOf(exit, platform);
+    finish(exitCode, signal);
+  };
+
   let polls = 0;
   const pollMs = opts.pollMs ?? 250;
   const check = () => {
@@ -646,17 +685,13 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
     if (exit) {
       // The supervisor writes exit.json last: everything claude wrote is on disk.
       if (readNew()) onProgress(progress);
-      const { exitCode, signal } = exitOf(exit, platform);
-      return finish(exitCode, signal);
+      return finishWith(exit);
     }
     // Every few seconds: the supervisor is still there.
     if (pid !== null && polls % Math.max(1, Math.round(4_000 / pollMs)) === 0 && !alive(pid)) {
       if (readNew()) onProgress(progress);
       const late = readExit(procDir);
-      if (late) {
-        const { exitCode, signal } = exitOf(late, platform);
-        return finish(exitCode, signal);
-      }
+      if (late) return finishWith(late);
       return finish(null, null, { lost: true });
     }
     if (polls % Math.max(1, Math.round(15_000 / pollMs)) === 0) saveAwake();

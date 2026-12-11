@@ -14125,7 +14125,10 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.match(sup, /\$root = \$env:SystemRoot/, "by its full path, from SystemRoot — never taskkill from PATH or the working folder");
       // Every kill — Stop, Quit, the time limit and the 24 h cap alike — goes through it.
       assert.deepStrictEqual(sup.match(/KillTree \$p/g), ["KillTree $p"]);
-      assert.match(sup, /\(\[IO\.File\]::Exists\(\[IO\.Path\]::Combine\(\$inbox, 'kill'\)\) -or \[DateTime\]::UtcNow -gt \$deadline\)\) \{ KillTree \$p; \$killed = \$true \}/);
+      // Why it kills is written down: inbox/kill first ("kill"), else its cap ("cap").
+      assert.match(sup, /if \(\[IO\.File\]::Exists\(\[IO\.Path\]::Combine\(\$inbox, 'kill'\)\)\) \{ \$reason = 'kill' \} elseif \(\[DateTime\]::UtcNow -gt \$deadline\) \{ \$reason = 'cap' \}/);
+      assert.match(sup, /if \(\$reason\) \{ KillTree \$p; \$killed = \$true \}/);
+      assert.match(sup, /if \(\$killed\) \{ \$k = 'true,"reason":"' \+ \$reason \+ '"' \}/);
       // Process.Kill() appears only inside KillTree: the fallback, and taskkill's own when it hangs.
       const killTree = sup.slice(sup.indexOf("function KillTree"), sup.indexOf("\ntry {", sup.indexOf("function KillTree")));
       assert.match(killTree, /if \(-not \$proc\.WaitForExit\(2000\)\) \{ \$proc\.Kill\(\) \}/);
@@ -14233,6 +14236,14 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(detached.exitOf({ code: 4294967295, killed: true }, "win32"), { exitCode: null, signal: "SIGTERM" });
       assert.deepStrictEqual(detached.exitOf({ code: null, killed: false }, "win32"), { exitCode: null, signal: null });
     });
+    test("detached run: a supervisor's kill ends the run as timed out when its cap ran out, or when the follower never asked for it; a supervisor without reason keeps the old reading", () => {
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "cap" }, false), true);
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "cap" }, true), true, "the cap is the cap, asked or not");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "kill" }, false), true, "asked before a restart, or by nobody this follower knows");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "kill" }, true), false, "a Stop or the follower's own time limit keeps what it set");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true }, false), false, "a supervisor from before reason");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 0, killed: false }, false), false);
+    });
     test("agent runner: a run whose supervisor vanished with no word is cut short; one that finished first is not", () => {
       const p = runner.cutShort({ progress: { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress() }, exitCode: null, signal: null, lost: true });
       assert.match(p, /supervisor ended without saying how the session ended/);
@@ -14321,7 +14332,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         commandLine: async () => `/bin/sh ${procDir}/supervisor.sh ${procDir} 86400`,
       };
       const out = (ev) => nfsA.appendFileSync(path.join(procDir, "out.jsonl"), `${JSON.stringify(ev)}\n`);
-      const exit = (code, killed = false) => nfsA.writeFileSync(path.join(procDir, "exit.json"), JSON.stringify({ code, killed }));
+      const exit = (code, killed = false, reason) => nfsA.writeFileSync(path.join(procDir, "exit.json"), JSON.stringify({ code, killed, ...(reason ? { reason } : {}) }));
       const inbox = () => nfsA.readdirSync(path.join(procDir, "inbox")).sort();
       const sent = () => inbox().filter((f) => f.endsWith(".in")).map((f) => nfsA.readFileSync(path.join(procDir, "inbox", f), "utf8")).join("");
       return { dir, procDir, opts, spawned, out, exit, inbox, sent, cleanup: () => nfsA.rmSync(dir, { recursive: true, force: true }) };
@@ -14379,6 +14390,38 @@ test("settings search: every section is on a real tab, every tab has a section",
         await until(() => g.inbox().includes("kill"));
         g.exit(143, true);
         assert.strictEqual((await h.done).timedOut, true);
+      } finally {
+        g.cleanup();
+      }
+    });
+
+    await atest("detached run: the supervisor's own cap, or a kill the follower never asked for, ends the run as timed out; a Stop stays a Stop; an older supervisor's kill keeps reading as a cut", async () => {
+      const ends = async (how, reason) => {
+        const f = fakeProc();
+        try {
+          const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts);
+          if (how === "stop") h.stop();
+          f.exit(143, true, reason);
+          const o = await h.done;
+          return [o.timedOut, o.stopped, o.signal];
+        } finally {
+          f.cleanup();
+        }
+      };
+      assert.deepStrictEqual(await ends("none", "cap"), [true, false, "SIGTERM"], "its cap ran out");
+      assert.deepStrictEqual(await ends("none", "kill"), [true, false, "SIGTERM"], "a kill this follower never asked for");
+      assert.deepStrictEqual(await ends("stop", "kill"), [false, true, "SIGTERM"], "your Stop");
+      assert.deepStrictEqual(await ends("none", undefined), [false, false, "SIGTERM"], "no reason: a supervisor from before it, read as before");
+      // Taken up after a restart, ended meanwhile by its cap: read as timed out, as it would have been followed.
+      const g = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: g.dir }), g.procDir, () => {}, g.opts);
+        h.detach();
+        g.exit(143, true, "cap");
+        const a = await detached.attachDetached(g.procDir, () => {}, g.opts);
+        assert.strictEqual(a.state, "ended");
+        const o = await a.handle.done;
+        assert.deepStrictEqual([o.timedOut, o.stopped, o.signal], [true, false, "SIGTERM"]);
       } finally {
         g.cleanup();
       }
@@ -14535,11 +14578,13 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
-    // The real POSIX supervisor's own kill: your Stop through inbox/kill, and its 24 h cap with
-    // nothing asked of it — a stand-in claude that never exits, under each shell above.
-    for (const shell of process.platform === "win32" ? [] : realShells)
+    // The real supervisor's own kill: your Stop through inbox/kill, and its 24 h cap with nothing
+    // asked of it — a stand-in claude that never exits, under each shell above; on Windows the
+    // PowerShell supervisor started through WMI, its kill KillTree (taskkill /T /F).
+    for (const shell of realShells)
       for (const how of ["stop", "cap"])
-        await atest(`detached run: the real supervisor (${shell}) ends a claude that never exits — ${how === "stop" ? "on your Stop" : "at its cap, by itself"}; exit.json says killed`, async () => {
+        await atest(`detached run: the real supervisor (${shell ?? "Windows PowerShell"}) ends a claude that never exits — ${how === "stop" ? "on your Stop" : "at its cap, by itself"}; exit.json says killed and why`, async () => {
+          const win = process.platform === "win32";
           const d = nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-kill-")));
           const procDir = path.join(d, "proc");
           const fake = path.join(d, "forever.js");
@@ -14559,20 +14604,29 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
               return false;
             }
           };
-          // The cap is whole seconds: 1 s. The app's own limit stays far away, so only the supervisor can end it.
-          const opts = { pollMs: 20, shell, command: { file: process.execPath, args: [fake] }, ...(how === "cap" ? { capMs: 1000 } : {}) };
+          // The POSIX cap is whole seconds: 1 s. On Windows WMI and PowerShell take seconds to
+          // start, so its cap (milliseconds there) leaves claude time to say it started. The app's
+          // own limit stays far away, so only the supervisor can end it.
+          const capMs = win ? 8_000 : 1_000;
+          const waitMs = win ? 30_000 : 4_000;
+          const opts = { pollMs: 20, ...(shell ? { shell } : {}), command: { file: process.execPath, args: [fake] }, ...(how === "cap" ? { capMs } : {}) };
           let pid = null;
           try {
             const h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
-            await until(() => h.progress().sessionId === "forever" && claudePid() !== null, 4_000);
+            await until(() => h.progress().sessionId === "forever" && claudePid() !== null, waitMs);
             pid = claudePid();
             assert.ok(alive(pid));
             if (how === "stop") h.stop();
-            const o = await Promise.race([h.done, new Promise((_, rej) => setTimeout(() => rej(new Error("not ended in 4 s")), 4_000))]);
-            assert.deepStrictEqual(JSON.parse(nfsA.readFileSync(path.join(procDir, "exit.json"), "utf8")), { code: 143, killed: true });
-            assert.deepStrictEqual([o.signal, o.exitCode, o.stopped, o.timedOut, o.lost], ["SIGTERM", null, how === "stop", false, undefined]);
+            const o = await Promise.race([h.done, new Promise((_, rej) => setTimeout(() => rej(new Error(`not ended in ${waitMs / 1000} s`)), waitMs))]);
+            const exit = JSON.parse(nfsA.readFileSync(path.join(procDir, "exit.json"), "utf8"));
+            const reason = how === "stop" ? "kill" : "cap";
+            // Windows: claude's exit status after taskkill /F is taskkill's to choose — not pinned.
+            if (win) assert.deepStrictEqual([typeof exit.code, exit.killed, exit.reason], ["number", true, reason], JSON.stringify(exit));
+            else assert.deepStrictEqual(exit, { code: 143, killed: true, reason });
+            // The cap ends the run as timed out, not as one cut short and resumed.
+            assert.deepStrictEqual([o.signal, o.exitCode, o.stopped, o.timedOut, o.lost], ["SIGTERM", null, how === "stop", how === "cap", undefined]);
             if (how === "cap") assert.ok(!nfsA.existsSync(path.join(procDir, "inbox", "kill")), "nothing asked it: the supervisor ended it by itself");
-            await until(() => !alive(pid), 2_000);
+            await until(() => !alive(pid), win ? 10_000 : 2_000);
           } finally {
             if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
             detached.requestRun(procDir, "kill");
@@ -14580,7 +14634,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             for (let i = 0; i < 30 && !nfsA.existsSync(path.join(procDir, "exit.json")); i++) await new Promise((r) => setTimeout(r, 100));
             const sup = detached.readSupervisor(procDir);
             if (sup && !nfsA.existsSync(path.join(procDir, "exit.json")) && alive(sup.pid)) process.kill(sup.pid, "SIGKILL");
-            nfsA.rmSync(d, { recursive: true, force: true });
+            // Windows won't delete a folder a live process works in: the supervisor ends just after exit.json.
+            if (win) await new Promise((r) => setTimeout(r, 500));
+            nfsA.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
           }
         });
 
@@ -21682,7 +21738,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       };
       world.proc = () => world.procs[world.procs.length - 1];
       world.out = (ev) => nfsA.appendFileSync(path.join(world.proc(), "out.jsonl"), `${JSON.stringify(ev)}\n`);
-      world.exit = (code, killed = false) => nfsA.writeFileSync(path.join(world.proc(), "exit.json"), JSON.stringify({ code, killed }));
+      world.exit = (code, killed = false, reason) => nfsA.writeFileSync(path.join(world.proc(), "exit.json"), JSON.stringify({ code, killed, ...(reason ? { reason } : {}) }));
       world.inbox = () => (nfsA.existsSync(path.join(world.proc(), "inbox")) ? nfsA.readdirSync(path.join(world.proc(), "inbox")) : []);
       return world;
     };
@@ -21783,6 +21839,32 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(only(k)[0].state, "working", "going on in its session");
       } finally {
         k.agent.stop();
+      }
+    });
+
+    await atest("agent: a detached run its supervisor's cap ended while the app was away is stopped for time on the next start, not resumed; an older supervisor's kill still reads as a cut", async () => {
+      for (const reason of ["cap", undefined]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        w.out({ type: "system", subtype: "init", session_id: "s-cap" });
+        f.agent.stop({ keepRuns: true });
+        w.exit(143, true, reason);
+        const g = agentFixture({ home: f.dir, detached: w.opts });
+        try {
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g)[0].state !== "working");
+          const item = only(g)[0];
+          if (reason === "cap") {
+            assert.deepStrictEqual([item.state, item.interrupted], ["done", undefined], "not cut short: nothing resumes it");
+            assert.match(item.headline, /^Stopped after .* min$/);
+          } else {
+            assert.strictEqual(item.interrupted, true, "no reason: read as before — a cut, which goes on in its session");
+          }
+        } finally {
+          g.agent.stop();
+        }
       }
     });
 
@@ -25868,7 +25950,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
   });
 
   await atest("package-dir: a local build signs with an Apple Development identity of the release team", async () => {
-    const { identityNames, pickLocalIdentity, RELEASE_TEAM_ID } = await import(path.join(__dirname, "../scripts/package-dir.mjs"));
+    const { identityNames, pickLocalIdentity, RELEASE_TEAM_ID } = await import(require("node:url").pathToFileURL(path.join(__dirname, "../scripts/package-dir.mjs")).href);
     const out = [
       '  1) 0CF0B3E7287FFB94EBF01340439E833734EF82E2 "AI Voice Editor Code Signing"',
       '  2) F41E3CE98BD3036323A1E03718AE77774D191599 "Apple Development: Created via API (LAQQ7Y8W5T)"',
