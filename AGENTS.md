@@ -609,7 +609,14 @@ already has keeps the ledger's reason
   Nothing asked and nothing left to send or push closes the card; a turn
   without the block changes nothing; a card that left Your move is no
   longer followed. A refused action's message shows
-  on the open card it came from, not only at the top of the Board. A
+  on the open card it came from, not only at the top of the Board. The Board
+  draws its cards from the saved state at once, before the first read of
+  GitHub since the start: a click in that time that finds no PR waits for
+  that read and is tried again (`untilFirstSnapshot`, up to
+  `FIRST_SNAPSHOT_WAIT_MS`) rather than being refused as "not on the
+  dashboard any more"; an action that needs no snapshot (stop, pause, an
+  answer) is never held, and once a wait ran out (a first read that builds
+  no snapshot, e.g. a settings error) later clicks are not held again. A
   move ready for you names itself wherever the PR shows — the Roomy line's
   button ("Send review →", "Push 2 fixes →") and the Cozy cell open its card
   on the Board, the one place it is sent from, since a bare "Open" left an
@@ -1383,7 +1390,11 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `checkPreflight` / `preflightReadable` allow exactly: reading that one
   JSON file, reading inside a payload folder right under the run's temp
   folder, `node <helper> [--request-sha256 <64 hex>] < <request file>` and
-  `node <helper> --digest <payload folder>` — paths followed through links,
+  `node <helper> --digest <payload folder>`, and `node <helper>
+  --file-list-part <payload folder> <n>` (since creatio-development 1.7.236
+  the whole-diff Blocker hunt reads the helper's file list back this way;
+  refused, it planned on the Context agent's list, and on crt-file-import-app
+  #15 every run aborted with `review-failed`) — paths followed through links,
   any other `node` call refused. The request file is in the run's payload
   folder, or — since creatio-development 1.7.225, whose workflow writes it
   "to the system temp directory" as `creatio-preflight-<16 hex>.json` and

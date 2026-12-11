@@ -12790,6 +12790,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         for (const cmd of [
           `node "${HELPER}" --digest "${TMP}/creatio-rereview-payload-AbC123"`,
           `node.exe "${HELPER}" --digest /c/T/prd-agent/r/tmp/creatio-rereview-payload-x`,
+          `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-AbC123" 0`,
+          `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-AbC123" 12`,
         ]) assert.deepStrictEqual(bash(kind, cmd), { allow: true }, `${kind}: ${cmd}`);
       }
 
@@ -12905,6 +12907,13 @@ test("settings search: every section is on a real tab, every tab has a section",
         `node "${HELPER}" --digest "C:/Users/me/AppData/Local/Temp/creatio-rereview-payload-x"`,
         `node "${HELPER}" --digest "${TMP}/creatio-rereview-payload-x" more`,
         `node "${HELPER}" --digest relative/creatio-rereview-payload-x`,
+        `node "${HELPER}" --file-list-part "${TMP}/other-dir" 0`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x/sub" 0`,
+        `node "${HELPER}" --file-list-part relative/creatio-rereview-payload-x 0`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x"`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" -1`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" 0 more`,
+        `node "${HELPER}" --file-list-part "${TMP}/creatio-rereview-payload-x" 0 > "${TMP}/x"`,
         // Where the stdin split and shellWords could read a command differently.
         `node "${HELPER}" \\< "C:/T/prd-agent/r/out/q.json"`,
         `node "${HELPER}" "<" "C:/T/prd-agent/r/out/q.json"`,
@@ -14640,7 +14649,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           }
         });
 
-    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false, settingsRetryMs = 5 } = {}) => {
+    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false, settingsRetryMs = 5, polled = () => true, firstSnapshotWaitMs } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const co = path.join(dir, "checkout");
@@ -14676,7 +14685,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           if (broken) throw new Error("EBUSY: settings.json is held");
           return settings;
         },
-        getSnapshot: () => snapshot,
+        // `polled`: false until the poller's first read since the start.
+        getSnapshot: () => (polled() ? snapshot : null),
         // Your live Claude sessions; a test changes the array in place.
         getSessions: () => sessions,
         // `checkout`: a flag, or a function when a test clones the repository midway.
@@ -14701,6 +14711,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ...(detachedOpts ? { detached: detachedOpts } : {}),
         // Where a session continued with "Open in Claude" writes its transcript; never your real ~/.claude.
         claudeConfigDir: claudeConfigDir ?? path.join(dir, "claude-config"),
+        firstSnapshotWaitMs,
         // A test that waits out a delay sets the clock.
         ...(now ? { now } : {}),
       });
@@ -15299,6 +15310,53 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     // A run that starts and then keeps working until it is told otherwise.
     const keepWorking = (c) => emit(c, { type: "system", subtype: "init", session_id: "s" });
     const only = (f) => f.agent.getState().items;
+
+    await atest("agent: a click right after a start waits for the dashboard's first read of GitHub instead of reading 'not on the dashboard any more'", async () => {
+      let read = false;
+      // Reviews off: the first snapshot would plan this very PR's review by itself.
+      const f = agentFixture({ script: keepWorking, polled: () => read, agent: { scenarios: { review: { mode: "off" } } } });
+      try {
+        let settled = null;
+        const asked = f.agent.act({ type: "enqueue", prId: f.snapshot.pullRequests[0].id }).then((r) => (settled = r));
+        await new Promise((r) => setTimeout(r, 50));
+        assert.strictEqual(settled, null, "it waits — no refusal while the first read runs");
+        read = true;
+        f.agent.onSnapshot(f.snapshot);
+        const res = await asked;
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        assert.ok(only(f).some((i) => i.state === "queued" || i.state === "working"), "the run was queued");
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent: before the first read of GitHub, an action that needs no snapshot (pause the agent) settles at once", async () => {
+      const f = agentFixture({ script: keepWorking, polled: () => false });
+      try {
+        let settled = null;
+        f.agent.act({ type: "pauseAgent" }).then((r) => (settled = r));
+        await new Promise((r) => setTimeout(r, 50));
+        assert.deepStrictEqual(settled, { ok: true }, "not held until the first snapshot");
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent: a first read that never comes ends the wait with 'hasn't read GitHub yet', and later clicks are not held again", async () => {
+      const f = agentFixture({ script: keepWorking, polled: () => false, firstSnapshotWaitMs: 200 });
+      try {
+        const prId = f.snapshot.pullRequests[0].id;
+        const first = await f.agent.act({ type: "enqueue", prId });
+        assert.strictEqual(first.ok, false);
+        assert.match(first.error, /hasn't read GitHub yet/);
+        const t0 = Date.now();
+        const second = await f.agent.act({ type: "enqueue", prId });
+        assert.match(second.error, /hasn't read GitHub yet/);
+        assert.ok(Date.now() - t0 < 150, "the wait ran out once — it is not repeated on every click");
+      } finally {
+        f.agent.stop();
+      }
+    });
 
     await atest("agent: a run the agent planned that fails is tried once more by itself, ten minutes on — a second failure is yours", async () => {
       let t = Date.parse("2026-11-10T10:00:00Z");

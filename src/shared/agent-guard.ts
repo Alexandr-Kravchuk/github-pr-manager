@@ -571,7 +571,8 @@ function requestProblem(text: string | null, pr: GuardPr | null): string | null 
 /**
  * The review skill's preflight (`GuardPreflight`): `node <helper> < <request>`
  * with the request in the run's payload folder and for the run's own PR, or
- * `node <helper> --digest <payload folder>`. Null when the command doesn't
+ * `node <helper> --digest <payload folder>`, or
+ * `node <helper> --file-list-part <payload folder> <n>`. Null when the command doesn't
  * start a helper, so the other rules judge it; any other use of a helper —
  * one of another plugin version included — is refused with what is allowed.
  */
@@ -590,7 +591,7 @@ function checkPreflight(command: string, pr: GuardPr | null, run: GuardRun | nul
     if (gitBashPath(w[1]).split("/").pop()?.toLowerCase() !== name) return null;
     return deny(`This run's review preflight helper is ${p.helpers.join(" or ")}; ${w[1]} is not it (a plugin updated since the run started?).`);
   }
-  const shape = `The review preflight runs as node "<helper>" [--request-sha256 <64 hex>] < "<request file: ${fwdSlash(p.tmpDir)}/creatio-preflight-<16 hex>.json, or under ${run?.outDir ? fwdSlash(run.outDir) : "the run's payload folder"}>", or node "<helper>" --digest "<payload folder>" — nothing else.`;
+  const shape = `The review preflight runs as node "<helper>" [--request-sha256 <64 hex>] < "<request file: ${fwdSlash(p.tmpDir)}/creatio-preflight-<16 hex>.json, or under ${run?.outDir ? fwdSlash(run.outDir) : "the run's payload folder"}>", or node "<helper>" --digest "<payload folder>", or node "<helper>" --file-list-part "<payload folder>" <part number> — nothing else.`;
   if (stdin) {
     const file = shellWords(stdin.file);
     // creatio-development 1.7.225 adds --request-sha256: the helper checks its stdin is this run's request.
@@ -612,6 +613,12 @@ function checkPreflight(command: string, pr: GuardPr | null, run: GuardRun | nul
     const dir = real(w[3]);
     if (dir && isAbsolutePath(w[3]) && isPayloadFolder(dir, p, real)) return { allow: true };
   }
+  // The whole-diff hunt reads the helper's file list back part by part: a read
+  // of its own payload folder's file-list.txt, nothing posted or written.
+  if (w.length === 5 && w[2] === "--file-list-part" && /^\d{1,3}$/.test(w[4])) {
+    const dir = real(w[3]);
+    if (dir && isAbsolutePath(w[3]) && isPayloadFolder(dir, p, real)) return { allow: true };
+  }
   return deny(shape);
 }
 
@@ -627,7 +634,7 @@ function fwdSlash(s: string): string {
 function preflightUsage(run: GuardRun, p: GuardPreflight): string {
   const helper = fwdSlash(p.helpers[0] ?? "<helper>");
   const tmp = fwdSlash(p.tmpDir);
-  return `node runs only the review preflight here, as node "${helper}" --request-sha256 <the request's sha256> < "${tmp}/creatio-preflight-<its first 16 hex>.json" (this run's system temp folder is ${tmp}; write the request there with the Write tool) or node "${helper}" --digest "<payload folder>" — no other script, no shell around it.`;
+  return `node runs only the review preflight here, as node "${helper}" --request-sha256 <the request's sha256> < "${tmp}/creatio-preflight-<its first 16 hex>.json" (this run's system temp folder is ${tmp}; write the request there with the Write tool) or node "${helper}" --digest "<payload folder>" or node "${helper}" --file-list-part "<payload folder>" <part number> — no other script, no shell around it.`;
 }
 
 // ---------------------------------------------------------------------------
