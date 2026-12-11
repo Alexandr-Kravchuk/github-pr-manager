@@ -16,6 +16,7 @@ import {
   runNotifyCycle,
 } from "../shared/notify";
 import { markSeen } from "../shared/state";
+import { createQuitRuns } from "./quit-runs";
 import { fetchReviewReadiness, inaccessibleReadiness } from "../shared/review-readiness";
 import type {
   AgentAction,
@@ -188,6 +189,16 @@ function updateKeepAwake(): void {
   keepAwake.update(Boolean(agent && agent.getState().running.length > 0));
 }
 let systemSuspended = false;
+/**
+ * Whether a quit leaves the agent's runs running: an update's quit and
+ * Restart PR Dashboard do, a plain Quit ends them (`quit-runs.ts`).
+ */
+const quitRuns = createQuitRuns({
+  stopAgent: (opts) => agent?.stop(opts),
+  relaunch: () => app.relaunch(),
+  quit: () => app.quit(),
+  log: diag,
+});
 
 // Signals the first time createWindow() assigns mainWindow. The second-instance
 // handler's deferred focus waits on THIS — a window actually existing — rather
@@ -817,6 +828,8 @@ function createWindow({ show = true }: { show?: boolean } = {}): void {
   const wakePoller = (): void => void poller?.wake();
   const backFromHiding = (): void => {
     trayController.cancelQuitting();
+    // An update's quit or a Restart that didn't happen: a later plain Quit ends the runs again.
+    quitRuns.shown();
     wakePoller();
   };
   mainWindow.on("focus", backFromHiding);
@@ -1510,10 +1523,13 @@ function startApp(): void {
   // unit-tested rather than only wired. Installed after the window so the
   // forwarded events have somewhere to land.
   installAppMenu(
-    createMenuActions({
-      focusWindow: focusMainWindow,
-      send: (channel) => sendToRenderer(channel, undefined),
-    }),
+    {
+      ...createMenuActions({
+        focusWindow: focusMainWindow,
+        send: (channel) => sendToRenderer(channel, undefined),
+      }),
+      restart: () => quitRuns.restart(),
+    },
     { devItems: !app.isPackaged },
   );
 
@@ -1594,7 +1610,9 @@ if (isPrimaryInstance) {
   // instead of second-guessing the quit pipeline's event timing.
   app.on("before-quit", () => {
     trayController.markQuitting();
-    agent?.stop();
+    // A Quit ends the agent's runs; an update or a Restart leaves them running
+    // under their supervisors, and the next start takes them up (`reattach`).
+    quitRuns.beforeQuit();
   });
 
   // electron-updater's quitAndInstall: emitted on Electron's native
@@ -1602,5 +1620,9 @@ if (isPrimaryInstance) {
   // emits before-quit after they are gone — the close would be intercepted
   // and the update would never install) and, for symmetry, by
   // electron-updater's Windows path right before its app.quit().
-  nativeAutoUpdater.on("before-quit-for-update", () => trayController.markQuitting());
+  // On both it comes before before-quit, so the agent's runs outlive the update.
+  nativeAutoUpdater.on("before-quit-for-update", () => {
+    trayController.markQuitting();
+    quitRuns.beforeQuitForUpdate();
+  });
 }

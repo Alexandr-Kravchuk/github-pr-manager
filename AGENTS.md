@@ -18,7 +18,10 @@ Three layers:
   quitAndInstall closes windows before `before-quit`), and the window's
   `session-end` (Windows shutdown/logout never emits `before-quit`) — and is
   re-armed state-based when the window is next shown, never by racing the quit
-  pipeline's event timing. The icon's `click`/`double-click` handlers are
+  pipeline's event timing. `before-quit-for-update` and the app menu's
+  "Restart PR Dashboard" (`quitRuns.restart()`) also set the `keepRuns`
+  latch in `main/quit-runs.ts` (`createQuitRuns`), so `before-quit` stops
+  the agent with `keepRuns` — see "A run outlives an update or a Restart". The icon's `click`/`double-click` handlers are
   registered **only off macOS**: macOS emits `click` while it is already opening
   the context menu, so on darwin they reopened the window on any click on the
   menu bar icon, bypassing the "Open PR Dashboard" item; there the menu is the
@@ -1520,6 +1523,151 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `checkOrchestratorUse`. On the evening of 2026-11-25 the sessions around the
   workflow were a third of the cost: $23 checking a brief's questions in the
   code beside the workflow, $20 waiting by looking ($15 of it in one review).
+- **A run outlives an update or a Restart** (`main/agent/detached.ts`). A
+  session's stdio belongs to a supervisor the app starts detached, never to
+  the app: on stdin EOF a session waiting on its Workflow ends without the
+  Workflow's result. The supervisor is the OS's own shell — `/bin/sh` on
+  macOS and Linux (perl and python aren't promised), Windows PowerShell 5.1
+  from System32 on Windows, .NET calls only, no cmdlet — `New-Object` is one
+  too, so objects come from `[Type]::new` (PowerShell 5.0+); a PowerShell 7
+  `PSModulePath` breaks module loading, so the supervisor runs without it,
+  and a test keeps both Windows scripts cmdlet-free and ASCII. Its kill (Stop,
+  the time limit, a Quit, the cap) ends claude's whole process tree —
+  `KillTree`: System32 `taskkill.exe /PID <id> /T /F` through
+  `ProcessStartInfo`, `Process.Kill()` only as the fallback — as Node's job
+  object did for a child of the app; `Kill()` alone left claude's Bash and
+  tool processes running. POSIX sends claude one SIGTERM and doesn't
+  escalate: claude runs in the supervisor's own process group (`setsid` by
+  the detached spawn; non-interactive sh has no job control), so a group kill
+  would end the supervisor before it writes `exit.json`, and a process claude
+  started outlives it unless claude ends it on SIGTERM.
+  On Windows it is started through WMI — `Win32_Process.Create` via
+  `[wmiclass]`, hidden (`wmiCreate`) — not as the app's child: Node puts its
+  children in a job that ends them with the app, and a detached Windows
+  PowerShell 5.1 (no console) does nothing at all (both checked on Windows
+  11). The WMI call is asynchronous (`execFile`; it can take seconds, and
+  the main thread must not wait): `launchDetached` returns its handle at
+  once, the follower takes the pid when it comes (a refused launch ends the
+  run as one that never started), and `supervisor.json` is written the
+  moment it is known. Until then the run has none: an update's quit cuts it
+  (interrupted, `inbox/kill` written — a supervisor WMI starts after all
+  reads it on its first look), and a start that finds a `working` run
+  without `supervisor.json` writes `inbox/kill` too before marking it
+  interrupted. Accepted: such a late supervisor that is still ending when
+  the resume reuses its folder could leave its `exit.json` there. A process WMI starts gets your default environment, not the run's,
+  so the run's goes in `proc/env.bin` (NUL-separated, `windowsEnvBlock`),
+  which the supervisor reads and deletes before it starts claude with it —
+  `PSModulePath` and the session's git settings included. A launch WMI
+  refuses, and a start that gives up a run with no `supervisor.json`, delete
+  it themselves (`discardRunEnv`): no supervisor will, and mode 0600 means
+  nothing on Windows. Never the app's
+  binary: the NSIS installer stops every process whose path is under the
+  install folder (`allowOnlyOneInstallerInstance.nsh`), and Squirrel swaps
+  the macOS bundle.
+  It is dumb and file-only, in `<userData>/agent/runs/<runId>/proc` beside the
+  guard file, where no restricted session writes: `inbox/<seq>.in` (stdin, in
+  name order, written to a temporary name and renamed), `inbox/close` and
+  `inbox/kill`, `out.jsonl`, `err.log`, `claude.pid`, `alive` (every ~2 s),
+  `exit.json` (`{code, killed, reason}`, its last write; `reason`, when it
+  killed: `kill` — the app asked through `inbox/kill` — or `cap`); the app writes
+  `supervisor.json` and `awake.json`. The app decides when stdin closes
+  (`endsInput`, the child's rule), so a turn that ends while the app is away
+  waits for it. claude is found on PATH by full path, absolute entries only,
+  `.exe`/`.com` only on Windows (a `.cmd` would run through cmd.exe); its
+  Windows command line is built with `quoteWindowsArg` into `args.txt`. A
+  run the app never comes back to is killed after `SUPERVISOR_CAP_MS` (24 h).
+  The follower reads that kill as timed out (`killEndsAsTimeout`), as it does a
+  `kill` it never asked for itself — the time limit's kill a Restart overtook
+  before `exit.json` — so neither is cut short and resumed; a kill it asked for
+  (Stop, its own limit) keeps what it set, and an `exit.json` with no `reason`
+  (a supervisor from an older build) reads as before.
+  - **Stop.** A Quit (`agent.stop()`) asks every supervisor to kill and marks
+    the runs interrupted, as before — they go on in their session
+    (`recoverInterrupted`). Windows' `session-end` does the same. An update's
+    quit or Restart (`stop({ keepRuns })`) detaches the handles instead: the
+    items stay `working` on disk, and so does one being taken up or past its
+    session (diagrams drawn); one still getting ready (no session yet, its
+    `proc` wiped when it went `working`) is interrupted.
+  - **Start.** A `working` item with a `supervisor.json` is taken up
+    (`reattach` → `attachDetached`): its output read from the start without
+    calling `onProgress` (an old usage reading would bring back a hold you
+    let go of), then followed. Live means the pid is alive **and** its command
+    line names the `proc` folder (`readCommandLine`: `ps`; on Windows
+    Win32_Process through `[wmisearcher]` in Windows PowerShell 5.1, its
+    output set to UTF-8 first — a redirected stdout is the OEM code page
+    otherwise, and a userData path outside ASCII never matched; there the
+    folder is matched as the supervisor's line quotes it, inside a
+    PowerShell string literal with its `'` doubled, case-insensitively) —
+    the heartbeat decides only when the command line can't be read. Ended meanwhile, its
+    end goes through `finishRun` like any run's, its cost spent once (the
+    `counted` mark) — spent before anything can give its result up: settings
+    still unreadable at its end (read again six times, `settingsRetryMs`, past
+    main's 5 s failed-read memo) mark it interrupted, and the resume wipes
+    `proc`, the mark with it. A supervisor gone with no `exit.json` is `lost`:
+    `cutShort` calls it cut ("its supervisor ended without saying how the
+    session ended" — also seen while the app looks on), and it goes on in its
+    session. A re-attached run's end waits for the first snapshot and reads
+    its PR and the settings then; its time limit carries on from
+    `awake.json`; keep-awake follows the `running` map, which it rejoins. A
+    run going on with your answer keeps that through the restart
+    (`answeredRun` on the item, so `stopMovedRuns` still leaves it alone),
+    and a paused run who paused it (`pausedBy`: `agent` or `you`, set by
+    `pauseRun`, cleared on resume and at the run's end), so resuming the agent
+    still lets go only of the runs it paused.
+  - **Trust.** What the session recorded through the run's wrapper while the
+    app was away is trusted like a record made while the app looked on: the
+    app reads the folder only at the end either way, and the same session
+    wrote it. (A resumed run is a new session, so its folder is still made
+    afresh.) A re-attached drive's `pushTo` is memory-only and gone: it is
+    rebuilt at the drive's end with `recoverPushTo`, `recovered` (pushed only
+    on your click), or the drive starts over (`startDriveOver`, shared with
+    the resume path). `out.jsonl` and `exit.json` are files at rest: a
+    restricted session can't reach `proc`, but a full-context drive writes
+    anywhere and could forge its own stream there (a result, a cost, a usage
+    reading) — no more than its stdout could say, and its push still goes
+    through `recoverPushTo` and your click.
+  - **Giving up never leaves a second session.** Every path that calls a
+    taken-up run interrupted or lost writes `inbox/kill` first, and the
+    settings and the PR are read at the run's end, not at the attach — right
+    after an installer they may be unreadable for a moment. A supervisor
+    that is gone reads no `inbox/kill`, and its claude may live on (POSIX:
+    the background subshell outlives the sh; Windows: claude.exe outlives
+    PowerShell). So reattach's give-up and a lost run's end — one helper,
+    `giveUpSession`, the kill request and the direct end together — and every
+    resume (which wipes `proc`, `claude.pid` with it) first end that claude
+    directly (`endOrphanedClaude`): only the process in `claude.pid` that is
+    alive and whose command line names the run's session after
+    `--session-id` or `--resume` (`claudeNamesSession`) — SIGTERM, then
+    SIGKILL after a grace; `taskkill /PID <pid> /T /F` on Windows. A reused
+    pid, an unreadable command line or an item with no session is left to
+    `inbox/kill` alone; an ended one is logged `run/orphan-ended`.
+  - **Quit or keep.** `main/quit-runs.ts` holds the latch: the native
+    autoUpdater's `before-quit-for-update` and the Restart item set it,
+    `before-quit` stops the agent with it and consumes it, and the window
+    shown or focused again resets it (beside the tray's `cancelQuitting`) —
+    an aborted update's quit otherwise left a later plain Quit keeping the
+    runs. An aborted update quit while the window stays hidden is not seen.
+  - **Version skew.** After an update the new build's `hook.js` and
+    `capture.js` judge the old run's `guard.json` and `run.json`: keep those
+    formats readable by the next build (a field added is fine, one renamed
+    must be read both ways).
+  - **During the update** the guard hook and the publish wrapper, which run
+    the app's binary, can't start. `hookCommand` ends in `|| exit 2`, so a
+    hook that fails or can't start refuses the call; Claude Code would
+    otherwise let any exit status but 2 through (checked through `sh -c`: a
+    missing binary and a crash give 2, an allow stays 0). Not checked: which
+    shell runs hooks on Windows — `||` and `exit 2` parse in Git Bash and in
+    cmd alike.
+  - **Downgrading while runs live is unsafe.** A build without this feature
+    marks the `working` items interrupted and resumes their sessions beside
+    the live ones, two sessions in one worktree. Quit first, which ends them.
+  - **Unverified on Windows**: a real NSIS update with a run in flight, and
+    the Restart item in the running app. The UTF-8 output of the
+    command-line read, the direct kill (`taskkill`), the supervisor's tree
+    kill (`KillTree`), `[Type]::new` in place of `New-Object` and the
+    asynchronous WMI launch came after the Windows 11 checks and have not run
+    there yet (both scripts parse in PowerShell's parser, and the supervisor
+    ran under pwsh 7 on macOS, where the `Kill()` fallback ended its stand-in).
 - **The computer's sleep doesn't end a run.** On 2026-11-26 six runs started
   in a short wake from Modern Standby, froze with the system, and were all
   "Stopped after 120 min" at the next wake — two hours of sleep and a few
@@ -1534,7 +1682,8 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   injected): the setting is read only while a run works on mains power, at
   most once per `KEEP_AWAKE_SETTING_TTL_MS` (30 s) — the agent pushes its
   state every quarter second — so turning it off mid-run takes hold within
-  that, and one that can't be read is off. Modern
+  that, and one that can't be read is off. A run a restart took up keeps
+  the awake time it had used (`awakeDeadline`'s `elapsedMs`). Modern
   Standby may still sleep on a lid or power button — the awake deadline is
   what keeps such a run. `main.log` records each system suspend (with the
   runs working) and resume.

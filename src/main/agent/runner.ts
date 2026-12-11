@@ -163,7 +163,12 @@ export function buildClaudeArgs(spec: RunSpec): string[] {
  */
 export function hookCommand(execPath: string, hookScript: string, kind: AgentRunKind, prUrl: string, guardFile?: string): string {
   const q = (p: string) => `"${p.replace(/\\/g, "/").replace(/"/g, "")}"`;
-  return `${q(execPath)} ${q(hookScript)} ${kind} ${q(prUrl)}${guardFile ? ` ${q(guardFile)}` : ""}`;
+  // Fail closed: Claude Code lets a tool call through when its hook exits with
+  // anything but 2, and a hook that can't start (127) is such a hook. A run
+  // outlives the app across an update (`detached.ts`), and while the update
+  // replaces the app's binary the hook can't run: every call is refused then,
+  // never let through unguarded.
+  return `${q(execPath)} ${q(hookScript)} ${kind} ${q(prUrl)}${guardFile ? ` ${q(guardFile)}` : ""} || exit 2`;
 }
 
 /**
@@ -283,6 +288,12 @@ export interface RunOutcome {
   timedOut: boolean;
   stopped: boolean;
   stderr: string;
+  /**
+   * A detached run (`detached.ts`) whose supervisor is gone with no word of
+   * how its session ended — ended with the computer's shutdown or sign-out,
+   * or killed — while the app was closed or looked away.
+   */
+  lost?: boolean;
 }
 
 /**
@@ -301,9 +312,10 @@ const CUT_SIGNALS: ReadonlySet<string> = new Set(["SIGINT", "SIGTERM", "SIGHUP",
  * short by a Windows restart into "Reviewed — nothing to post". The app's own
  * Stop and time limit are told apart before this is asked.
  */
-export function cutShort(outcome: Pick<RunOutcome, "progress" | "exitCode" | "signal">): string | null {
+export function cutShort(outcome: Pick<RunOutcome, "progress" | "exitCode" | "signal" | "lost">): string | null {
   const { result, backgroundTasks } = outcome.progress;
   if (result && result.subtype !== "error_during_execution" && backgroundTasks === 0) return null;
+  if (outcome.lost) return "its supervisor ended without saying how the session ended";
   if (outcome.exitCode === STATUS_CONTROL_C_EXIT) return "its process was ended (Ctrl+C, or Windows shutting down or signing out)";
   if (outcome.signal && CUT_SIGNALS.has(outcome.signal)) return `its process was ended (${outcome.signal})`;
   if (backgroundTasks > 0) return "its process ended while its workflow was still running";
@@ -319,10 +331,11 @@ export function cutShort(outcome: Pick<RunOutcome, "progress" | "exitCode" | "si
  * `stepMs` and counts at most twice that per step, so a frozen stretch adds
  * one step, not its length.
  */
-export function awakeDeadline(ms: number, onExpire: () => void, opts: { stepMs?: number; now?: () => number } = {}): { stop(): void; awakeMs(): number } {
+export function awakeDeadline(ms: number, onExpire: () => void, opts: { stepMs?: number; now?: () => number; elapsedMs?: number } = {}): { stop(): void; awakeMs(): number } {
   const now = opts.now ?? (() => Date.now());
   const step = Math.max(1, Math.min(opts.stepMs ?? 30_000, Math.ceil(ms / 4)));
-  let awake = 0;
+  // A run taken up again by a restarted app (`detached.ts`) keeps the awake time it had used.
+  let awake = Math.max(0, opts.elapsedMs ?? 0);
   let last = now();
   let done = false;
   const timer = setInterval(() => {
@@ -350,6 +363,12 @@ export interface RunHandle {
   interrupt(): void;
   resume(text?: string): void;
   stop(): void;
+  /**
+   * Lets go of a detached run without ending it (`detached.ts`): the app is
+   * restarting or updating, and the next start takes it up again. `done`
+   * then never settles. Absent on a run whose process is the app's child.
+   */
+  detach?(): void;
   done: Promise<RunOutcome>;
 }
 
@@ -362,8 +381,9 @@ export const spawnClaude: Spawner = (args, cwd, env) => spawn("claude", args, { 
  * the first user message; stdin stays open for hints and is closed once the
  * session reports its result, which ends the process.
  */
-export function startRun(spec: RunSpec, onProgress: (p: RunProgress) => void, spawner: Spawner = spawnClaude): RunHandle {
-  const env: NodeJS.ProcessEnv = {
+/** The environment a session runs in, whichever way it is started. */
+export function runEnv(spec: Pick<RunSpec, "env">): NodeJS.ProcessEnv {
+  return {
     ...launcherEnv(process.env),
     // The guard hook is the app's own binary running as Node.
     ELECTRON_RUN_AS_NODE: "1",
@@ -371,6 +391,15 @@ export function startRun(spec: RunSpec, onProgress: (p: RunProgress) => void, sp
     GH_PROMPT_DISABLED: "1",
     ...spec.env,
   };
+}
+
+/** Whether a session's turn that ended with this progress closes its stdin — the same rule for a child and a detached run. */
+export function endsInput(before: RunProgress, after: RunProgress): boolean {
+  return Boolean(after.result && after.result !== before.result && after.result.subtype !== "error_during_execution" && after.backgroundTasks === 0);
+}
+
+export function startRun(spec: RunSpec, onProgress: (p: RunProgress) => void, spawner: Spawner = spawnClaude): RunHandle {
+  const env = runEnv(spec);
   const child = spawner(buildClaudeArgs(spec), spec.cwd, env);
   let progress = initialProgress();
   let stderr = "";
@@ -405,9 +434,7 @@ export function startRun(spec: RunSpec, onProgress: (p: RunProgress) => void, sp
       // the session goes on: only a finished turn closes stdin — and not while
       // a background workflow runs, whose notification starts another turn
       // (Claude Code runs it either way; stdin stays open so hints still land).
-      if (progress.result && progress.result !== before.result && progress.result.subtype !== "error_during_execution" && progress.backgroundTasks === 0) {
-        closeStdin();
-      }
+      if (endsInput(before, progress)) closeStdin();
     }
   });
   child.stderr?.setEncoding("utf8");

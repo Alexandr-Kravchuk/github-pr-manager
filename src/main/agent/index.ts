@@ -71,6 +71,7 @@ import {
   hostFlag,
   planHash,
   prepareRunFolder,
+  runFolderAt,
   publishedCount,
   publishPlan,
   readPlanText,
@@ -84,7 +85,8 @@ import { execFileSync } from "node:child_process";
 
 import { launcherEnv } from "../../shared/claude-launch";
 import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
-import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type Spawner } from "./runner";
+import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type RunSpec, type Spawner } from "./runner";
+import { attachDetached, discardRunEnv, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
 import { approveAgainRequest, approveRequest, checkBaseOnly, checkReapproval, markReadRequest, reapproveRequest, reaskRequest, unmarkReadRequest } from "./reapprove";
 import { STACK_REBASE_HINT, stackLayer, stackRules } from "../../shared/agent-stack";
@@ -143,13 +145,22 @@ export interface AgentDeps {
   git?: GitRunner;
   /** git for the agent's own clone and what fills it (`runGitLong`); tests pass `git` alone. */
   slowGit?: GitRunner;
+  /** Runs a session as the app's own child (`startRun`) — the tests' stand-in for claude. Without it, sessions run detached. */
   spawner?: Spawner;
+  /**
+   * A session runs under a detached supervisor (`detached.ts`) that outlives
+   * the app's restart — the default whenever `spawner` is absent; a test sets
+   * this to run detached with stand-ins.
+   */
+  detached?: DetachedOptions;
   /** Parses diagrams in the renderer's mermaid (a flowchart needs a DOM); absent, none is posted. */
   checkMermaid?: MermaidChecker;
   now?: () => Date;
   /** Called whenever what the agent shows changed. */
   onChange?: () => void;
   tickMs?: number;
+  /** How long a run taken up again after a restart waits between reads of unreadable settings at its end (`finishRun`); 3 s by default. */
+  settingsRetryMs?: number;
   /** Claude Code's config folder, where a session you continued writes its transcript; `CLAUDE_CONFIG_DIR` or ~/.claude by default. */
   claudeConfigDir?: string;
   /** How long a click before the first snapshot waits for it; `FIRST_SNAPSHOT_WAIT_MS` by default, a test shortens it. */
@@ -176,7 +187,13 @@ export interface Agent {
    * on it" (and no "Let the agent …") until the PR itself changes.
    */
   sessionsChanged(): void;
-  stop(): void;
+  /**
+   * The app is going. A Quit ends the runs in flight (they go on in their
+   * session at the next start, `recoverInterrupted`); an update or a Restart
+   * (`keepRuns`) leaves the detached ones running, and the next start takes
+   * them up again (`reattach`).
+   */
+  stop(opts?: { keepRuns?: boolean }): void;
 }
 
 /** How many recent things a run keeps for the companion's plan-and-log view. */
@@ -701,6 +718,9 @@ export function hostHeld(snapshot: DashboardResponse | null, hostLabel: string):
   return null;
 }
 
+/** How often a re-attached run's end reads unreadable settings again before giving up its result (`finishRun`). */
+const SETTINGS_RETRIES = 6;
+
 interface Running {
   handle: RunHandle;
   progress: RunProgress;
@@ -736,6 +756,41 @@ export function createAgent(deps: AgentDeps): Agent {
     if (journalReady) observe();
   });
   const running = new Map<string, Running>();
+  /** Sessions run detached (`detached.ts`), outliving a restart — always, but in a test that runs them as children. */
+  const detachedRuns = deps.detached !== undefined || deps.spawner === undefined;
+  const procDirOf = (runId: string) => path.join(deps.dir, "runs", runId, PROC_DIR);
+  /**
+   * Ends a run's claude its supervisor left behind (`endOrphanedClaude`): only
+   * one whose command line names the item's session. Awaited before the run
+   * can be resumed — the resume wipes the folder, `claude.pid` with it.
+   */
+  const endOrphan = async (item: AgentItemRecord): Promise<void> => {
+    if (!detachedRuns || !item.sessionId) return;
+    try {
+      if (await endOrphanedClaude(procDirOf(item.runId), item.sessionId, deps.detached)) logRun(item, "orphan-ended", { sessionId: item.sessionId });
+    } catch {
+      // Best effort: inbox/kill was written too.
+    }
+  };
+  /**
+   * Gives up on a run's session for good: its supervisor asked to end claude
+   * (`inbox/kill`), and a claude a supervisor that is gone left behind ended
+   * directly — before the session can be resumed, so the resume is never a
+   * second one beside it. The one place that does both: reattach's give-up
+   * and a lost run's end (`finishRun`).
+   */
+  const giveUpSession = async (item: AgentItemRecord): Promise<void> => {
+    requestRun(procDirOf(item.runId), "kill");
+    await endOrphan(item);
+  };
+  const launch = (spec: RunSpec, runDir: string, onProgress: (p: RunProgress) => void): RunHandle =>
+    detachedRuns ? launchDetached(spec, path.join(runDir, PROC_DIR), onProgress, deps.detached) : startRun(spec, onProgress, deps.spawner);
+  /** Runs a restart left running, being taken up again (`reattach`). */
+  const attaching = new Set<string>();
+  /** Settles once the dashboard has read the PRs since this start: a run taken up again ends against them. */
+  let markSnapshotSeen!: () => void;
+  const snapshotSeen = new Promise<void>((r) => (markSnapshotSeen = r));
+  if (deps.getSnapshot()) markSnapshotSeen();
   let idle: Record<string, string> = {};
   /** When each PR waiting to settle starts by itself (the plan's `settling`), by PR id. */
   let settling: Record<string, string> = {};
@@ -779,9 +834,23 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   // A run that was in flight when the app closed did not finish: say so now.
-  // It goes on by itself once the PRs are known (`recoverInterrupted`).
+  // It goes on by itself once the PRs are known (`recoverInterrupted`). One a
+  // restart or an update left running under its supervisor is taken up again
+  // instead (`reattach`, below): it stays "working".
+  const toAttach: AgentItemRecord[] = [];
   for (const item of store.data.items) {
-    if (item.state === "working") markInterrupted(item, now().toISOString());
+    if (item.state === "working" && detachedRuns && hasDetachedRun(procDirOf(item.runId))) toAttach.push(item);
+    else if (item.state === "working") {
+      // No supervisor.json: the app ended while a Windows launch waited on WMI, and the
+      // supervisor may have started after all. Asked to end its claude: it reads inbox/kill on
+      // its first look, and the resume ends a claude in claude.pid first (`endOrphan`).
+      // Its environment (env.bin) is deleted too: a supervisor that never started won't.
+      if (detachedRuns) {
+        requestRun(procDirOf(item.runId), "kill");
+        discardRunEnv(procDirOf(item.runId));
+      }
+      markInterrupted(item, now().toISOString());
+    }
     // A drive's result from before this start: its push and its answer are
     // checked against what the app took in memory before the session
     // (`pushTo`), and that is gone. Marked to run again until
@@ -958,14 +1027,17 @@ export function createAgent(deps: AgentDeps): Agent {
     item.headline = `Interrupted — ${why}`;
     item.interrupted = true;
     item.resumeSession = undefined;
+    delete item.pausedBy;
     item.finishedAt = at;
     if (store.data.ledger[item.key]?.state === "started") store.data.ledger[item.key].state = "failed";
   }
 
-  function pauseRun(item: AgentItemRecord, r: Running): void {
+  /** Pauses a run in flight: by pausing the whole agent, or by you (its own Pause), which the agent's resume leaves alone. */
+  function pauseRun(item: AgentItemRecord, r: Running, by: "you" | "agent"): void {
     r.handle.interrupt();
     r.paused = true;
-    r.byAgentPause = true;
+    r.byAgentPause = by === "agent";
+    item.pausedBy = by;
     item.headline = "Paused";
   }
 
@@ -973,6 +1045,7 @@ export function createAgent(deps: AgentDeps): Agent {
     r.handle.resume();
     r.paused = false;
     r.byAgentPause = false;
+    delete item.pausedBy;
     item.headline = runningHeadline(item);
   }
 
@@ -988,7 +1061,7 @@ export function createAgent(deps: AgentDeps): Agent {
     for (const [runId, r] of running) {
       const item = findItem(runId);
       if (!item) continue;
-      if (on && !r.paused) pauseRun(item, r);
+      if (on && !r.paused) pauseRun(item, r, "agent");
       else if (!on && r.paused && r.byAgentPause) resumeRun(item, r);
     }
     // Resume is "start runs again": a usage hold it can't see past would leave it doing nothing.
@@ -1763,6 +1836,7 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   function onSnapshot(snapshot: DashboardResponse): void {
+    markSnapshotSeen();
     firstSnapshotSeen();
     // The first snapshot after a start: drive results from before it are read again (their clone is checked against the PR's).
     if (!recovering) {
@@ -1996,34 +2070,37 @@ export function createAgent(deps: AgentDeps): Agent {
     tick();
   }
 
+  /** A run that ended in a failure: said on its card, logged, tried again later when that may help. */
+  function failRun(item: AgentItemRecord, headline: string, error: string | undefined, endStats: Record<string, unknown> | undefined): void {
+    item.state = "error";
+    item.headline = headline;
+    item.error = error;
+    item.finishedAt = stamp();
+    // Tried once more by itself a while later — most failures are the network
+    // or a clone busy for a moment. Not your own ask (yours to repeat), not a
+    // run that is a try again already, not one cut short again and again, and
+    // not one with no checkout: the plan holds such a PR back, so the try would never come.
+    if (RETRIED.has(item.scenario) && !item.key.endsWith("|asked") && !item.retryOf && !headline.startsWith("Cut short") && !headline.startsWith(NO_CHECKOUT_WHY)) {
+      item.retryAt = new Date(now().getTime() + RETRY_AFTER_MS).toISOString();
+    }
+    // Recorded even when the run never started, or every tick would queue the
+    // same PR again; a new head commit is a new key and gets another try.
+    store.data.ledger[item.key] = { state: "failed", at: item.finishedAt, runId: item.runId };
+    logRun(item, "failed", {
+      detail: clip(error ? `${headline}: ${error}` : headline, 1500),
+      ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+      ...(endStats ? { ...(typeof endStats.ms === "number" ? { ms: endStats.ms } : {}), data: endStats } : {}),
+    });
+    void store.save();
+    changed();
+    announce(item, "failed");
+  }
+
   async function run(item: AgentItemRecord, pr: PullRequest | null, all: Settings): Promise<void> {
     const s = all.agent;
     /** How the session went, once it has ended — on the run's end line, failed or not. */
     let endStats: Record<string, unknown> | undefined;
-    const fail = (headline: string, error?: string) => {
-      item.state = "error";
-      item.headline = headline;
-      item.error = error;
-      item.finishedAt = stamp();
-      // Tried once more by itself a while later — most failures are the network
-      // or a clone busy for a moment. Not your own ask (yours to repeat), not a
-      // run that is a try again already, not one cut short again and again, and
-      // not one with no checkout: the plan holds such a PR back, so the try would never come.
-      if (RETRIED.has(item.scenario) && !item.key.endsWith("|asked") && !item.retryOf && !headline.startsWith("Cut short") && !headline.startsWith(NO_CHECKOUT_WHY)) {
-        item.retryAt = new Date(now().getTime() + RETRY_AFTER_MS).toISOString();
-      }
-      // Recorded even when the run never started, or every tick would queue the
-      // same PR again; a new head commit is a new key and gets another try.
-      store.data.ledger[item.key] = { state: "failed", at: item.finishedAt, runId: item.runId };
-      logRun(item, "failed", {
-        detail: clip(error ? `${headline}: ${error}` : headline, 1500),
-        ...(item.sessionId ? { sessionId: item.sessionId } : {}),
-        ...(endStats ? { ...(typeof endStats.ms === "number" ? { ms: endStats.ms } : {}), data: endStats } : {}),
-      });
-      void store.save();
-      changed();
-      announce(item, "failed");
-    };
+    const fail = (headline: string, error?: string) => failRun(item, headline, error, endStats);
     const kind = runKindOf(item.scenario);
     const runDir = path.join(deps.dir, "runs", item.runId);
 
@@ -2038,23 +2115,16 @@ export function createAgent(deps: AgentDeps): Agent {
       item.resumeSession = undefined;
       return fail("Can't resume — its folder is gone; run it again");
     }
+    // A session left behind by a supervisor that ended (a Quit while it was taken up, a crash):
+    // ended before the same session goes on in the same folder.
+    if (resume) await endOrphan(item);
     // A drive going on after a restart: where it pushes is rebuilt now, before its session
     // works again, from the clone the app finds for the PR — and pushed only on your click.
     if (resume && kind === "drive" && !item.pushTo) {
       try {
         await recoverPushTo(item);
       } catch (e) {
-        item.resumeSession = undefined;
-        // Nothing vouches for where it would push: it starts over as a new run, as every
-        // drive did before (a clone whose config redirects a push is refused here each time).
-        logRun(item, "not-resumed", { detail: `its push place couldn't be rebuilt: ${(e as Error).message} — starts over` });
-        if (pr) {
-          const asked = item.key.endsWith("|asked") && !item.notAsked;
-          const reasons = askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false);
-          const from = carried(item, true);
-          await closeAs(item, AGENT_CLOSED.rerun);
-          if (enqueueAsked(pr, s, "drive", reasons, undefined, from, asked ? "asked" : "own").ok) return;
-        }
+        if (await startDriveOver(item, pr, s, e as Error)) return;
         return fail("Couldn't take the drive up again after the restart", (e as Error).message);
       }
     }
@@ -2082,6 +2152,8 @@ export function createAgent(deps: AgentDeps): Agent {
     }
     store.data.ledger[item.key] = { state: "started", at: stamp(), runId: item.runId };
     store.data.runsToday += 1;
+    // Nothing of an earlier session of this item's (a resume, Run again) is taken for this one's after a restart.
+    fs.rmSync(procDirOf(item.runId), { recursive: true, force: true });
     item.state = "working";
     item.startedAt = stamp();
     item.headline = runningHeadline(item);
@@ -2089,9 +2161,10 @@ export function createAgent(deps: AgentDeps): Agent {
     // What an earlier run of this item showed (Resume, an answer) gives way to this run's.
     // Read before it goes: a session going on after Claude's usage limit is told to take its workflow up from its cache.
     const afterLimit = resume !== null && item.afterLimit === true;
-    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow"] as const) delete item[k];
+    for (const k of ["output", "result", "plan", "planHash", "planEdited", "drive", "error", "published", "pushed", "interrupted", "usageRefused", "afterLimit", "follow", "answeredRun", "pausedBy"] as const) delete item[k];
     const answer = item.answer;
     item.answer = undefined;
+    if (answer) item.answeredRun = true;
     if (!resume) item.checkout = checkout ?? undefined;
     void store.save();
     changed();
@@ -2277,8 +2350,8 @@ export function createAgent(deps: AgentDeps): Agent {
       ...(full ? [] : sessionFolders(sessionRoots, dir, sessionId)),
     ];
 
-    const entry: Running = { handle: null as unknown as RunHandle, progress: null as unknown as RunProgress, recent: [], paused: false, takeOver: false, byAgentPause: false, offStop: false, ...(answer ? { answered: true } : {}) };
-    const handle = startRun(
+    const entry = newEntry(answer ? { answered: true } : {});
+    const handle = launch(
       {
         cwd: dir,
         sessionId,
@@ -2325,45 +2398,216 @@ export function createAgent(deps: AgentDeps): Agent {
           ...tempEnv,
         },
       },
-      (progress) => {
-        if (progress.activity && progress.activity !== entry.progress?.activity) {
-          entry.recent = [...entry.recent, { at: stamp(), text: progress.activity }].slice(-RECENT_MAX);
-        }
-        const reading = progress.rateLimit;
-        const fresh = reading !== entry.progress?.rateLimit;
-        entry.progress = progress;
-        // A new usage reading only, against the cap as it is now — as
-        // `usageHoldNow` reads it: the cap the run started with would write a
-        // hold a raised cap drops on the next tick, and again on every event.
-        const hold = fresh && reading ? usageHold(reading, settings()?.limits.usageCap ?? s.limits.usageCap, now().getTime()) : null;
-        if (hold) {
-          holdForUsage(hold);
-          usageProbe = null;
-        } else if (usageProbe?.runId === item.runId && (reading !== null || progress.toolCalls > 0)) {
-          // Claude let the first run after a released hold through: the rest may start.
-          usageProbe = null;
-          setImmediate(tick);
-        }
-        changed();
-      },
-      deps.spawner,
+      runDir,
+      progressListener(item, entry, s.limits.usageCap),
     );
     entry.handle = handle;
     entry.progress = handle.progress();
     running.set(item.runId, entry);
     // Paused while it was getting ready: it starts paused too.
-    if (store.data.paused) pauseRun(item, entry);
+    if (store.data.paused) pauseRun(item, entry, "agent");
     void store.save();
     changed();
+    await finishRun(item, entry, { pr, all, folder, dir, sessionId });
+  }
 
-    const outcome = await handle.done;
+  /**
+   * Whether this session's end was counted already — its cost spent — and
+   * marks it so. A restart while its diagrams were drawn takes up a run whose
+   * session had ended: its end is read again, its cost not spent again.
+   */
+  function endCounted(item: AgentItemRecord): boolean {
+    const proc = procDirOf(item.runId);
+    if (!detachedRuns || !fs.existsSync(proc)) return false;
+    const mark = path.join(proc, "counted");
+    if (fs.existsSync(mark)) return true;
+    try {
+      fs.writeFileSync(mark, "");
+    } catch {
+      // At worst a second restart in the same moment counts it twice.
+    }
+    return false;
+  }
+
+  /**
+   * A run a restart or an update left running (`stop({ keepRuns })`), taken
+   * up again: its output read from the start, then followed as if the app had
+   * never left. Ended meanwhile, its end is read now; its supervisor gone with
+   * no word, it is cut short like a run the app's closing ended and goes on in
+   * its session (`recoverInterrupted`).
+   *
+   * What it recorded through the run's wrapper while the app was away is
+   * trusted as one recorded while the app looked on: the app reads a run's
+   * folder only at the end either way, and the same session wrote it (a
+   * resumed run is a new session — its folder is made afresh). A drive's push
+   * place, which the app keeps in memory only, is rebuilt at its end
+   * (`recoverPushTo`) and marked recovered: pushed only on your click.
+   */
+  async function reattach(item: AgentItemRecord): Promise<void> {
+    attaching.add(item.runId);
+    // Going on with your answer before the restart: a new head still doesn't stop it.
+    const entry = newEntry(item.answeredRun ? { answered: true } : {});
+    // Set once the run is the app's again; until then nothing it reads is told.
+    let listen: ((p: RunProgress) => void) | null = null;
+    let attached: Awaited<ReturnType<typeof attachDetached>> = null;
+    try {
+      attached = await attachDetached(procDirOf(item.runId), (p) => listen?.(p), deps.detached);
+    } catch {
+      attached = null;
+    }
+    // The app is closing again meanwhile: the run is left as it is, for the next start.
+    if (stopped) {
+      attached?.handle.detach?.();
+      return;
+    }
+    attaching.delete(item.runId);
+    // Given up on: the session is asked to end, and a claude left behind is ended, before the
+    // run can resume. A lost one — its supervisor gone, or a live pid it couldn't be sure of —
+    // goes on to `finishRun`, which gives it up the same way (`giveUpSession`) as it reads its end.
+    if (!attached || item.state !== "working" || !item.sessionId) {
+      attached?.handle.detach?.();
+      await giveUpSession(item);
+      if (item.state === "working") {
+        markInterrupted(item, stamp());
+        logRun(item, "interrupted", { detail: "its session couldn't be taken up again after the restart" });
+        void store.save();
+        changed();
+      }
+      return;
+    }
+    listen = progressListener(item, entry, settings()?.limits.usageCap ?? 0);
+    entry.handle = attached.handle;
+    entry.progress = attached.handle.progress();
+    // Paused before the restart, as it was: by the agent's pause — resuming the agent resumes
+    // it — or by you, which stays until you resume it. A "Paused" card that doesn't say by
+    // whom (a build before `pausedBy`) is taken as yours: it stays paused until you say.
+    entry.paused = item.pausedBy !== undefined || item.headline === "Paused";
+    entry.byAgentPause = item.pausedBy === "agent";
+    if (entry.paused && !item.pausedBy) item.pausedBy = "you";
+    running.set(item.runId, entry);
+    logRun(item, "reattached", { sessionId: item.sessionId, data: { state: attached.state } });
+    changed();
+    const runDir = path.join(deps.dir, "runs", item.runId);
+    const folder: RunFolder | null = item.runFolder && fs.existsSync(item.runFolder) ? runFolderAt(item.runFolder) : null;
+    // The PR and the settings are read at its end (`finishRun`): right after an update the
+    // settings file may be unreadable for a moment, and the session needs neither meanwhile.
+    await finishRun(item, entry, {
+      pr: null,
+      all: null,
+      folder,
+      dir: item.worktree ?? path.join(runDir, "cwd"),
+      sessionId: item.sessionId,
+      reattached: true,
+    });
+  }
+
+  /**
+   * A drive going on after a restart whose push place couldn't be rebuilt
+   * (`recoverPushTo`): nothing vouches for where it would push, so it starts
+   * over as a new run, as every drive did before (a clone whose config
+   * redirects a push is refused there each time). False when it couldn't be
+   * queued again.
+   */
+  async function startDriveOver(item: AgentItemRecord, pr: PullRequest | null, s: AgentSettings, e: Error): Promise<boolean> {
+    item.resumeSession = undefined;
+    logRun(item, "not-resumed", { detail: `its push place couldn't be rebuilt: ${e.message} — starts over` });
+    if (!pr) return false;
+    const asked = item.key.endsWith("|asked") && !item.notAsked;
+    const reasons = askedDriveReasons(pr, s, item.reasons?.includes("feedback") ?? false);
+    const from = carried(item, true);
+    await closeAs(item, AGENT_CLOSED.rerun);
+    return enqueueAsked(pr, s, "drive", reasons, undefined, from, asked ? "asked" : "own").ok;
+  }
+
+  /** What a run's live state starts as. */
+  function newEntry(extra: Partial<Running> = {}): Running {
+    return { handle: null as unknown as RunHandle, progress: null as unknown as RunProgress, recent: [], paused: false, takeOver: false, byAgentPause: false, offStop: false, ...extra };
+  }
+
+  /**
+   * What a run's progress does in the app: the recent steps for the companion,
+   * and a usage reading that holds the queue. `capFallback` is the cap the run
+   * started with, for a moment the settings can't be read.
+   */
+  function progressListener(item: AgentItemRecord, entry: Running, capFallback: number): (progress: RunProgress) => void {
+    return (progress) => {
+      if (progress.activity && progress.activity !== entry.progress?.activity) {
+        entry.recent = [...entry.recent, { at: stamp(), text: progress.activity }].slice(-RECENT_MAX);
+      }
+      const reading = progress.rateLimit;
+      const fresh = reading !== entry.progress?.rateLimit;
+      entry.progress = progress;
+      // A new usage reading only, against the cap as it is now — as
+      // `usageHoldNow` reads it: the cap the run started with would write a
+      // hold a raised cap drops on the next tick, and again on every event.
+      const hold = fresh && reading ? usageHold(reading, settings()?.limits.usageCap ?? capFallback, now().getTime()) : null;
+      if (hold) {
+        holdForUsage(hold);
+        usageProbe = null;
+      } else if (usageProbe?.runId === item.runId && (reading !== null || progress.toolCalls > 0)) {
+        // Claude let the first run after a released hold through: the rest may start.
+        usageProbe = null;
+        setImmediate(tick);
+      }
+      changed();
+    };
+  }
+
+  /**
+   * A run's end, from its outcome to its card: what it prepared, what goes out
+   * on its own, what comes next. `reattached`: a run a restarted app took up
+   * again (`reattach`) — its PR and the settings are read as they are when it
+   * ends, once the dashboard has read the PRs.
+   */
+  async function finishRun(
+    item: AgentItemRecord,
+    entry: Running,
+    ctx: { pr: PullRequest | null; all: Settings | null; folder: RunFolder | null; dir: string; sessionId: string; reattached?: boolean },
+  ): Promise<void> {
+    const { folder, dir, sessionId } = ctx;
+    let { pr, all } = ctx;
+    /** How the session went, once it has ended — on the run's end line, failed or not. */
+    let endStats: Record<string, unknown> | undefined;
+    const fail = (headline: string, error?: string) => failRun(item, headline, error, endStats);
+    const outcome = await entry.handle.done;
     running.delete(item.runId);
-    // The app is closing: `stop` has marked the item interrupted and saved it.
+    // Its supervisor is gone with no word: its claude may live on, and nothing reads inbox/kill any more.
+    if (outcome.lost) await giveUpSession(item);
+    // The app is closing: `stop` has marked the item interrupted and saved it — or left it running, for the next start.
     if (stopped) return;
+    if (ctx.reattached) {
+      // Its end is read against the PR as the dashboard knows it now.
+      await snapshotSeen;
+      if (stopped) return;
+      pr = snapshotPr(item.prId);
+      // Right after an update the file may be held for a while (`main/settings.ts` remembers a
+      // failed read for 5 s): read again a few times before its result is given up.
+      all = loadAll() ?? all;
+      for (let i = 0; !all && i < SETTINGS_RETRIES; i++) {
+        await new Promise((r) => setTimeout(r, deps.settingsRetryMs ?? 3_000));
+        if (stopped) return;
+        all = loadAll();
+      }
+    }
+    // Its session has ended: nothing in flight carries your answer any more, nor a pause.
+    delete item.answeredRun;
+    delete item.pausedBy;
+    // Counted once — a restart while its diagrams were drawn reads its end again (`reattach`) —
+    // and before anything below gives up on its result: a resume wipes its folder, the
+    // `counted` mark with it, so a cost not spent now would never be.
+    if (!endCounted(item)) spend(outcome.progress.result?.costUsd);
+    if (!all) {
+      // Its session has ended: going on in it later is safe. What it cost is spent above; its
+      // result is lost with the folder, and the session, resumed, answers again.
+      markInterrupted(item, stamp(), "the settings couldn't be read after the restart");
+      void store.save();
+      changed();
+      return;
+    }
+    const s = all.agent;
     const result = outcome.progress.result;
     item.finishedAt = stamp();
     endStats = runStats(item, outcome, item.finishedAt, { takeOver: entry.takeOver, offStop: entry.offStop });
-    spend(endStats.costUsd);
     // Ended under it — a Windows restart, Ctrl+C, a workflow still running —
     // rather than by you, by its time limit, or by finishing.
     const cut = entry.takeOver || entry.offStop || outcome.stopped || outcome.timedOut ? null : cutShort(outcome);
@@ -2395,6 +2639,20 @@ export function createAgent(deps: AgentDeps): Agent {
     // A finished review or brief gets its diagrams before it reaches you: still
     // "working", its slot stays taken and nothing can be sent without them.
     const finished = !cut && !entry.takeOver && !entry.offStop && !outcome.stopped && !outcome.timedOut && !workflowStopped && result && !result.isError && result.subtype === "success";
+    // A drive the app took up again after a restart: where it pushes, kept in
+    // memory only, is rebuilt now from the clone's side and marked recovered —
+    // pushed only on your click — before its commits are read.
+    if (finished && ctx.reattached && item.scenario === "drive" && !item.pushTo) {
+      try {
+        await recoverPushTo(item);
+      } catch (e) {
+        if (await startDriveOver(item, pr, s, e as Error)) return;
+        fail("Couldn't take the drive up again after the restart", (e as Error).message);
+        if (item.state === "error") await dropWorktree(item);
+        return;
+      }
+      if (stopped) return;
+    }
     if (finished && pr && wantsDiagrams(item.scenario, pr, s.diagrams)) {
       item.headline = "Drawing diagrams";
       changed();
@@ -3796,9 +4054,8 @@ export function createAgent(deps: AgentDeps): Agent {
       }
       case "pause": {
         if (!r || r.paused) return { ok: false, error: "Nothing to pause." };
-        pauseRun(item, r);
         // Yours: resuming the agent leaves it paused.
-        r.byAgentPause = false;
+        pauseRun(item, r, "you");
         break;
       }
       case "resume": {
@@ -3986,6 +4243,7 @@ export function createAgent(deps: AgentDeps): Agent {
   journalReady = true;
   if (observe()) void store.save();
   loop();
+  for (const item of toAttach) void reattach(item).catch((e: Error) => console.warn(`[agent] reattach failed: ${e.message}`));
 
   return {
     onSnapshot,
@@ -4034,18 +4292,37 @@ export function createAgent(deps: AgentDeps): Agent {
       onSnapshot(snapshot);
       changed();
     },
-    stop: () => {
+    stop: (opts = {}) => {
       if (stopped) return;
       stopped = true;
       if (timer) clearTimeout(timer);
+      const at = stamp();
+      const working = store.data.items.filter((i) => i.state === "working");
+      // An update or a Restart: a run whose session lives under its supervisor
+      // stays "working" and goes on; the next start takes it up (`reattach`).
+      // So does one being taken up right now, or one past its session (its
+      // diagrams being drawn): its folder says how it ended. Not one still
+      // getting ready — no session yet — which is cut like on a Quit.
+      const kept = new Set<string>();
+      if (opts.keepRuns && detachedRuns) {
+        for (const item of working) {
+          const r = running.get(item.runId);
+          // Only with a supervisor.json: a Windows launch still waiting on WMI has none yet, and is cut.
+          if (r ? Boolean(r.handle.detach) && hasDetachedRun(procDirOf(item.runId)) : attaching.has(item.runId) || hasDetachedRun(procDirOf(item.runId))) kept.add(item.runId);
+        }
+      }
       // What runs now is interrupted by the app's closing, not stopped by you:
       // written down before the processes go, since the app won't wait.
-      const at = stamp();
-      const cut = store.data.items.filter((i) => i.state === "working");
+      const cut = working.filter((i) => !kept.has(i.runId));
       for (const item of cut) markInterrupted(item, at);
-      if (boardOn || cut.length > 0) store.log({ at, kind: "agent", event: "stop", data: { interrupted: cut.length } });
+      if (boardOn || working.length > 0) store.log({ at, kind: "agent", event: "stop", data: { interrupted: cut.length, ...(opts.keepRuns ? { keepRuns: true, kept: kept.size } : {}) } });
       store.flush();
-      for (const r of running.values()) r.handle.stop();
+      for (const [runId, r] of running) {
+        if (kept.has(runId)) r.handle.detach!();
+        else r.handle.stop();
+      }
+      // Taken up only now, and the app is quitting: its session ends with it.
+      for (const item of cut) if (attaching.has(item.runId)) requestRun(procDirOf(item.runId), "kill");
     },
   };
 }

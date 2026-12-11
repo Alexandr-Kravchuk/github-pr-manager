@@ -8,6 +8,11 @@ export interface AppMenuDeps {
   refresh(): void;
   /** Focus the search box of the screen on view (the PR list's, or Settings'). */
   find(): void;
+  /**
+   * Quit and start again, leaving the PR agent's runs running — a Quit ends
+   * them. Absent: no Restart item.
+   */
+  restart?(): void;
 }
 
 /** What `createMenuActions` needs from the app to build those two actions. */
@@ -103,6 +108,9 @@ export function buildAppMenuTemplate(
     click: () => deps.find(),
   };
 
+  // Beside Quit: the one way to restart that keeps the agent's runs going.
+  const restartItems: Electron.MenuItemConstructorOptions[] = deps.restart ? [{ label: `Restart ${app.name}`, click: () => deps.restart?.() }] : [];
+
   // `reload` would claim CmdOrCtrl+R and shadow Refresh, so only the explicit
   // force-reload is offered next to the DevTools toggle.
   const devItems: Electron.MenuItemConstructorOptions[] = options.devItems
@@ -140,6 +148,7 @@ export function buildAppMenuTemplate(
           { role: "hideOthers" },
           { role: "unhide" },
           { type: "separator" },
+          ...restartItems,
           { role: "quit" },
         ],
       },
@@ -167,7 +176,7 @@ export function buildAppMenuTemplate(
     {
       // Windows/Linux keep Settings in File, next to Quit.
       label: "File",
-      submenu: [settingsItem, { type: "separator" }, { role: "quit" }],
+      submenu: [settingsItem, { type: "separator" }, ...restartItems, { role: "quit" }],
     },
     { role: "editMenu" },
     viewMenu,

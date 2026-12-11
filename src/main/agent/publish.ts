@@ -115,6 +115,11 @@ export function wrapperScript(execPath: string, captureScript: string, runDir: s
   ].join("\n");
 }
 
+/** A run folder's layout, from its root: the same for the run that makes it and a restart that takes it up again. */
+export function runFolderAt(runDir: string): RunFolder {
+  return { runDir, outDir: path.join(runDir, "out"), wrapperPath: path.join(runDir, "bin", "pr-review-publish.sh") };
+}
+
 /**
  * Makes a review run's folder under the first usable root, or returns null —
  * then the review runs as a dry run and its result is text only.
@@ -128,13 +133,11 @@ export function prepareRunFolder(
   subs?: PublishSub[],
 ): RunFolder | null {
   for (const root of roots) {
-    const runDir = path.join(root, runId);
-    const wrapperPath = path.join(runDir, "bin", "pr-review-publish.sh");
+    const { runDir, outDir, wrapperPath } = runFolderAt(path.join(root, runId));
     if (!isUsableWrapperPath(wrapperPath)) continue;
     try {
       // Fresh every time: nothing left from an earlier run (or put there by anyone else) is trusted.
       fs.rmSync(runDir, { recursive: true, force: true });
-      const outDir = path.join(runDir, "out");
       fs.mkdirSync(outDir, { recursive: true });
       fs.mkdirSync(path.dirname(wrapperPath), { recursive: true });
       fs.writeFileSync(wrapperPath, wrapperScript(execPath, captureScript, runDir), { mode: 0o755 });

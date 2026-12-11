@@ -544,6 +544,7 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
   const events = [];
   const handlers = new Map();
   const updaterEvents = [];
+  const updaterHandlers = new Map();
   let quits = 0;
   const fakeApp = {
     isPackaged: true,
@@ -589,7 +590,12 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
     BrowserWindow: FakeBrowserWindow,
     Menu: { buildFromTemplate: (template) => template },
     Tray: FakeTray,
-    autoUpdater: { on: (event) => updaterEvents.push(event) },
+    autoUpdater: {
+      on: (event, cb) => {
+        updaterEvents.push(event);
+        updaterHandlers.set(event, cb);
+      },
+    },
     nativeTheme: { on() {} },
     powerMonitor: { on() {} },
     ipcMain: { handle() {}, on() {} },
@@ -611,6 +617,7 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
     events,
     handlers,
     updaterEvents,
+    updaterHandlers,
     get quits() {
       return quits;
     },
@@ -675,6 +682,52 @@ test("main.js wiring: won lock -> no quit, registers second-instance + window-al
     // Exercise the wired handler: no window yet (startApp never ran), so it must
     // take the deferred path without throwing rather than focusing nothing.
     assert.doesNotThrow(() => secondInstance(), "the wired handler runs cleanly with no window");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("quit runs: a plain Quit ends the agent's runs; an update's quit and Restart leave them running; the latch is consumed and reset when the window is shown", () => {
+  const { createQuitRuns } = require(path.join(__dirname, "../dist/main/main/quit-runs.js"));
+  const calls = [];
+  const q = createQuitRuns({
+    stopAgent: (o) => calls.push(["stop", o.keepRuns]),
+    relaunch: () => calls.push(["relaunch"]),
+    quit: () => {
+      calls.push(["quit"]);
+      // app.quit emits before-quit.
+      q.beforeQuit();
+    },
+  });
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "a plain Quit");
+  q.beforeQuitForUpdate();
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", true]], "an update's quit");
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "consumed: a later Quit ends the runs");
+  q.restart();
+  assert.deepStrictEqual(calls.splice(0), [["relaunch"], ["quit"], ["stop", true]], "Restart relaunches, then quits keeping the runs");
+  // An update's quit that never got to before-quit: the window shown again, a plain Quit later.
+  q.beforeQuitForUpdate();
+  assert.strictEqual(q.keepsRuns(), true);
+  q.shown();
+  q.beforeQuit();
+  assert.deepStrictEqual(calls.splice(0), [["stop", false]], "the aborted update's latch doesn't outlive the window coming back");
+});
+
+test("main.js wiring: before-quit, the updater's before-quit-for-update, the window coming back and the Restart item go through the quit-runs latch", () => {
+  const r = bootCompiledMain(true);
+  try {
+    assert.match(String(r.handlers.get("before-quit")), /quitRuns\.beforeQuit\(\)/);
+    assert.match(String(r.updaterHandlers.get("before-quit-for-update")), /quitRuns\.beforeQuitForUpdate\(\)/);
+    const mainText = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
+    assert.match(mainText, /restart: \(\) => quitRuns\.restart\(\)/);
+    assert.match(mainText, /const backFromHiding = \(\) => \{\s*trayController\.cancelQuitting\(\);\s*(\/\/[^\n]*\n\s*)?quitRuns\.shown\(\);/);
+    assert.ok(!/keepRunsOnQuit/.test(mainText), "one latch, in quit-runs.ts");
+    // Driven as Electron would: no agent yet, nothing throws.
+    r.updaterHandlers.get("before-quit-for-update")();
+    r.handlers.get("before-quit")();
   } finally {
     r.cleanup();
   }
@@ -1514,6 +1567,22 @@ test("main.js wiring: won lock -> no quit, registers second-instance + window-al
       },
     };
   };
+
+  test("app menu: Restart sits right above Quit on both platforms, claims no shortcut, and is absent without a restart action", () => {
+    let restarts = 0;
+    for (const platform of ["darwin", "win32"]) {
+      const { deps: d } = deps();
+      const template = buildAppMenuTemplate({ ...d, restart: () => restarts++ }, { platform });
+      const items = template[0].submenu;
+      const at = items.findIndex((item) => typeof item.label === "string" && item.label.startsWith("Restart "));
+      assert.ok(at >= 0, platform);
+      assert.strictEqual(items[at + 1].role, "quit", platform);
+      assert.strictEqual(items[at].accelerator, undefined);
+      items[at].click();
+      assert.ok(!flatten(buildAppMenuTemplate(d, { platform })).some((item) => typeof item.label === "string" && item.label.startsWith("Restart ")));
+    }
+    assert.strictEqual(restarts, 2);
+  });
 
   test("app menu: Settings sits in the macOS app menu on CmdOrCtrl+,", () => {
     const { deps: d, calls } = deps();
@@ -13796,9 +13865,27 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(a.slice(a.indexOf("--allowedTools")), ["--allowedTools", "Read", "Bash(gh pr view *)", "mcp__jira__get", "TaskCreate"]);
       assert.strictEqual(
         runner.hookCommand("C:\\App\\PR Dashboard.exe", "C:\\App\\hook.js", "review", "https://github.com/a/b/pull/7"),
-        '"C:/App/PR Dashboard.exe" "C:/App/hook.js" review "https://github.com/a/b/pull/7"',
+        '"C:/App/PR Dashboard.exe" "C:/App/hook.js" review "https://github.com/a/b/pull/7" || exit 2',
       );
     });
+
+    if (process.platform !== "win32")
+      test("agent runner: the hook fails closed through a shell — a binary that can't start and a hook that fails give 2, an allow stays 0", () => {
+        const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-hookcmd-"));
+        try {
+          const script = (name, code) => {
+            const f = path.join(dir, name);
+            nfsA.writeFileSync(f, `process.exit(${code});\n`);
+            return f;
+          };
+          const status = (execPath, hook) => spawnSync("/bin/sh", ["-c", runner.hookCommand(execPath, hook, "review", "https://github.com/a/b/pull/7")], { stdio: "ignore" }).status;
+          assert.strictEqual(status(path.join(dir, "no-such-binary"), script("ok.js", 0)), 2, "can't start (127) → refused");
+          assert.strictEqual(status(process.execPath, script("ok.js", 0)), 0, "an allow stays an allow");
+          assert.strictEqual(status(process.execPath, script("crash.js", 1)), 2, "a crash → refused");
+        } finally {
+          nfsA.rmSync(dir, { recursive: true, force: true });
+        }
+      });
 
     const fakeChild = () => {
       const c = new EventEmitter();
@@ -13861,6 +13948,20 @@ test("settings search: every section is on a real tab, every tab has a section",
       const awake = runner.awakeDeadline(30, () => (done = true), { stepMs: 5 });
       for (let i = 0; i < 100 && !done; i++) await new Promise((r) => setTimeout(r, 10));
       assert.ok(done && awake.awakeMs() >= 30);
+    });
+
+    await atest("agent runner: a run's time limit carries the awake time it had used — it expires after the limit minus that, not before", async () => {
+      for (const elapsedMs of [0, 60]) {
+        // Each step finds the clock 10 ms on: awake time and the clock agree.
+        let t = 0;
+        let firedAt = null;
+        const d = runner.awakeDeadline(100, () => (firedAt = t), { stepMs: 10, now: () => (t += 10), elapsedMs });
+        const t0 = t;
+        for (let i = 0; i < 200 && firedAt === null; i++) await new Promise((r) => setTimeout(r, 5));
+        d.stop();
+        assert.strictEqual(firedAt - t0, 100 - elapsedMs, `elapsed ${elapsedMs}: fires once ${100 - elapsedMs} ms are left, not before`);
+        assert.strictEqual(d.awakeMs(), 100);
+      }
     });
 
     test("keep awake: one blocker while a run works on mains power with the setting on — released when any of the three stops; the setting read sparingly", () => {
@@ -14004,7 +14105,551 @@ test("settings search: every section is on a real tab, every tab has a section",
         await new Promise((r) => setTimeout(r, 10));
       }
     };
-    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, polled = () => true, firstSnapshotWaitMs } = {}) => {
+    // ---- Detached runs (detached.ts): a session that outlives the app's restart.
+    const detached = require(path.join(__dirname, "../dist/main/main/agent/detached.js"));
+    test("detached run: a Windows command line reads back as the arguments it was built from", () => {
+      assert.strictEqual(detached.quoteWindowsArg("plain"), "plain");
+      assert.strictEqual(detached.quoteWindowsArg(""), '""');
+      assert.strictEqual(detached.quoteWindowsArg("a b"), '"a b"');
+      assert.strictEqual(detached.quoteWindowsArg('say "hi"'), '"say \\"hi\\""');
+      assert.strictEqual(detached.quoteWindowsArg("C:\\dir with space\\"), '"C:\\dir with space\\\\"', "a trailing backslash doubles before the closing quote");
+      assert.strictEqual(detached.quoteWindowsArg('x\\"y'), '"x\\\\\\"y"');
+      assert.strictEqual(detached.quoteWindowsArg("C:\\no\\space"), "C:\\no\\space", "backslashes alone stay as they are");
+      assert.strictEqual(detached.quoteWindowsArg("line\nbreak"), '"line\nbreak"');
+    });
+    test("detached run: PowerShell reads the supervisor from its file, quoting a path with a quote", () => {
+      const a = detached.windowsSupervisorArgs("C:\\Users\\O'Neil\\proc", 86_400_000);
+      assert.deepStrictEqual(a.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+      assert.strictEqual(a[4], "& ([ScriptBlock]::Create([IO.File]::ReadAllText('C:\\Users\\O''Neil\\proc\\supervisor.ps1'))) 'C:\\Users\\O''Neil\\proc' 86400000");
+      // No cmdlet — New-Object is one too: a PSModulePath from PowerShell 7 breaks module loading.
+      const cmdlets = /\b(New-Object|Start-Sleep|Join-Path|Sort-Object|ConvertFrom-Json|Out-File|Set-Content|Stop-Process|Start-Process|Get-CimInstance|Get-WmiObject)\b/;
+      for (const [name, script] of [["supervisor", detached.WINDOWS_SUPERVISOR], ["command-line read", detached.windowsCommandLineScript(1)]]) {
+        assert.ok(!cmdlets.test(script), `no cmdlet in the ${name}: ${script.match(cmdlets)?.[0]}`);
+        assert.ok(!/[^\x00-\x7f]/.test(script), `the ${name} is ASCII: Windows PowerShell reads a file's text by its code page`);
+      }
+    });
+    test("detached run: the Windows supervisor ends claude's whole tree — System32 taskkill /T /F through ProcessStartInfo, Kill() only as the fallback", () => {
+      const sup = detached.WINDOWS_SUPERVISOR;
+      assert.match(sup, /\[Diagnostics\.ProcessStartInfo\]::new\(\[IO\.Path\]::Combine\(\$root, 'System32', 'taskkill\.exe'\), '\/PID ' \+ \$proc\.Id \+ ' \/T \/F'\)/);
+      assert.match(sup, /\$root = \$env:SystemRoot/, "by its full path, from SystemRoot — never taskkill from PATH or the working folder");
+      // Every kill — Stop, Quit, the time limit and the 24 h cap alike — goes through it.
+      assert.deepStrictEqual(sup.match(/KillTree \$p/g), ["KillTree $p"]);
+      // Why it kills is written down: inbox/kill first ("kill"), else its cap ("cap").
+      assert.match(sup, /if \(\[IO\.File\]::Exists\(\[IO\.Path\]::Combine\(\$inbox, 'kill'\)\)\) \{ \$reason = 'kill' \} elseif \(\[DateTime\]::UtcNow -gt \$deadline\) \{ \$reason = 'cap' \}/);
+      assert.match(sup, /if \(\$reason\) \{ KillTree \$p; \$killed = \$true \}/);
+      assert.match(sup, /if \(\$killed\) \{ \$k = 'true,"reason":"' \+ \$reason \+ '"' \}/);
+      // Process.Kill() appears only inside KillTree: the fallback, and taskkill's own when it hangs.
+      const killTree = sup.slice(sup.indexOf("function KillTree"), sup.indexOf("\ntry {", sup.indexOf("function KillTree")));
+      assert.match(killTree, /if \(-not \$proc\.WaitForExit\(2000\)\) \{ \$proc\.Kill\(\) \}/);
+      const code = sup.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+      assert.strictEqual(code.split(".Kill()").length - 1, killTree.split(".Kill()").length - 1, "no Kill() outside KillTree");
+    });
+    await atest("detached run: Windows starts the supervisor through WMI — outside the app's job — with the run's folder on its command line and the run's environment in a file", async () => {
+      assert.deepStrictEqual(detached.parseWmiCreate("0 4242"), { pid: 4242 });
+      assert.match(detached.parseWmiCreate("9 0").error, /returned 9/);
+      assert.match(detached.parseWmiCreate("").error, /no answer/);
+      assert.strictEqual(detached.windowsEnvBlock({ A: "1", "=C:": "C:\\", B: "x=y", C: undefined }), "A=1\0B=x=y");
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wmi-"));
+      const procDir = path.join(d, "O'Neil", "proc");
+      const seen = [];
+      let answer;
+      try {
+        const h = detached.launchDetached(spec({ cwd: d }), procDir, () => {}, {
+          platform: "win32",
+          pollMs: 1e9,
+          command: { file: "C:\\claude.exe", args: [] },
+          wmiCreate: (line, cwd, env) => (seen.push({ line, cwd, env }), new Promise((r) => (answer = r))),
+          spawn: () => assert.fail("no child of the app on Windows"),
+        });
+        assert.strictEqual(seen.length, 1);
+        // The handle came back before WMI answered: the app's main thread never waits on it.
+        assert.ok(!nfsA.existsSync(path.join(procDir, "supervisor.json")), "no pid yet");
+        assert.strictEqual(detached.hasDetachedRun(procDir), false);
+        answer({ pid: 4242 });
+        await until(() => nfsA.existsSync(path.join(procDir, "supervisor.json")));
+        assert.ok(seen[0].line.includes("O''Neil"), "the run's folder is on its command line: a restarted app knows it by it");
+        assert.match(seen[0].line, /powershell\.exe"? -NoLogo -NoProfile -NonInteractive -Command "& /);
+        assert.strictEqual(seen[0].cwd, d);
+        assert.ok(!Object.keys(seen[0].env).some((k) => k.toUpperCase() === "PSMODULEPATH"));
+        assert.ok(nfsA.existsSync(path.join(procDir, "env.bin")), "claude's environment for the supervisor to read and delete");
+        assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(procDir, "supervisor.json"), "utf8")).pid, 4242);
+        h.detach();
+        // A restarted app knows it by that command line — the folder's quote doubled inside PowerShell's literal.
+        const a = await detached.attachDetached(procDir, () => {}, { platform: "win32", pollMs: 1e9, alive: () => true, commandLine: async () => seen[0].line.toUpperCase() });
+        assert.strictEqual(a.state, "live");
+        a.handle.detach();
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+    await atest("detached run: a Windows launch WMI refuses ends the run as one that never started; the pid that comes later is followed — its supervisor gone, the run is lost — and written down even once the app let go", async () => {
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wmi-"));
+      const base = { platform: "win32", pollMs: 2, command: { file: "C:\\claude.exe", args: [] } };
+      try {
+        const failed = detached.launchDetached(spec({ cwd: d }), path.join(d, "a"), () => {}, { ...base, wmiCreate: async () => ({ error: "WMI refused to start the supervisor (Win32_Process.Create returned 9)" }) });
+        const o = await failed.done;
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [null, null, undefined]);
+        assert.match(o.stderr, /returned 9/);
+        assert.ok(!nfsA.existsSync(path.join(d, "a", "supervisor.json")));
+        // A seam that throws is a failed launch too.
+        const threw = detached.launchDetached(spec({ cwd: d }), path.join(d, "t"), () => {}, { ...base, wmiCreate: () => Promise.reject(new Error("no WMI")) });
+        assert.match((await threw.done).stderr, /no WMI/);
+        assert.ok(nfsA.existsSync(path.join(d, "t", "inbox", "kill")), "a failed answer may still have started it: told to end its claude");
+        for (const x of ["a", "t"]) assert.ok(!nfsA.existsSync(path.join(d, x, "env.bin")), `${x}: the run's environment is not left on disk for a supervisor that never read it`);
+
+        let up = true;
+        let answer;
+        const late = detached.launchDetached(spec({ cwd: d }), path.join(d, "b"), () => {}, { ...base, alive: () => up, wmiCreate: () => new Promise((r) => (answer = r)) });
+        up = false;
+        await new Promise((r) => setTimeout(r, 30));
+        let settled = false;
+        late.done.then(() => (settled = true));
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(settled, false, "no pid yet: nothing to call lost");
+        answer({ pid: 77 });
+        assert.strictEqual((await late.done).lost, true, "its pid known, and gone");
+
+        let answer2;
+        const kept = detached.launchDetached(spec({ cwd: d }), path.join(d, "c"), () => {}, { ...base, pollMs: 1e9, wmiCreate: () => new Promise((r) => (answer2 = r)) });
+        kept.detach();
+        answer2({ pid: 88 });
+        await until(() => detached.hasDetachedRun(path.join(d, "c")));
+        assert.strictEqual(detached.readSupervisor(path.join(d, "c")).pid, 88);
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+
+    test("detached run: claude is found on PATH by its full path — never in a relative entry, never a .cmd", () => {
+      // POSIX paths and modes: on Windows `:` is a drive letter and there is no X_OK.
+      if (process.platform === "win32") return;
+      const d = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-path-"));
+      try {
+        const bin = path.join(d, "bin");
+        nfsA.mkdirSync(bin);
+        nfsA.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+        nfsA.writeFileSync(path.join(bin, "notexec"), "x", { mode: 0o644 });
+        assert.strictEqual(detached.findOnPath("claude", { PATH: `relative:${bin}` }, "darwin"), path.join(bin, "claude"));
+        assert.strictEqual(detached.findOnPath("claude", { PATH: "relative" }, "darwin"), null);
+        assert.strictEqual(detached.findOnPath("notexec", { PATH: bin }, "linux"), null, "not executable");
+        nfsA.writeFileSync(path.join(bin, "claude.cmd"), "@echo off");
+        assert.strictEqual(detached.findOnPath("claude", { Path: bin }, "win32"), null, "a .cmd isn't taken");
+      } finally {
+        nfsA.rmSync(d, { recursive: true, force: true });
+      }
+    });
+    test("detached run: a shell's 128+N is signal N; Windows keeps its exit status, and a kill reads as SIGTERM", () => {
+      assert.deepStrictEqual(detached.exitOf({ code: 143, killed: true }, "darwin"), { exitCode: null, signal: "SIGTERM" });
+      assert.deepStrictEqual(detached.exitOf({ code: 0, killed: false }, "linux"), { exitCode: 0, signal: null });
+      assert.deepStrictEqual(detached.exitOf({ code: 0xc000013a, killed: false }, "win32"), { exitCode: 0xc000013a, signal: null });
+      assert.deepStrictEqual(detached.exitOf({ code: 4294967295, killed: true }, "win32"), { exitCode: null, signal: "SIGTERM" });
+      assert.deepStrictEqual(detached.exitOf({ code: null, killed: false }, "win32"), { exitCode: null, signal: null });
+    });
+    test("detached run: a supervisor's kill ends the run as timed out when its cap ran out, or when the follower never asked for it; a supervisor without reason keeps the old reading", () => {
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "cap" }, false), true);
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "cap" }, true), true, "the cap is the cap, asked or not");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "kill" }, false), true, "asked before a restart, or by nobody this follower knows");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true, reason: "kill" }, true), false, "a Stop or the follower's own time limit keeps what it set");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 143, killed: true }, false), false, "a supervisor from before reason");
+      assert.strictEqual(detached.killEndsAsTimeout({ code: 0, killed: false }, false), false);
+    });
+    test("agent runner: a run whose supervisor vanished with no word is cut short; one that finished first is not", () => {
+      const p = runner.cutShort({ progress: { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress() }, exitCode: null, signal: null, lost: true });
+      assert.match(p, /supervisor ended without saying how the session ended/);
+      const finished = { ...require(path.join(__dirname, "../dist/main/shared/agent-stream.js")).initialProgress(), result: { subtype: "success", isError: false, text: "x" }, backgroundTasks: 0 };
+      assert.strictEqual(runner.cutShort({ progress: finished, exitCode: null, signal: null, lost: true }), null);
+    });
+
+    test("detached run: a claude command line is this session's only when it names it after --session-id or --resume", () => {
+      const id = "0b5c3a52-6a1e-4d8e-9a43-1f2e3d4c5b6a";
+      assert.ok(detached.claudeNamesSession(`/usr/local/bin/claude -p --session-id ${id} --output-format stream-json`, id));
+      assert.ok(detached.claudeNamesSession(`"C:\\Users\\a\\.local\\bin\\claude.exe" --resume ${id}`, id));
+      assert.ok(detached.claudeNamesSession(`claude --resume=${id}`, id));
+      assert.ok(!detached.claudeNamesSession(`claude --session-id ${id}x`, id), "a longer id is another session");
+      assert.ok(!detached.claudeNamesSession(`vim ${id}`, id), "the id alone is not enough");
+      assert.ok(!detached.claudeNamesSession(`claude --session-id ${id}`, "a.*"), "an id is never a pattern");
+      assert.ok(!detached.claudeNamesSession("claude --session-id x", ""));
+    });
+
+    test("detached run: the Windows command-line read writes UTF-8 — Windows PowerShell's redirected stdout is the OEM code page otherwise — and stays a cmdlet-free [wmisearcher] query", () => {
+      const script = detached.windowsCommandLineScript(4242);
+      assert.match(script, /^try \{ \[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\) \} catch \{ \}; /, "set first, before anything is written");
+      assert.match(script, /\[wmisearcher\]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=4242'/);
+      assert.ok(!/Get-CimInstance|Get-WmiObject/.test(script));
+    });
+
+    await atest("detached run: a claude its supervisor left behind is ended directly — only when alive and its command line names the session", async () => {
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-orphan-"));
+      try {
+        const kills = [];
+        let cmd = "/bin/claude --session-id sess-1";
+        let up = true;
+        const opts = { alive: (pid) => pid === 99 && up, commandLine: async () => cmd, kill: async (pid) => kills.push(pid) };
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "no claude.pid: nothing to end");
+        nfsA.writeFileSync(path.join(dir, "claude.pid"), "99\n");
+        assert.strictEqual(await detached.endOrphanedClaude(dir, undefined, opts), false, "no session to match");
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), true);
+        assert.deepStrictEqual(kills, [99]);
+        cmd = "/bin/claude --session-id sess-2";
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "another session: a reused pid");
+        cmd = null;
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "unreadable: left alone");
+        cmd = "/bin/claude --session-id sess-1";
+        up = false;
+        assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-1", opts), false, "already gone");
+        assert.deepStrictEqual(kills, [99]);
+      } finally {
+        nfsA.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    if (process.platform !== "win32")
+      await atest("detached run: the default kill ends a real process that ignores SIGTERM with SIGKILL after the grace", async () => {
+        const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-orphan-"));
+        const c = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('up')", "--", "--session-id", "sess-real"], { stdio: ["ignore", "pipe", "ignore"] });
+        try {
+          await Promise.race([new Promise((r) => c.stdout.once("data", r)), new Promise((_, rej) => c.once("exit", () => rej(new Error("the stand-in exited at once"))))]);
+          nfsA.writeFileSync(path.join(dir, "claude.pid"), String(c.pid));
+          const exited = new Promise((r) => c.once("exit", (code, signal) => r(signal)));
+          assert.strictEqual(await detached.endOrphanedClaude(dir, "sess-real", { killGraceMs: 300 }), true);
+          assert.strictEqual(await exited, "SIGKILL");
+        } finally {
+          try {
+            c.kill("SIGKILL");
+          } catch {}
+          nfsA.rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
+    // A supervisor stand-in: the files the real one writes, written by the test.
+    const fakeProc = () => {
+      const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-proc-"));
+      const procDir = path.join(dir, "proc");
+      const spawned = [];
+      const opts = {
+        platform: "darwin",
+        pollMs: 10,
+        spawn: (file, args, o) => {
+          const c = new EventEmitter();
+          c.pid = 4242;
+          c.unref = () => {};
+          spawned.push({ file, args, o });
+          return c;
+        },
+        command: { file: "/bin/claude", args: [] },
+        alive: () => true,
+        commandLine: async () => `/bin/sh ${procDir}/supervisor.sh ${procDir} 86400`,
+      };
+      const out = (ev) => nfsA.appendFileSync(path.join(procDir, "out.jsonl"), `${JSON.stringify(ev)}\n`);
+      const exit = (code, killed = false, reason) => nfsA.writeFileSync(path.join(procDir, "exit.json"), JSON.stringify({ code, killed, ...(reason ? { reason } : {}) }));
+      const inbox = () => nfsA.readdirSync(path.join(procDir, "inbox")).sort();
+      const sent = () => inbox().filter((f) => f.endsWith(".in")).map((f) => nfsA.readFileSync(path.join(procDir, "inbox", f), "utf8")).join("");
+      return { dir, procDir, opts, spawned, out, exit, inbox, sent, cleanup: () => nfsA.rmSync(dir, { recursive: true, force: true }) };
+    };
+
+    await atest("detached run: started detached through the shell, the prompt first in the inbox; its output read as it grows; stdin closed after a finished turn, not after an interrupt", async () => {
+      const f = fakeProc();
+      try {
+        const seen = [];
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, (p) => seen.push(p), f.opts);
+        const s = f.spawned[0];
+        assert.strictEqual(s.file, "/bin/sh");
+        assert.strictEqual(s.args[0], path.join(f.procDir, "supervisor.sh"));
+        assert.deepStrictEqual(s.args.slice(1, 4), [f.procDir, "86400", "/bin/claude"]);
+        assert.ok(s.args.includes("--input-format"));
+        assert.strictEqual(s.o.detached, true);
+        assert.strictEqual(s.o.stdio, "ignore");
+        assert.strictEqual(s.o.env.ELECTRON_RUN_AS_NODE, "1");
+        assert.strictEqual(JSON.parse(nfsA.readFileSync(path.join(f.procDir, "supervisor.json"), "utf8")).pid, 4242);
+        assert.match(f.sent(), /"type":"user"[\s\S]*https:\/\/x\/pull\/1/);
+        h.interrupt();
+        assert.match(f.sent(), /"subtype":"interrupt"/);
+        f.out({ type: "system", subtype: "init", session_id: "s" });
+        f.out({ type: "result", subtype: "error_during_execution", is_error: true });
+        await until(() => seen.length > 0 && seen[seen.length - 1].result);
+        assert.ok(!f.inbox().includes("close"), "an interrupted turn keeps the session");
+        h.hint("check the migration");
+        assert.match(f.sent(), /check the migration/);
+        f.out({ type: "result", subtype: "success", is_error: false, result: "done" });
+        await until(() => f.inbox().includes("close"));
+        f.exit(0);
+        const o = await h.done;
+        assert.deepStrictEqual([o.exitCode, o.signal, o.timedOut, o.stopped, o.progress.result.text], [0, null, false, false, "done"]);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: Stop asks the supervisor to end claude and the outcome says stopped; past its time a run is killed and says so", async () => {
+      const f = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts);
+        h.stop();
+        assert.ok(f.inbox().includes("kill"));
+        f.exit(143, true);
+        const o = await h.done;
+        assert.deepStrictEqual([o.stopped, o.signal], [true, "SIGTERM"]);
+        assert.strictEqual(runner.cutShort(o) !== null, true, "the caller tells a Stop apart before asking cutShort");
+      } finally {
+        f.cleanup();
+      }
+      const g = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: g.dir, timeoutMs: 20 }), g.procDir, () => {}, g.opts);
+        await until(() => g.inbox().includes("kill"));
+        g.exit(143, true);
+        assert.strictEqual((await h.done).timedOut, true);
+      } finally {
+        g.cleanup();
+      }
+    });
+
+    await atest("detached run: the supervisor's own cap, or a kill the follower never asked for, ends the run as timed out; a Stop stays a Stop; an older supervisor's kill keeps reading as a cut", async () => {
+      const ends = async (how, reason) => {
+        const f = fakeProc();
+        try {
+          const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts);
+          if (how === "stop") h.stop();
+          f.exit(143, true, reason);
+          const o = await h.done;
+          return [o.timedOut, o.stopped, o.signal];
+        } finally {
+          f.cleanup();
+        }
+      };
+      assert.deepStrictEqual(await ends("none", "cap"), [true, false, "SIGTERM"], "its cap ran out");
+      assert.deepStrictEqual(await ends("none", "kill"), [true, false, "SIGTERM"], "a kill this follower never asked for");
+      assert.deepStrictEqual(await ends("stop", "kill"), [false, true, "SIGTERM"], "your Stop");
+      assert.deepStrictEqual(await ends("none", undefined), [false, false, "SIGTERM"], "no reason: a supervisor from before it, read as before");
+      // Taken up after a restart, ended meanwhile by its cap: read as timed out, as it would have been followed.
+      const g = fakeProc();
+      try {
+        const h = detached.launchDetached(spec({ cwd: g.dir }), g.procDir, () => {}, g.opts);
+        h.detach();
+        g.exit(143, true, "cap");
+        const a = await detached.attachDetached(g.procDir, () => {}, g.opts);
+        assert.strictEqual(a.state, "ended");
+        const o = await a.handle.done;
+        assert.deepStrictEqual([o.timedOut, o.stopped, o.signal], [true, false, "SIGTERM"]);
+      } finally {
+        g.cleanup();
+      }
+    });
+
+    await atest("detached run: detach lets go without ending it; a restarted app takes it up — the backlog read without telling, the awake time carried — and reads its end", async () => {
+      const f = fakeProc();
+      try {
+        let calls = 0;
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => calls++, f.opts);
+        f.out({ type: "system", subtype: "init", session_id: "sess-1" });
+        f.out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1 } });
+        await until(() => calls > 0);
+        h.detach();
+        let settled = false;
+        h.done.then(() => (settled = true));
+        h.hint("ignored after detach");
+        assert.ok(!/ignored after detach/.test(f.sent()));
+        assert.ok(!f.inbox().includes("kill"), "a detach never ends the run");
+        assert.ok(nfsA.existsSync(path.join(f.procDir, "awake.json")));
+        nfsA.writeFileSync(path.join(f.procDir, "awake.json"), JSON.stringify({ awakeMs: 59_990 }));
+        // The app is away; the session goes on.
+        f.out({ type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
+        const seen = [];
+        // A step of 25 ms (of the 60 s limit): the awake time carried over leaves 10 ms, so the first step or two run it out.
+        const a = await detached.attachDetached(f.procDir, (p) => seen.push(p), { ...f.opts, stepMs: 25 });
+        assert.strictEqual(a.state, "live");
+        assert.strictEqual(a.handle.progress().sessionId, "sess-1", "the backlog is read");
+        assert.ok(!f.inbox().includes("kill"), "not before a step");
+        // Without the carried 59,990 ms this would be 60 s away: the kill landing proves the carry-over.
+        await until(() => f.inbox().includes("kill"), 2000);
+        // The follower polled meanwhile (every 10 ms, a step is 25): still nothing told.
+        assert.strictEqual(seen.length, 0, "…without telling: an old usage reading must not bring a hold back");
+        f.out({ type: "result", subtype: "success", is_error: false, result: "finished while the app was away" });
+        await until(() => seen.length > 0);
+        f.exit(143, true);
+        const o = await a.handle.done;
+        assert.strictEqual(o.timedOut, true, "the limit, not you, ended it");
+        assert.strictEqual(o.progress.result.text, "finished while the app was away");
+        assert.strictEqual(settled, false, "the detached handle never settles");
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: taken up after a restart — ended meanwhile is read to its end; a supervisor gone with no word is lost; a pid that is someone else's now is not ours", async () => {
+      const f = fakeProc();
+      try {
+        detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, f.opts).detach();
+        f.out({ type: "system", subtype: "init", session_id: "s" });
+        f.out({ type: "result", subtype: "success", is_error: false, result: "all done" });
+        f.exit(0);
+        const a = await detached.attachDetached(f.procDir, () => {}, f.opts);
+        assert.strictEqual(a.state, "ended");
+        const o = await a.handle.done;
+        assert.deepStrictEqual([o.exitCode, o.progress.result.text, o.lost], [0, "all done", undefined]);
+        assert.ok(f.inbox().includes("close"), "a finished turn in the backlog closes stdin, as it would have");
+        nfsA.rmSync(path.join(f.procDir, "exit.json"));
+        const gone = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, alive: () => false });
+        assert.strictEqual(gone.state, "lost");
+        assert.strictEqual((await gone.handle.done).lost, true);
+        const reused = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => "/usr/bin/some-other-program" });
+        assert.strictEqual(reused.state, "lost", "the pid lives, but not as this run's supervisor");
+        // The command line can't be read: the supervisor's heartbeat decides.
+        nfsA.writeFileSync(path.join(f.procDir, "alive"), "");
+        const beat = await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => null });
+        assert.strictEqual(beat.state, "live");
+        beat.handle.detach();
+        const old = new Date(Date.now() - 120_000);
+        nfsA.utimesSync(path.join(f.procDir, "alive"), old, old);
+        assert.strictEqual((await detached.attachDetached(f.procDir, () => {}, { ...f.opts, commandLine: async () => null })).state, "lost");
+        assert.strictEqual(await detached.attachDetached(path.join(f.dir, "nothing"), () => {}, f.opts), null);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    await atest("detached run: a supervisor that dies while followed ends the run as lost, unless it wrote its exit first", async () => {
+      const f = fakeProc();
+      try {
+        let up = true;
+        const h = detached.launchDetached(spec({ cwd: f.dir }), f.procDir, () => {}, { ...f.opts, alive: () => up, pollMs: 2 });
+        up = false;
+        const o = await h.done;
+        assert.strictEqual(o.lost, true);
+      } finally {
+        f.cleanup();
+      }
+      // Its exit written just as it goes: exit.json lands between the poll's read and the
+      // liveness check, which reads it again — a finished run, not a lost one resumed.
+      const g = fakeProc();
+      try {
+        let looks = 0;
+        const alive = () => {
+          looks += 1;
+          g.out({ type: "result", subtype: "success", is_error: false, result: "done at the last moment" });
+          g.exit(3);
+          return false;
+        };
+        const h = detached.launchDetached(spec({ cwd: g.dir }), g.procDir, () => {}, { ...g.opts, alive, pollMs: 2 });
+        const o = await h.done;
+        assert.strictEqual(looks, 1, "ended by the liveness check's own late read");
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [3, null, undefined]);
+        assert.strictEqual(o.progress.result.text, "done at the last moment", "its last output read too");
+      } finally {
+        g.cleanup();
+      }
+    });
+
+    // The real supervisor, a real process standing in for claude: the app's side
+    // is dropped mid-run and taken up again from the files alone.
+    // In a folder named like userData ("Application Support/PR Dashboard"), with a quote too;
+    // under /bin/sh, and under dash where there is one (Ubuntu's /bin/sh, the CI's).
+    const realShells = process.platform === "win32" ? [undefined] : ["/bin/sh", ...["/bin/dash", "/usr/bin/dash"].filter((x) => nfsA.existsSync(x)).slice(0, 1)];
+    for (const shell of realShells)
+    await atest(`detached run: the real supervisor${shell ? ` (${shell})` : ""} keeps a session through the app's restart — re-attached from its output, the note lands, the result is read, the exit recorded`, async () => {
+      const d = path.join(nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-real-"))), "App Support", "O'Neil PR");
+      nfsA.mkdirSync(d, { recursive: true });
+      const procDir = path.join(d, "proc");
+      const fake = path.join(d, "fake-claude.js");
+      nfsA.writeFileSync(
+        fake,
+        `const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let n = 0;
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  n += 1;
+  if (n === 1) out({ type: "system", subtype: "init", session_id: "real-1" });
+  else out({ type: "result", subtype: "success", is_error: false, result: "got: " + m.message.content });
+}).on("close", () => process.exit(0));
+`,
+      );
+      const opts = { pollMs: 20, command: { file: process.execPath, args: [fake] }, ...(shell ? { shell } : {}) };
+      let h = null;
+      try {
+        h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
+        await until(() => h.progress().sessionId === "real-1", 15_000);
+        // The app restarts: its side lets go; the supervisor and the session stay.
+        h.detach();
+        const a = await detached.attachDetached(procDir, () => {}, opts);
+        assert.strictEqual(a.state, "live");
+        assert.strictEqual(a.handle.progress().sessionId, "real-1");
+        a.handle.hint("ship it");
+        const o = await Promise.race([a.handle.done, new Promise((_, rej) => setTimeout(() => rej(new Error("no end in 20 s")), 20_000))]);
+        assert.strictEqual(o.progress.result.text, "got: A note from the user while you work: ship it");
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [0, null, undefined], `stderr: ${o.stderr}`);
+        assert.ok(nfsA.existsSync(path.join(procDir, "exit.json")));
+      } finally {
+        detached.requestRun(procDir, "kill");
+        // Windows won't delete a folder a live process works in: wait for the supervisor to end first.
+        for (let i = 0; i < 100 && !nfsA.existsSync(path.join(procDir, "exit.json")); i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 300));
+        nfsA.rmSync(path.dirname(path.dirname(d)), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      }
+    });
+
+    // The real supervisor's own kill: your Stop through inbox/kill, and its 24 h cap with nothing
+    // asked of it — a stand-in claude that never exits, under each shell above; on Windows the
+    // PowerShell supervisor started through WMI, its kill KillTree (taskkill /T /F).
+    for (const shell of realShells)
+      for (const how of ["stop", "cap"])
+        await atest(`detached run: the real supervisor (${shell ?? "Windows PowerShell"}) ends a claude that never exits — ${how === "stop" ? "on your Stop" : "at its cap, by itself"}; exit.json says killed and why`, async () => {
+          const win = process.platform === "win32";
+          const d = nfsA.realpathSync(nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-kill-")));
+          const procDir = path.join(d, "proc");
+          const fake = path.join(d, "forever.js");
+          nfsA.writeFileSync(fake, `process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "forever" }) + "\\n"); setInterval(() => {}, 1000);\n`);
+          const claudePid = () => {
+            try {
+              return Number(nfsA.readFileSync(path.join(procDir, "claude.pid"), "utf8").trim()) || null;
+            } catch {
+              return null;
+            }
+          };
+          const alive = (pid) => {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          // The POSIX cap is whole seconds: 1 s. On Windows WMI and PowerShell take seconds to
+          // start, so its cap (milliseconds there) leaves claude time to say it started. The app's
+          // own limit stays far away, so only the supervisor can end it.
+          const capMs = win ? 8_000 : 1_000;
+          const waitMs = win ? 30_000 : 4_000;
+          const opts = { pollMs: 20, ...(shell ? { shell } : {}), command: { file: process.execPath, args: [fake] }, ...(how === "cap" ? { capMs } : {}) };
+          let pid = null;
+          try {
+            const h = detached.launchDetached(spec({ cwd: d, timeoutMs: 600_000 }), procDir, () => {}, opts);
+            await until(() => h.progress().sessionId === "forever" && claudePid() !== null, waitMs);
+            pid = claudePid();
+            assert.ok(alive(pid));
+            if (how === "stop") h.stop();
+            const o = await Promise.race([h.done, new Promise((_, rej) => setTimeout(() => rej(new Error(`not ended in ${waitMs / 1000} s`)), waitMs))]);
+            const exit = JSON.parse(nfsA.readFileSync(path.join(procDir, "exit.json"), "utf8"));
+            const reason = how === "stop" ? "kill" : "cap";
+            // Windows: claude's exit status after taskkill /F is taskkill's to choose — not pinned.
+            if (win) assert.deepStrictEqual([typeof exit.code, exit.killed, exit.reason], ["number", true, reason], JSON.stringify(exit));
+            else assert.deepStrictEqual(exit, { code: 143, killed: true, reason });
+            // The cap ends the run as timed out, not as one cut short and resumed.
+            assert.deepStrictEqual([o.signal, o.exitCode, o.stopped, o.timedOut, o.lost], ["SIGTERM", null, how === "stop", how === "cap", undefined]);
+            if (how === "cap") assert.ok(!nfsA.existsSync(path.join(procDir, "inbox", "kill")), "nothing asked it: the supervisor ended it by itself");
+            await until(() => !alive(pid), win ? 10_000 : 2_000);
+          } finally {
+            if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+            detached.requestRun(procDir, "kill");
+            // A failed assertion must not leave the supervisor looping: it ends once it wrote exit.json, else it is killed.
+            for (let i = 0; i < 30 && !nfsA.existsSync(path.join(procDir, "exit.json")); i++) await new Promise((r) => setTimeout(r, 100));
+            const sup = detached.readSupervisor(procDir);
+            if (sup && !nfsA.existsSync(path.join(procDir, "exit.json")) && alive(sup.pid)) process.kill(sup.pid, "SIGKILL");
+            // Windows won't delete a folder a live process works in: the supervisor ends just after exit.json.
+            if (win) await new Promise((r) => setTimeout(r, 500));
+            nfsA.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+          }
+        });
+
+    const agentFixture = ({ checkout = true, script, pr = reviewPr(), plugins: mounted = [], enabled = true, openResume, agent: agentOver = {}, claude: claudeOver = {}, captureScript, fetchPr, gh, notify, git: gitImpl, home, onChange, tickMs = 1e9, sessions = [], checkMermaid, now, claudeConfigDir, detached: detachedOpts, settingsBroken = false, settingsRetryMs = 5, polled = () => true, firstSnapshotWaitMs } = {}) => {
       // `home`: the folder of an earlier fixture — the same app started again.
       const dir = home ?? nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
       const co = path.join(dir, "checkout");
@@ -14023,6 +14668,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         scenarios: overScenarios({ ...SHADOW_SCENARIOS, reapprove: { mode: "off", askReviewers: true } }, over.scenarios),
       });
       let settings = cfg.validateSettings({ hosts: [], claude: claudeOver, agent: quiet({ enabled, ...agentOver }) });
+      let broken = settingsBroken;
       const agent = agentCore.createAgent({
         onChange,
         openResume,
@@ -14034,7 +14680,11 @@ test("settings search: every section is on a real tab, every tab has a section",
         // Not your real ~/.claude/skills: what a test mounts must not depend on the machine.
         userSkillsDir: path.join(dir, "no-skills"),
         dir: path.join(dir, "agent"),
-        loadSettings: () => settings,
+        // `settingsBroken`: the file can't be read (a scan, an installer holding it).
+        loadSettings: () => {
+          if (broken) throw new Error("EBUSY: settings.json is held");
+          return settings;
+        },
         // `polled`: false until the poller's first read since the start.
         getSnapshot: () => (polled() ? snapshot : null),
         // Your live Claude sessions; a test changes the array in place.
@@ -14055,6 +14705,10 @@ test("settings search: every section is on a real tab, every tab has a section",
           return c;
         },
         tickMs,
+        // A re-attached run's end reads unreadable settings again this often (3 s in the app).
+        settingsRetryMs,
+        // Sessions under a stand-in detached supervisor (`detached.ts`) instead of the children above.
+        ...(detachedOpts ? { detached: detachedOpts } : {}),
         // Where a session continued with "Open in Claude" writes its transcript; never your real ~/.claude.
         claudeConfigDir: claudeConfigDir ?? path.join(dir, "claude-config"),
         firstSnapshotWaitMs,
@@ -14070,7 +14724,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         claudeOver = over;
         settings = cfg.validateSettings({ hosts: [], claude: over, agent: settings.agent });
       };
-      return { agent, snapshot, gitCalls, rawGitCalls, children, dir, setAgent, setClaude };
+      return { agent, snapshot, gitCalls, rawGitCalls, children, dir, setAgent, setClaude, setBroken: (on) => (broken = on) };
     };
 
     const captureJs = path.join(__dirname, "../dist/main/main/agent/capture.js");
@@ -17575,6 +18229,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       const f = publishMod.prepareRunFolder([bad, good], runId, { repo: "a/b", number: 7 }, "C:\\Program Files\\PR Dashboard\\PR Dashboard.exe", "C:\\app\\capture.js");
       assert.ok(f && f.runDir.startsWith(good), "a root with a space is skipped");
       assert.ok(pub.isUsableWrapperPath(f.wrapperPath));
+      assert.deepStrictEqual(publishMod.runFolderAt(f.runDir), f, "a restart that takes the run up again (`reattach`) finds the same folders");
       const script = nfsA.readFileSync(f.wrapperPath, "utf8");
       assert.match(script, /^#!\/bin\/sh\n/);
       assert.ok(script.includes(`ELECTRON_RUN_AS_NODE=1 exec 'C:/Program Files/PR Dashboard/PR Dashboard.exe' 'C:/app/capture.js' '${f.runDir.replace(/\\/g, "/")}' "$@"`), script);
@@ -21107,6 +21762,588 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
+    // A detached supervisor stand-in for the agent: it "starts" (the test writes
+    // the run's output and exit into the proc folder) and reads as alive and
+    // ours while `world.up` holds.
+    const fakeSupervisor = () => {
+      const world = { up: true, procs: [] };
+      world.opts = {
+        pollMs: 10,
+        platform: "darwin",
+        command: { file: "/bin/claude", args: [] },
+        spawn: (file, args) => {
+          world.procs.push(args[1]);
+          const c = new EventEmitter();
+          c.pid = 5000 + world.procs.length;
+          c.unref = () => {};
+          return c;
+        },
+        // The run's claude, once a test starts one (`world.startClaude`): its own pid and command line.
+        alive: (pid) => (pid === world.claude.pid ? world.claude.up : world.up),
+        commandLine: (pid) =>
+          pid === world.claude.pid ? Promise.resolve(world.claude.cmd) : world.hold ?? Promise.resolve(`/bin/sh ${world.procs.map((p) => `${p}/supervisor.sh ${p}`).join(" ")}`),
+        // The direct kill of a claude its supervisor left behind (`endOrphanedClaude`).
+        kill: async (pid) => {
+          world.kills.push({ pid, launches: world.procs.length });
+          if (pid === world.claude.pid) world.claude.up = false;
+        },
+      };
+      world.claude = { pid: null, cmd: null, up: false };
+      world.kills = [];
+      world.startClaude = (cmd) => {
+        world.claude = { pid: 7777, cmd, up: true };
+        nfsA.writeFileSync(path.join(world.proc(), "claude.pid"), "7777\n");
+      };
+      world.proc = () => world.procs[world.procs.length - 1];
+      world.out = (ev) => nfsA.appendFileSync(path.join(world.proc(), "out.jsonl"), `${JSON.stringify(ev)}\n`);
+      world.exit = (code, killed = false, reason) => nfsA.writeFileSync(path.join(world.proc(), "exit.json"), JSON.stringify({ code, killed, ...(reason ? { reason } : {}) }));
+      world.inbox = () => (nfsA.existsSync(path.join(world.proc(), "inbox")) ? nfsA.readdirSync(path.join(world.proc(), "inbox")) : []);
+      return world;
+    };
+    const logText = (f) => nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8");
+
+    await atest("agent: an update or a Restart leaves a detached run running — still working on disk — and the next start takes it up and reads its end as the run's", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => w.procs.length === 1 && f.agent.getState().running.length === 1);
+      assert.strictEqual(f.children.length, 0, "no child of the app's");
+      w.out({ type: "system", subtype: "init", session_id: "sess-detached" });
+      const { runId, key } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8"));
+      const was = saved.items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([was.state, was.interrupted], ["working", undefined], "left running, not written down as interrupted");
+      assert.strictEqual(saved.ledger[key].state, "started");
+      assert.ok(!w.inbox().includes("kill"), "its session goes on");
+      assert.match(logText(f), /"event":"stop".*"keepRuns":true,"kept":1/);
+
+      // The new build starts.
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+        assert.strictEqual(w.procs.length, 1, "taken up, not started again");
+        assert.strictEqual(g.agent.getState().running[0].progress.sessionId, "sess-detached");
+        assert.match(logText(g), /"event":"reattached"/);
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+        await until(() => w.inbox().includes("close"));
+        w.exit(0);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted, item.headline], ["done", undefined, "Reviewed — nothing to post"]);
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a Quit still ends a detached run — the supervisor is asked to end claude and the run goes on in its session at the next start", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      f.agent.stop();
+      assert.ok(w.inbox().includes("kill"));
+      const item = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items[0];
+      assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+    });
+
+    await atest("agent: a detached run that ended while the app was away is read as ended; one whose supervisor vanished with no word goes on in its session", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g)[0].state !== "working");
+        assert.deepStrictEqual([only(g)[0].state, only(g)[0].interrupted], ["done", undefined]);
+      } finally {
+        g.agent.stop();
+      }
+
+      const w2 = fakeSupervisor();
+      const h = agentFixture({ detached: w2.opts });
+      h.agent.onSnapshot(h.snapshot);
+      await until(() => h.agent.getState().running.length === 1);
+      const { worktree } = only(h)[0];
+      w2.out({ type: "system", subtype: "init", session_id: "s2" });
+      // Its claude, which names its session the way the app started it.
+      w2.startClaude(`/usr/local/bin/claude -p --session-id ${only(h)[0].sessionId} --output-format stream-json`);
+      h.agent.stop({ keepRuns: true });
+      // The computer's sign-out took the supervisor, and nothing says how the session ended — but its claude lives on.
+      w2.up = false;
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const k = agentFixture({ home: h.dir, detached: w2.opts });
+      try {
+        await until(() => only(k)[0].state !== "working");
+        assert.deepStrictEqual([only(k)[0].state, only(k)[0].interrupted], ["needsYou", true]);
+        assert.match(only(k)[0].headline, /supervisor ended without saying how the session ended/);
+        // Asked to end, and ended directly: nothing reads inbox/kill any more. Both before the resume, which wipes the folder.
+        assert.ok(w2.inbox().includes("kill"), "the kill request is written");
+        assert.deepStrictEqual(w2.kills, [{ pid: 7777, launches: 1 }], "its claude ended before any second launch");
+        assert.strictEqual(w2.procs.length, 1);
+        assert.match(logText(k), /"event":"orphan-ended"/);
+        w2.up = true;
+        k.agent.onSnapshot(k.snapshot);
+        await until(() => w2.procs.length === 2);
+        const resumed = nfsA.readFileSync(path.join(w2.proc(), "..", "settings.json"), "utf8");
+        assert.ok(resumed.includes("PreToolUse"));
+        assert.strictEqual(only(k)[0].state, "working", "going on in its session");
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: a detached run its supervisor's cap ended while the app was away is stopped for time on the next start, not resumed; an older supervisor's kill still reads as a cut", async () => {
+      for (const reason of ["cap", undefined]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        w.out({ type: "system", subtype: "init", session_id: "s-cap" });
+        f.agent.stop({ keepRuns: true });
+        w.exit(143, true, reason);
+        const g = agentFixture({ home: f.dir, detached: w.opts });
+        try {
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g)[0].state !== "working");
+          const item = only(g)[0];
+          if (reason === "cap") {
+            assert.deepStrictEqual([item.state, item.interrupted], ["done", undefined], "not cut short: nothing resumes it");
+            assert.match(item.headline, /^Stopped after .* min$/);
+          } else {
+            assert.strictEqual(item.interrupted, true, "no reason: read as before — a cut, which goes on in its session");
+          }
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
+    await atest("agent: a detached run that ended while the app was away spends its cost once — a start that reads its end again (diagrams still drawing at the restart) doesn't spend it again", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        assert.strictEqual(g.agent.getState().costToday, 1.25);
+      } finally {
+        g.agent.stop();
+      }
+      // The app restarted while the run's end was still being read: the item is "working" on disk again.
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      const item = state.items.find((i) => i.runId === runId);
+      item.state = "working";
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const h = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        h.agent.onSnapshot(h.snapshot);
+        await until(() => only(h).find((i) => i.runId === runId).state !== "working");
+        assert.strictEqual(h.agent.getState().costToday, 1.25, "counted once (the proc folder's `counted` mark)");
+      } finally {
+        h.agent.stop();
+      }
+    });
+
+    await atest("agent: a run going on with your answer, left running by a restart, is taken up still carrying it — a new head doesn't stop it; one without an answer stops", async () => {
+      for (const answered of [true, false]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const { runId } = only(f)[0];
+        w.out({ type: "system", subtype: "init", session_id: "s" });
+        f.agent.stop({ keepRuns: true });
+        // As run() leaves it when it goes on with your answer (asserted in the answer test).
+        const file = path.join(f.dir, "agent", "state.json");
+        const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+        if (answered) state.items.find((i) => i.runId === runId).answeredRun = true;
+        nfsA.writeFileSync(file, JSON.stringify(state));
+        const first = w.procs[0];
+        const killAsked = () => nfsA.readdirSync(path.join(first, "inbox")).includes("kill");
+        const g = agentFixture({ home: f.dir, detached: w.opts, pr: reviewPr({ headOid: "bbb222" }) });
+        try {
+          await until(() => g.agent.getState().running.some((r) => r.runId === runId));
+          g.agent.onSnapshot(g.snapshot);
+          if (answered) {
+            await new Promise((r) => setTimeout(r, 50));
+            assert.ok(!killAsked(), "your answer goes on with it");
+            assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+          } else {
+            await until(killAsked);
+          }
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
+    await atest("agent: a paused run left running by a restart comes back paused by whom it was — resuming the agent resumes the one it paused, never the one you paused", async () => {
+      for (const by of ["you", "agent"]) {
+        const w = fakeSupervisor();
+        const f = agentFixture({ detached: w.opts });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const { runId } = only(f)[0];
+        w.out({ type: "system", subtype: "init", session_id: "s" });
+        if (by === "you") assert.deepStrictEqual(await f.agent.act({ type: "pause", runId }), { ok: true });
+        await f.agent.act({ type: "pauseAgent" });
+        assert.strictEqual(only(f)[0].pausedBy, by);
+        f.agent.stop({ keepRuns: true });
+        const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+        assert.deepStrictEqual([saved.state, saved.pausedBy, saved.headline], ["working", by, "Paused"], "on disk, with by whom");
+        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+        const g = agentFixture({ home: f.dir, detached: w.opts });
+        try {
+          await until(() => g.agent.getState().running.length === 1);
+          assert.strictEqual(g.agent.getState().running[0].paused, true, "still paused after the restart");
+          assert.deepStrictEqual(await g.agent.act({ type: "resumeAgent" }), { ok: true });
+          if (by === "you") {
+            assert.strictEqual(g.agent.getState().running[0].paused, true, "yours stays paused");
+            assert.strictEqual(resumes(), 0);
+            assert.strictEqual(only(g)[0].pausedBy, "you");
+            assert.deepStrictEqual(await g.agent.act({ type: "resume", runId }), { ok: true });
+          }
+          assert.strictEqual(g.agent.getState().running[0].paused, false);
+          assert.strictEqual(resumes(), 1, "resumed once");
+          assert.strictEqual(only(g)[0].pausedBy, undefined, "cleared on resume");
+          w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+          w.exit(0);
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g)[0].state !== "working");
+          assert.strictEqual(only(g)[0].pausedBy, undefined);
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
+    await atest("agent: a Paused run saved by a build before pausedBy is taken as yours after a restart — resuming the agent leaves it paused", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s" });
+      assert.deepStrictEqual(await f.agent.act({ type: "pause", runId }), { ok: true });
+      f.agent.stop({ keepRuns: true });
+      // An older build wrote the card "Paused" and nothing about who paused it.
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      const it = state.items.find((i) => i.runId === runId);
+      delete it.pausedBy;
+      assert.deepStrictEqual([it.state, it.headline], ["working", "Paused"]);
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        assert.strictEqual(g.agent.getState().running[0].paused, true, "still paused after the restart");
+        assert.strictEqual(only(g)[0].pausedBy, "you", "taken as yours");
+        assert.deepStrictEqual(await g.agent.act({ type: "resumeAgent" }), { ok: true });
+        assert.strictEqual(g.agent.getState().running[0].paused, true, "resuming the agent leaves it paused");
+        assert.strictEqual(resumes(), 0);
+        assert.strictEqual(only(g)[0].pausedBy, "you");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a Windows run still waiting on WMI at an update's quit is cut, not kept — its kill request written; a start that finds a working run with no supervisor.json asks it to end too", async () => {
+      const w = fakeSupervisor();
+      let answer;
+      const winOpts = { ...w.opts, platform: "win32", wmiCreate: (line) => (w.procs.push(/'([^']*proc)'/.exec(line.replace(/''/g, "\u0000"))[1].replace(/\u0000/g, "'")), new Promise((r) => (answer = r))) };
+      const f = agentFixture({ detached: winOpts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => w.procs.length === 1 && f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["needsYou", true], "no supervisor.json yet: nothing to take up after the restart");
+      assert.ok(w.inbox().includes("kill"), "a supervisor WMI starts after all ends its claude at once");
+      assert.match(logText(f), /"event":"stop".*"keepRuns":true,"kept":0/);
+      answer({ pid: 5001 });
+
+      // The app ended before WMI answered (it took the helper with it): the next start finds no supervisor.json.
+      const v = fakeSupervisor();
+      const g = agentFixture({ detached: v.opts });
+      g.agent.onSnapshot(g.snapshot);
+      await until(() => g.agent.getState().running.length === 1);
+      const second = only(g)[0].runId;
+      g.agent.stop({ keepRuns: true });
+      nfsA.rmSync(path.join(v.proc(), "supervisor.json"));
+      // A Windows launch writes the run's environment for its supervisor; none read it here.
+      nfsA.writeFileSync(path.join(v.proc(), "env.bin"), "GH_TOKEN=secret\u0000");
+      const k = agentFixture({ home: g.dir, detached: v.opts });
+      try {
+        const item = only(k).find((i) => i.runId === second);
+        assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+        assert.ok(v.inbox().includes("kill"));
+        assert.ok(!nfsA.existsSync(path.join(v.proc(), "env.bin")), "given up: the run's environment is deleted, not left for the resume to wipe");
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: a lost run's claude whose command line names another session — a reused pid — is never killed; the kill request is still written", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      w.startClaude("/usr/bin/some-editor --resume 11111111-2222-3333-4444-555555555555");
+      f.agent.stop({ keepRuns: true });
+      w.up = false;
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => only(g)[0].state !== "working");
+        assert.ok(only(g)[0].interrupted);
+        assert.ok(w.inbox().includes("kill"));
+        assert.deepStrictEqual(w.kills, [], "not this session's: left alone");
+        // Unreadable command line: left alone too.
+        w.claude.cmd = null;
+        assert.strictEqual(await detached.endOrphanedClaude(w.proc(), only(g)[0].sessionId, w.opts), false);
+        assert.deepStrictEqual(w.kills, []);
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a working item with no session is given up at the start — the kill request written, nothing killed directly, no second launch", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.startClaude(`/usr/local/bin/claude --session-id ${only(f)[0].sessionId}`);
+      f.agent.stop({ keepRuns: true });
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      delete state.items.find((i) => i.runId === runId).sessionId;
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        assert.ok(only(g).find((i) => i.runId === runId).interrupted);
+        assert.ok(w.inbox().includes("kill"));
+        assert.deepStrictEqual(w.kills, [], "no session to match a command line against");
+        await new Promise((r) => setTimeout(r, 60));
+        assert.strictEqual(w.procs.length, 1, "no second launch");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a Quit while a detached run is still being taken up ends it — the kill request written, no second launch; the next start ends the claude left behind before it resumes", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId, sessionId, worktree } = only(f)[0];
+      w.startClaude(`/usr/local/bin/claude --session-id ${sessionId} -p`);
+      f.agent.stop({ keepRuns: true });
+      // The supervisor's command line never comes back: the attach is still pending at the Quit.
+      w.hold = new Promise(() => {});
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(g.agent.getState().running.length, 0, "still being taken up");
+      g.agent.stop();
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["needsYou", true]);
+      assert.ok(w.inbox().includes("kill"));
+      assert.strictEqual(w.procs.length, 1, "no second launch");
+      // Its supervisor died without reading the request; its claude lives on. The next start resumes the session — after ending that claude.
+      w.hold = undefined;
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const k = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        k.agent.onSnapshot(k.snapshot);
+        await until(() => w.procs.length === 2);
+        assert.deepStrictEqual(w.kills, [{ pid: 7777, launches: 1 }], "ended before the resume launched");
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: an update or a Restart while a detached run is still being taken up keeps it — still working, no kill request, and the next start takes it up without a second launch", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "sess-kept" });
+      f.agent.stop({ keepRuns: true });
+      // The supervisor's command line never comes back: the attach is still pending at the Restart.
+      w.hold = new Promise(() => {});
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(g.agent.getState().running.length, 0, "still being taken up");
+      g.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["working", undefined], "kept: its session goes on");
+      assert.ok(!w.inbox().includes("kill"), "nothing asked it to end");
+      assert.match(logText(g), /"event":"stop".*"keepRuns":true,"kept":1/);
+      // The attach that was pending answers after the stop: it lets go, it doesn't take the run.
+      w.hold = undefined;
+      const k = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => k.agent.getState().running.length === 1);
+        assert.strictEqual(only(k).find((i) => i.runId === runId).state, "working");
+        assert.strictEqual(k.agent.getState().running[0].progress.sessionId, "sess-kept");
+        assert.strictEqual(w.procs.length, 1, "taken up, not started again");
+        assert.ok(!w.inbox().includes("kill"));
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: settings unreadable right after the restart don't give up a live detached run — no second session starts beside it", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      f.agent.stop({ keepRuns: true });
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        await new Promise((r) => setTimeout(r, 80));
+        assert.strictEqual(w.procs.length, 1, "no second launch");
+        assert.ok(!w.inbox().includes("kill"));
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working");
+        g.setBroken(false);
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add." });
+        w.exit(0);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state === "done");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: settings still unreadable as a re-attached run ends — its cost is spent once, before its folder goes with the resume, and the resume's own cost on top", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId, worktree } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      nfsA.mkdirSync(worktree, { recursive: true });
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
+        assert.match(item.headline, /settings couldn't be read after the restart/);
+        assert.strictEqual(g.agent.getState().costToday, 1.25, "spent although its result is given up");
+        g.setBroken(false);
+        g.agent.onSnapshot(g.snapshot);
+        await until(() => w.procs.length === 2);
+        assert.ok(!nfsA.existsSync(path.join(w.proc(), "counted")), "the resume's folder is a new one");
+        w.out({ type: "system", subtype: "init", session_id: "s1" });
+        w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 0.5 });
+        w.exit(0);
+        await until(() => only(g).find((i) => i.runId === runId).state === "done");
+        assert.strictEqual(g.agent.getState().costToday, 1.75, "once each: the first run's, then the resume's");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: settings unreadable for a moment as a re-attached run ends are read again — its result kept, not given up", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s1" });
+      f.agent.stop({ keepRuns: true });
+      w.out({ type: "result", subtype: "success", is_error: false, result: "Nothing to add.", total_cost_usd: 1.25 });
+      w.exit(0);
+      const g = agentFixture({ home: f.dir, detached: w.opts, settingsBroken: true, settingsRetryMs: 200 });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.strictEqual(only(g).find((i) => i.runId === runId).state, "working", "still reading");
+        g.setBroken(false);
+        await until(() => only(g).find((i) => i.runId === runId).state !== "working");
+        const item = only(g).find((i) => i.runId === runId);
+        assert.deepStrictEqual([item.state, item.interrupted, item.headline], ["done", undefined, "Reviewed — nothing to post"]);
+        assert.strictEqual(g.agent.getState().costToday, 1.25);
+        assert.strictEqual(w.procs.length, 1, "no resume");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
+    await atest("agent: a drive taken up after an update gets its push place rebuilt at its end — recovered, so On holds the push for your click; one whose place can't be rebuilt starts over", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const on = { scenarios: { driveCi: { mode: "on", maxAttempts: 2 } } };
+      for (const listed of [true, false]) {
+        const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+        nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+        const state = { commits: [] };
+        const w = fakeSupervisor();
+        const f = agentFixture({ pr: mine, detached: w.opts, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const first = only(f)[0];
+        assert.strictEqual(first.scenario, "drive");
+        f.agent.stop({ keepRuns: true });
+        nfsA.mkdirSync(first.worktree, { recursive: true });
+        // Listed: the clone vouches for the worktree. Not listed: nothing vouches for where it pushes.
+        if (listed) listWorktree(commonDir, first.worktree);
+        const g = agentFixture({ home: f.dir, pr: mine, detached: w.opts, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, agent: on });
+        try {
+          await until(() => g.agent.getState().running.length === 1);
+          state.commits = fourCommits;
+          state.ahead = 4;
+          w.out({ type: "system", subtype: "init", session_id: "s" });
+          w.out({ type: "result", subtype: "success", is_error: false, result: block({ summary: "Fixed the build.", asks: [], findings: [] }) });
+          w.exit(0);
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => only(g).find((i) => i.runId === first.runId).state !== "working");
+          const ended = only(g).find((i) => i.runId === first.runId);
+          if (listed) {
+            assert.strictEqual(ended.state, "needsYou");
+            assert.strictEqual(ended.pushTo.recovered, true);
+            assert.ok(!ended.pushed, "On, yet not pushed by itself");
+            assert.strictEqual(ended.drive.commits.length, 4);
+            assert.match(ended.headline, /held: the app restarted since the run started, push it yourself$/);
+            assert.ok(!g.gitCalls.some((a) => a[0] === "push"), "no push");
+          } else {
+            assert.strictEqual(ended.state, "done");
+            assert.ok(ended.headline.startsWith(view.AGENT_CLOSED.rerun), ended.headline);
+            // Closed first, queued again right after (`startDriveOver`): the new run may come a moment later.
+            await until(() => only(g).some((i) => i.runId !== first.runId && i.scenario === "drive"));
+            assert.ok(!g.gitCalls.some((a) => a[0] === "push"), "no push");
+          }
+        } finally {
+          g.agent.stop();
+          f.agent.stop();
+        }
+      }
+    });
+
     // The drawing run as Claude Code answers in print mode: one JSON result on stdout.
     const DRAWN_FLOW = 'flowchart LR\n  a["Poller"] --> b["Agent"]\n  class b newComp';
     const drawing = (c) => {
@@ -22598,10 +23835,15 @@ test("settings search: every section is on a real tab, every tab has a section",
         if (args[0] === "remote") return "https://github.com/a/b.git\n";
         return "";
       };
-      const f = agentFixture({ pr: mine, script: succeed(text), git: gitImpl });
+      // Whether the run going on with the answer carried the mark while it ran (read on every change).
+      let carried = false;
+      let fx = null;
+      const f = agentFixture({ pr: mine, script: succeed(text), git: gitImpl, onChange: () => (carried ||= Boolean(fx?.agent.getState().items.some((i) => i.state === "working" && i.answeredRun))) });
+      fx = f;
       try {
         f.agent.onSnapshot(f.snapshot);
         await until(() => only(f).some((i) => i.state === "needsYou"));
+        assert.ok(!carried, "a run with no answer carries none");
         const item = only(f)[0];
         assert.deepStrictEqual([item.result.summary, item.result.asks[0].question, item.output], ["One finding is a product decision.", "Make the threshold configurable?", "Prose."]);
         assert.strictEqual(actionLabel(item), "Your call");
@@ -22615,6 +23857,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(c.written, /The user answered from the app: Q: Make the threshold configurable\?\\nA: No/);
         assert.match(nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8"), /"event":"answered"/);
         assert.strictEqual(only(f)[0].answer, undefined, "the answer is used once");
+        assert.ok(carried, "the run going on with your answer is marked on disk (`answeredRun`)");
+        assert.strictEqual(only(f)[0].answeredRun, undefined, "cleared at its end");
         // Discard: it closes.
         assert.deepStrictEqual(await f.agent.act({ type: "skip", runId: item.runId }), { ok: true });
         assert.strictEqual(only(f)[0].state, "done");
@@ -24764,7 +26008,7 @@ test("settings search: every section is on a real tab, every tab has a section",
   });
 
   await atest("package-dir: a local build signs with an Apple Development identity of the release team", async () => {
-    const { identityNames, pickLocalIdentity, RELEASE_TEAM_ID } = await import(path.join(__dirname, "../scripts/package-dir.mjs"));
+    const { identityNames, pickLocalIdentity, RELEASE_TEAM_ID } = await import(require("node:url").pathToFileURL(path.join(__dirname, "../scripts/package-dir.mjs")).href);
     const out = [
       '  1) 0CF0B3E7287FFB94EBF01340439E833734EF82E2 "AI Voice Editor Code Signing"',
       '  2) F41E3CE98BD3036323A1E03718AE77774D191599 "Apple Development: Created via API (LAQQ7Y8W5T)"',
