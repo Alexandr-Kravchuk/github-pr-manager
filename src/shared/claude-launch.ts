@@ -167,15 +167,22 @@ export function reviewConsentFor(
  * publish): the workflow reads the whole diff from scratch and also posts
  * nothing itself. Worded without braces: a launch prompt crosses cmd.exe and
  * the tests hold it to no unfilled placeholder.
+ *
+ * The chat step names the two arguments it passes and never the ones it
+ * leaves out. The workflow relays this prompt to each of its agents as the
+ * user's own word, which wins over the agent's task, while its preflight
+ * request for a chat review carries dryRun: true internally. A step that said
+ * "neither dryRun nor publish" made the preflight agent refuse that request
+ * (package-store#1, 2026-12-09).
  */
 const REVIEW_STEP_DRY_RUN =
   "Step 1, the review: run the review workflow with dryRun: true. The workflow only computes the review and posts nothing " +
   "on its own — no review, no comment, no status comment.";
 
 const REVIEW_STEP_CHAT =
-  "Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review: pass only pr and " +
-  "strictApprove: true, with neither dryRun nor publish — a dry run would only recheck my earlier threads. " +
-  "The chat review reads the whole diff from scratch and posts nothing on its own — no review, no comment, no status comment.";
+  "Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review with exactly two " +
+  "arguments, pr and strictApprove: true. The chat review reads the whole diff from scratch and posts nothing on its " +
+  "own — no review, no comment, no status comment.";
 
 const REVIEW_STEP_PUBLISH =
   "Step 2, the publication: what goes to the PR after that is your own decision, made by the rules in this prompt.";
