@@ -606,7 +606,14 @@ already has keeps the ledger's reason
   Nothing asked and nothing left to send or push closes the card; a turn
   without the block changes nothing; a card that left Your move is no
   longer followed. A refused action's message shows
-  on the open card it came from, not only at the top of the Board. A
+  on the open card it came from, not only at the top of the Board. The Board
+  draws its cards from the saved state at once, before the first read of
+  GitHub since the start: a click in that time that finds no PR waits for
+  that read and is tried again (`untilFirstSnapshot`, up to
+  `FIRST_SNAPSHOT_WAIT_MS`) rather than being refused as "not on the
+  dashboard any more"; an action that needs no snapshot (stop, pause, an
+  answer) is never held, and once a wait ran out (a first read that builds
+  no snapshot, e.g. a settings error) later clicks are not held again. A
   move ready for you names itself wherever the PR shows — the Roomy line's
   button ("Send review →", "Push 2 fixes →") and the Cozy cell open its card
   on the Board, the one place it is sent from, since a bare "Open" left an

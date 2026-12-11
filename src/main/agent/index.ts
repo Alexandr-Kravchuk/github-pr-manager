@@ -152,6 +152,8 @@ export interface AgentDeps {
   tickMs?: number;
   /** Claude Code's config folder, where a session you continued writes its transcript; `CLAUDE_CONFIG_DIR` or ~/.claude by default. */
   claudeConfigDir?: string;
+  /** How long a click before the first snapshot waits for it; `FIRST_SNAPSHOT_WAIT_MS` by default, a test shortens it. */
+  firstSnapshotWaitMs?: number;
 }
 
 export interface Agent {
@@ -273,6 +275,10 @@ const LEDGER_IDLE: Record<LedgerEntry["state"], string> = {
 
 /** How long after a failure the agent tries a run it planned once more: long enough for a network or a busy clone to come back. */
 export const RETRY_AFTER_MS = 10 * 60_000;
+/** How long a click right after a start waits for the dashboard's first read of GitHub. */
+export const FIRST_SNAPSHOT_WAIT_MS = 60_000;
+/** The refusal of an action whose PR the snapshot no longer lists; `act()` tells it apart from a click before the first read. */
+const NOT_ON_DASHBOARD = "That PR is not on the dashboard any more.";
 /** The runs a failure is tried again for — not offers, not the Jira dry run after a merge. */
 const RETRIED: ReadonlySet<AgentScenario> = new Set(["review", "brief", "rereview", "drive"]);
 
@@ -1296,6 +1302,27 @@ export function createAgent(deps: AgentDeps): Agent {
   const snapshotPr = (prId: string) => deps.getSnapshot()?.pullRequests.find((p) => p.id === prId) ?? null;
 
   /**
+   * Settles with the first snapshot after a start. The Board draws its cards
+   * from the saved state at once, while the first read of GitHub takes some
+   * seconds: a click in that time found no snapshot and was refused as "not on
+   * the dashboard any more" (crt-file-import-app#15, a Try again right after a
+   * restart). Such a refusal before it now waits for it and is tried again.
+   */
+  let firstSnapshotSeen: () => void = () => {};
+  const firstSnapshot = new Promise<void>((resolve) => (firstSnapshotSeen = resolve));
+  // A wait that ran out once is not repeated: a first read that never builds a
+  // snapshot (a settings error) would otherwise hold every later click as long.
+  let firstSnapshotWaitedOut = false;
+  async function untilFirstSnapshot(): Promise<void> {
+    if (deps.getSnapshot() || firstSnapshotWaitedOut) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<"timeout">((resolve) => (timer = setTimeout(() => resolve("timeout"), deps.firstSnapshotWaitMs ?? FIRST_SNAPSHOT_WAIT_MS)));
+    const outcome = await Promise.race([firstSnapshot, timedOut]);
+    if (timer) clearTimeout(timer);
+    if (outcome === "timeout") firstSnapshotWaitedOut = true;
+  }
+
+  /**
    * A Claude session of yours on the PR — one you started, or a run of the
    * agent's you continued in your terminal — never a run of the agent's that is
    * working now. While it is open the agent starts nothing on that PR, even
@@ -1736,6 +1763,7 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   function onSnapshot(snapshot: DashboardResponse): void {
+    firstSnapshotSeen();
     // The first snapshot after a start: drive results from before it are read again (their clone is checked against the PR's).
     if (!recovering) {
       recovering = true;
@@ -3690,7 +3718,14 @@ export function createAgent(deps: AgentDeps): Agent {
       });
     };
     try {
-      const res = await perform(action);
+      let res = await perform(action);
+      // Refused for want of the PR before the first read of GitHub since the
+      // start: wait for that read and try once more. Actions that need no
+      // snapshot (stop, pause, an answer) are never held.
+      if (!res.ok && res.error === NOT_ON_DASHBOARD && !deps.getSnapshot()) {
+        await untilFirstSnapshot();
+        res = deps.getSnapshot() ? await perform(action) : { ok: false, error: "The dashboard hasn't read GitHub yet since it started — try again in a moment." };
+      }
       record(res);
       return res;
     } catch (e) {
@@ -3720,7 +3755,7 @@ export function createAgent(deps: AgentDeps): Agent {
     if (action.type === "notNow" || action.type === "bringBack") {
       const pr = snapshot?.pullRequests.find((p) => p.id === action.prId);
       if (action.type === "notNow") {
-        if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
+        if (!pr) return { ok: false, error: NOT_ON_DASHBOARD };
         if (!inYourTurn(pr)) return { ok: false, error: "Only a card in Your turn can be set aside." };
         // The key is the app's own reading of the PR now, never one the renderer sends.
         store.data.setAside = { ...(store.data.setAside ?? {}), [pr.id]: cardKey(pr, itemsOf(pr.id)) };
@@ -3733,7 +3768,7 @@ export function createAgent(deps: AgentDeps): Agent {
     }
     if (action.type === "enqueue") {
       const pr = snapshot?.pullRequests.find((p) => p.id === action.prId);
-      if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
+      if (!pr) return { ok: false, error: NOT_ON_DASHBOARD };
       // "Clone and review": your yes to the agent cloning this PR's repository.
       const clone = action.clone ? { clone: true as const } : undefined;
       if (pr.roles.includes("author")) {
@@ -3780,7 +3815,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // A drive pushes only what the app checked before its first session; after a restart that is gone.
         if (item.scenario === "drive" && !item.pushTo) return { ok: false, error: "Since the app restarted, a drive starts over — run it again, or answer in a session." };
         const answered = snapshotPr(item.prId);
-        if (!answered) return { ok: false, error: "That PR is not on the dashboard any more." };
+        if (!answered) return { ok: false, error: NOT_ON_DASHBOARD };
         if (store.data.items.some((i) => i.prId === item.prId && i !== item && (i.state === "queued" || i.state === "working"))) {
           return { ok: false, error: "The agent is already on this PR." };
         }
@@ -3898,7 +3933,7 @@ export function createAgent(deps: AgentDeps): Agent {
         if (item.scenario === "merge") return { ok: false, error: "A merge offer isn't a run — it comes back on its own once the PR is ready." };
         if (item.scenario === "reapprove" || item.scenario === "reask") return { ok: false, error: "An offer to give an approval again isn't a run — it is checked again on the next head." };
         const pr = snapshot?.pullRequests.find((p) => p.id === item.prId);
-        if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
+        if (!pr) return { ok: false, error: NOT_ON_DASHBOARD };
         // Commits in its worktree you haven't seen on the card: the new run
         // starts from the PR's head without them. Said once; pressed again it
         // runs, and the old worktree stays with them (`keepForWork`).
@@ -3928,7 +3963,7 @@ export function createAgent(deps: AgentDeps): Agent {
       case "reviewAnyway": {
         if (item.scenario !== "brief") return { ok: false, error: "Only a brief can be turned into a review." };
         const pr = snapshot?.pullRequests.find((p) => p.id === item.prId);
-        if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
+        if (!pr) return { ok: false, error: NOT_ON_DASHBOARD };
         // A brief an older release wrote: its text goes onto the review's card; the review runs its workflow as any other.
         const queued = enqueueAsked(pr, all.agent, "review", undefined, undefined, { brief: item.output });
         if (queued.ok) await closeAs(item, AGENT_CLOSED.reviewed);
