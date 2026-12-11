@@ -86,7 +86,7 @@ import { execFileSync } from "node:child_process";
 import { launcherEnv } from "../../shared/claude-launch";
 import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
 import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type RunSpec, type Spawner } from "./runner";
-import { attachDetached, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
+import { attachDetached, discardRunEnv, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
 import { approveAgainRequest, approveRequest, checkBaseOnly, checkReapproval, markReadRequest, reapproveRequest, reaskRequest, unmarkReadRequest } from "./reapprove";
 import { STACK_REBASE_HINT, stackLayer, stackRules } from "../../shared/agent-stack";
@@ -838,7 +838,11 @@ export function createAgent(deps: AgentDeps): Agent {
       // No supervisor.json: the app ended while a Windows launch waited on WMI, and the
       // supervisor may have started after all. Asked to end its claude: it reads inbox/kill on
       // its first look, and the resume ends a claude in claude.pid first (`endOrphan`).
-      if (detachedRuns) requestRun(procDirOf(item.runId), "kill");
+      // Its environment (env.bin) is deleted too: a supervisor that never started won't.
+      if (detachedRuns) {
+        requestRun(procDirOf(item.runId), "kill");
+        discardRunEnv(procDirOf(item.runId));
+      }
       markInterrupted(item, now().toISOString());
     }
     // A drive's result from before this start: its push and its answer are

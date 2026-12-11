@@ -19,9 +19,9 @@ Three layers:
   `session-end` (Windows shutdown/logout never emits `before-quit`) — and is
   re-armed state-based when the window is next shown, never by racing the quit
   pipeline's event timing. `before-quit-for-update` and the app menu's
-  "Restart PR Dashboard" (`restartKeepingRuns`) also set `keepRunsOnQuit`,
-  so `before-quit` stops the agent with `keepRuns` — see "A run outlives an
-  update or a Restart". The icon's `click`/`double-click` handlers are
+  "Restart PR Dashboard" (`quitRuns.restart()`) also set the `keepRuns`
+  latch in `main/quit-runs.ts` (`createQuitRuns`), so `before-quit` stops
+  the agent with `keepRuns` — see "A run outlives an update or a Restart". The icon's `click`/`double-click` handlers are
   registered **only off macOS**: macOS emits `click` while it is already opening
   the context menu, so on darwin they reopened the window on any click on the
   menu bar icon, bypassing the "Open PR Dashboard" item; there the menu is the
@@ -1546,7 +1546,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   the resume reuses its folder could leave its `exit.json` there. A process WMI starts gets your default environment, not the run's,
   so the run's goes in `proc/env.bin` (NUL-separated, `windowsEnvBlock`),
   which the supervisor reads and deletes before it starts claude with it —
-  `PSModulePath` and the session's git settings included. Never the app's
+  `PSModulePath` and the session's git settings included. A launch WMI
+  refuses, and a start that gives up a run with no `supervisor.json`, delete
+  it themselves (`discardRunEnv`): no supervisor will, and mode 0600 means
+  nothing on Windows. Never the app's
   binary: the NSIS installer stops every process whose path is under the
   install folder (`allowOnlyOneInstallerInstance.nsh`), and Squirrel swaps
   the macOS bundle.

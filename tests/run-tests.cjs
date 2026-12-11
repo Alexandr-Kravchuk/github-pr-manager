@@ -14183,6 +14183,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         const threw = detached.launchDetached(spec({ cwd: d }), path.join(d, "t"), () => {}, { ...base, wmiCreate: () => Promise.reject(new Error("no WMI")) });
         assert.match((await threw.done).stderr, /no WMI/);
         assert.ok(nfsA.existsSync(path.join(d, "t", "inbox", "kill")), "a failed answer may still have started it: told to end its claude");
+        for (const x of ["a", "t"]) assert.ok(!nfsA.existsSync(path.join(d, x, "env.bin")), `${x}: the run's environment is not left on disk for a supervisor that never read it`);
 
         let up = true;
         let answer;
@@ -14465,6 +14466,25 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(o.lost, true);
       } finally {
         f.cleanup();
+      }
+      // Its exit written just as it goes: exit.json lands between the poll's read and the
+      // liveness check, which reads it again — a finished run, not a lost one resumed.
+      const g = fakeProc();
+      try {
+        let looks = 0;
+        const alive = () => {
+          looks += 1;
+          g.out({ type: "result", subtype: "success", is_error: false, result: "done at the last moment" });
+          g.exit(3);
+          return false;
+        };
+        const h = detached.launchDetached(spec({ cwd: g.dir }), g.procDir, () => {}, { ...g.opts, alive, pollMs: 2 });
+        const o = await h.done;
+        assert.strictEqual(looks, 1, "ended by the liveness check's own late read");
+        assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [3, null, undefined]);
+        assert.strictEqual(o.progress.result.text, "done at the last moment", "its last output read too");
+      } finally {
+        g.cleanup();
       }
     });
 
@@ -21873,6 +21893,37 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: a Paused run saved by a build before pausedBy is taken as yours after a restart — resuming the agent leaves it paused", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "s" });
+      assert.deepStrictEqual(await f.agent.act({ type: "pause", runId }), { ok: true });
+      f.agent.stop({ keepRuns: true });
+      // An older build wrote the card "Paused" and nothing about who paused it.
+      const file = path.join(f.dir, "agent", "state.json");
+      const state = JSON.parse(nfsA.readFileSync(file, "utf8"));
+      const it = state.items.find((i) => i.runId === runId);
+      delete it.pausedBy;
+      assert.deepStrictEqual([it.state, it.headline], ["working", "Paused"]);
+      nfsA.writeFileSync(file, JSON.stringify(state));
+      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => g.agent.getState().running.length === 1);
+        assert.strictEqual(g.agent.getState().running[0].paused, true, "still paused after the restart");
+        assert.strictEqual(only(g)[0].pausedBy, "you", "taken as yours");
+        assert.deepStrictEqual(await g.agent.act({ type: "resumeAgent" }), { ok: true });
+        assert.strictEqual(g.agent.getState().running[0].paused, true, "resuming the agent leaves it paused");
+        assert.strictEqual(resumes(), 0);
+        assert.strictEqual(only(g)[0].pausedBy, "you");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
     await atest("agent: a Windows run still waiting on WMI at an update's quit is cut, not kept — its kill request written; a start that finds a working run with no supervisor.json asks it to end too", async () => {
       const w = fakeSupervisor();
       let answer;
@@ -21896,11 +21947,14 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const second = only(g)[0].runId;
       g.agent.stop({ keepRuns: true });
       nfsA.rmSync(path.join(v.proc(), "supervisor.json"));
+      // A Windows launch writes the run's environment for its supervisor; none read it here.
+      nfsA.writeFileSync(path.join(v.proc(), "env.bin"), "GH_TOKEN=secret\u0000");
       const k = agentFixture({ home: g.dir, detached: v.opts });
       try {
         const item = only(k).find((i) => i.runId === second);
         assert.deepStrictEqual([item.state, item.interrupted], ["needsYou", true]);
         assert.ok(v.inbox().includes("kill"));
+        assert.ok(!nfsA.existsSync(path.join(v.proc(), "env.bin")), "given up: the run's environment is deleted, not left for the resume to wipe");
       } finally {
         k.agent.stop();
       }
@@ -21980,6 +22034,38 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         k.agent.onSnapshot(k.snapshot);
         await until(() => w.procs.length === 2);
         assert.deepStrictEqual(w.kills, [{ pid: 7777, launches: 1 }], "ended before the resume launched");
+      } finally {
+        k.agent.stop();
+      }
+    });
+
+    await atest("agent: an update or a Restart while a detached run is still being taken up keeps it — still working, no kill request, and the next start takes it up without a second launch", async () => {
+      const w = fakeSupervisor();
+      const f = agentFixture({ detached: w.opts });
+      f.agent.onSnapshot(f.snapshot);
+      await until(() => f.agent.getState().running.length === 1);
+      const { runId } = only(f)[0];
+      w.out({ type: "system", subtype: "init", session_id: "sess-kept" });
+      f.agent.stop({ keepRuns: true });
+      // The supervisor's command line never comes back: the attach is still pending at the Restart.
+      w.hold = new Promise(() => {});
+      const g = agentFixture({ home: f.dir, detached: w.opts });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(g.agent.getState().running.length, 0, "still being taken up");
+      g.agent.stop({ keepRuns: true });
+      const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
+      assert.deepStrictEqual([saved.state, saved.interrupted], ["working", undefined], "kept: its session goes on");
+      assert.ok(!w.inbox().includes("kill"), "nothing asked it to end");
+      assert.match(logText(g), /"event":"stop".*"keepRuns":true,"kept":1/);
+      // The attach that was pending answers after the stop: it lets go, it doesn't take the run.
+      w.hold = undefined;
+      const k = agentFixture({ home: f.dir, detached: w.opts });
+      try {
+        await until(() => k.agent.getState().running.length === 1);
+        assert.strictEqual(only(k).find((i) => i.runId === runId).state, "working");
+        assert.strictEqual(k.agent.getState().running[0].progress.sessionId, "sess-kept");
+        assert.strictEqual(w.procs.length, 1, "taken up, not started again");
+        assert.ok(!w.inbox().includes("kill"));
       } finally {
         k.agent.stop();
       }

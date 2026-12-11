@@ -47,6 +47,7 @@ const F = {
   alive: "alive",
   exe: "exe.txt",
   args: "args.txt",
+  env: "env.bin",
 };
 /** A run the app never comes back to ends after this long anyway (wall clock). */
 export const SUPERVISOR_CAP_MS = 24 * 3_600_000;
@@ -448,6 +449,18 @@ export function requestRun(procDir: string, what: "close" | "kill"): void {
   }
 }
 
+/**
+ * Deletes the run's environment (`env.bin`, Windows) that a supervisor that never started will
+ * not read and delete: it may carry tokens, and mode 0600 means nothing on Windows.
+ */
+export function discardRunEnv(procDir: string): void {
+  try {
+    fs.rmSync(path.join(procDir, F.env), { force: true });
+  } catch {
+    // Best effort: the resume wipes proc anyway.
+  }
+}
+
 export function readSupervisor(procDir: string): SupervisorRecord | null {
   try {
     const r = JSON.parse(fs.readFileSync(path.join(procDir, F.supervisor), "utf8")) as Partial<SupervisorRecord>;
@@ -658,6 +671,7 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
     else {
       // A timeout or an unreadable answer may still have started it: told to end its claude.
       requestRun(procDir, "kill");
+      discardRunEnv(procDir);
       if (!detached) finish(null, null, { stderr: got.error });
     }
   });
@@ -708,7 +722,7 @@ export function launchDetached(spec: RunSpec, procDir: string, onProgress: (p: R
     fs.writeFileSync(path.join(procDir, F.args), args.map(quoteWindowsArg).join(" "));
     // Started through WMI (below), the supervisor gets your default environment, not the
     // run's: claude's — the session's git settings among it — goes in a file it reads and deletes.
-    fs.writeFileSync(path.join(procDir, "env.bin"), windowsEnvBlock(env), { mode: 0o600 });
+    fs.writeFileSync(path.join(procDir, F.env), windowsEnvBlock(env), { mode: 0o600 });
     file = path.join(env.SystemRoot ?? process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     supArgs = windowsSupervisorArgs(procDir, capMs);
     // Windows PowerShell can't load its modules with PowerShell 7's PSModulePath.
