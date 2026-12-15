@@ -459,20 +459,6 @@ function commentBody(c: PlanComment, signature: string | null): Record<string, u
   return out;
 }
 
-/**
- * A checked review as the reviews API takes it, rebuilt from its allowed
- * fields and unsigned: the publish wrapper of a review you launched yourself
- * (`main/agent/launch-publish.ts`) posts it under your name as written.
- */
-export function reviewPayload(r: Extract<PublishStep, { kind: "review" }>): Record<string, unknown> {
-  return {
-    event: r.event,
-    body: r.body,
-    ...(r.commitId ? { commit_id: r.commitId } : {}),
-    ...(r.comments.length ? { comments: r.comments.map((c) => commentBody(c, null)) } : {}),
-  };
-}
-
 const RESOLVE_MUTATION ="mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ id isResolved } } }";
 
 /**
