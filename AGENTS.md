@@ -282,10 +282,33 @@ Three layers:
   allowed and that the switches still allow — the wrapper reads
   settings.json again on every call (`currentEvents`, through
   `validateClaude`; an unreadable file allows nothing), so a switch turned
-  off takes effect at once — rebuilds the JSON through `parseReview` /
-  `reviewPayload` and
-  posts it with `gh api` to that PR's host, unsigned — unlike the PR agent's
-  `capture.ts`, which only records. It narrows the classifier's call to what
+  off takes effect at once — checks the JSON with `parseReview`, then: reads
+  the PR's head (refused unless it is the reviewed `commit_id`) and its files,
+  turns each comment into the diff position GitHub takes
+  (`shared/review-positions.ts`: a file line of the commit, `side` RIGHT for a
+  new line, LEFT for a removed one — a LEFT on an unchanged line is placed as
+  RIGHT under its new number, the side and line GitHub reads it back with —
+  from the file's own patch, the line just
+  below the first hunk header being position 1 and each later header counting
+  as one; a line outside the diff, a `start_line` range or a
+  comment with no line is refused and nothing is posted; the file list is
+  read to GitHub's 3,000-file cap, and a path past it is refused as such, not
+  as unchanged; `patchPositions` is also what the agent's `diffLinesOf`
+  reads, so the two publish paths agree on which lines are in the diff), reads the head again
+  (a push between the two reads would put the positions on another diff than
+  `commit_id`'s), posts one unsigned review to that PR's host with `gh api` —
+  each comment as `{path, body, position}`, so the wrapper decides the place
+  and can check it: GHE reports neither line nor side back
+  (creatio-playwright-tests review 270856267: `line: 264` of an added file
+  stored as `original_position: 264`, `line: null` — on its target, since an
+  added file's line L is position L) — and
+  gh runs with a 64 MiB `maxBuffer`, since a page of 100 files with their
+  patches can pass Node's 1 MiB default. On a refused post gh's answer goes
+  to stdout with its exit status. It then reads the review's comments back and checks
+  each one's path, position and, where GitHub reports them, line and side
+  (`checkLanded`). A mismatch exits 1 and names the comments; the post is not
+  retried. Unlike the PR agent's `capture.ts`, which only records. It narrows
+  the classifier's call to what
   your switches allow; it is no sandbox against a session that edits
   `launches.json` itself. The brief names it (`publishThroughWrapper`,
   capital placeholders since a Windows launch refuses `<`/`>`) and says to

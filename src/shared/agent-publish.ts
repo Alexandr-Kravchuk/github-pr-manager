@@ -14,6 +14,7 @@
 
 import type { ReviewPublicationConsent } from "./types";
 import type { ApproveHold } from "./agent-view";
+import { patchPositions } from "./review-positions";
 
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
@@ -300,7 +301,8 @@ export type DiffLines = ReadonlyMap<string, { right: ReadonlySet<number>; left: 
 /**
  * The commentable lines of each file from GitHub's `pulls/<n>/files` answer:
  * a hunk's added and context lines on the RIGHT side, its removed and context
- * lines on the LEFT.
+ * lines on the LEFT. Read through `patchPositions`, the one patch parser the
+ * publish wrapper places its comments with, so both agree on what is in the diff.
  */
 export function diffLinesOf(files: ReadonlyArray<{ filename?: unknown; patch?: unknown }>): DiffLines {
   const out = new Map<string, { right: Set<number>; left: Set<number> } | null>();
@@ -310,25 +312,9 @@ export function diffLinesOf(files: ReadonlyArray<{ filename?: unknown; patch?: u
       out.set(f.filename, null);
       continue;
     }
-    const right = new Set<number>();
-    const left = new Set<number>();
-    let l = 0;
-    let r = 0;
-    for (const line of f.patch.split("\n")) {
-      const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (h) {
-        l = Number(h[1]);
-        r = Number(h[2]);
-        continue;
-      }
-      if (line.startsWith("+")) right.add(r++);
-      else if (line.startsWith("-")) left.add(l++);
-      else if (line.startsWith(" ") || line === "") {
-        right.add(r++);
-        left.add(l++);
-      }
-    }
-    out.set(f.filename, { right, left });
+    const p = patchPositions(f.patch);
+    const left = [...p.left.keys(), ...p.context.keys()].sort((a, b) => a - b);
+    out.set(f.filename, { right: new Set(p.right.keys()), left: new Set(left) });
   }
   return out;
 }
@@ -457,20 +443,6 @@ function commentBody(c: PlanComment, signature: string | null): Record<string, u
   if (c.startSide) out.start_side = c.startSide;
   if (c.subjectType) out.subject_type = c.subjectType;
   return out;
-}
-
-/**
- * A checked review as the reviews API takes it, rebuilt from its allowed
- * fields and unsigned: the publish wrapper of a review you launched yourself
- * (`main/agent/launch-publish.ts`) posts it under your name as written.
- */
-export function reviewPayload(r: Extract<PublishStep, { kind: "review" }>): Record<string, unknown> {
-  return {
-    event: r.event,
-    body: r.body,
-    ...(r.commitId ? { commit_id: r.commitId } : {}),
-    ...(r.comments.length ? { comments: r.comments.map((c) => commentBody(c, null)) } : {}),
-  };
 }
 
 const RESOLVE_MUTATION ="mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ id isResolved } } }";

@@ -106,6 +106,7 @@ for (const mod of [
   "agent-stream.js",
   "agent-view.js",
   "agent-publish.js",
+  "review-positions.js",
   "agent-result.js",
   "agent-diagrams.js",
   "agent-reapprove.js",
@@ -11120,9 +11121,10 @@ test("settings search: every section is on a real tab, every tab has a section",
         ];
         const call = (ls, args, now = 2, current = all) => lp.launchPublishCall(ls, args, { now, current });
         const ok = call(launches, ["review", "eng/ui", "12", file]);
-        assert.deepStrictEqual(ok.gh, ["api", "repos/eng/ui/pulls/12/reviews", "--method", "POST", "--input", "-", "--hostname", "creatio.ghe.com"]);
-        assert.deepStrictEqual(JSON.parse(ok.input), { event: "APPROVE", body: "LGTM", commit_id: sha, comments: [{ path: "a.ts", line: 3, body: "nit" }] });
-        assert.deepStrictEqual(call(launches, ["review", "ACME/widgets", "7", file]).gh.slice(-1), ["-"], "github.com is gh's default host");
+        assert.strictEqual(ok.host, "creatio.ghe.com");
+        assert.strictEqual(ok.commitId, sha);
+        assert.deepStrictEqual(ok.review, { kind: "review", event: "APPROVE", body: "LGTM", commitId: sha, comments: [{ path: "a.ts", body: "nit", line: 3 }] });
+        assert.strictEqual(call(launches, ["review", "ACME/widgets", "7", file]).host, "github.com", "github.com is gh's default host");
         const refused = (args, re, ls = launches, now = 2) => assert.match(call(ls, args, now).error ?? "", re, args.join(" "));
         refused(["review", "eng/ui", "13", file], /launched no review of eng\/ui#13/);
         refused(["comment", "eng/ui", "12", file], /usage/);
@@ -11142,7 +11144,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         refused(["review", "eng/ui", "12", file], /do not authorize APPROVE for this launch \(allowed: COMMENT\); report the verdict in chat/, approveOnly);
         refused(["review", "eng/ui", "12", file], /do not authorize APPROVE/, [{ ...launches[0], events: [] }]);
         refused(["review", "eng/ui", "12", file], /do not authorize APPROVE/, [launches[0], { ...launches[0], at: 5, events: ["REQUEST_CHANGES"] }], 6);
-        assert.ok(call([{ ...launches[0], events: ["REQUEST_CHANGES"] }, { ...launches[0], at: 5 }], ["review", "eng/ui", "12", file], 6).gh);
+        assert.ok(call([{ ...launches[0], events: ["REQUEST_CHANGES"] }, { ...launches[0], at: 5 }], ["review", "eng/ui", "12", file], 6).commitId);
         // A switch turned off in Settings since the launch takes effect at once.
         assert.match(call(launches, ["review", "eng/ui", "12", file], 2, ["COMMENT"]).error, /no longer authorize APPROVE; report the verdict in chat/);
         assert.deepStrictEqual(lp.currentEvents(JSON.stringify({ claude: { autoApproveReviews: false, autoCommentReviews: true } })), ["COMMENT"]);
@@ -11150,7 +11152,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.deepStrictEqual(lp.currentEvents(null), [], "an unreadable settings.json allows nothing");
         assert.deepStrictEqual(lp.currentEvents("{not json"), []);
         // A day after its launch an entry lets nothing through, whether or not a later launch rewrote the file.
-        assert.ok(call(launches, ["review", "eng/ui", "12", file], lp.LAUNCH_TTL_MS).gh);
+        assert.ok(call(launches, ["review", "eng/ui", "12", file], lp.LAUNCH_TTL_MS).commitId);
         refused(["review", "eng/ui", "12", file], /launched no review of eng\/ui#12 in the last day/, launches, 1 + lp.LAUNCH_TTL_MS);
         // An entry an older build wrote, with no events, is not read at all.
         fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ host: "github.com", repo: "a/b", number: 1, at: 1 }, launches[0]]));
@@ -11160,8 +11162,16 @@ test("settings search: every section is on a real tab, every tab has a section",
         if (process.platform === "win32") {
           const bash = file.replace(/^([A-Za-z]):\\/, (_m, d) => `/${d.toLowerCase()}/`).replace(/\\/g, "/");
           assert.ok(bash.startsWith("/"), bash);
-          assert.ok(call(launches, ["review", "eng/ui", "12", bash]).gh, bash);
+          assert.ok(call(launches, ["review", "eng/ui", "12", bash]).commitId, bash);
         }
+        // At most 100 inline comments: one read-back page holds them all.
+        const many = (n) => {
+          const f = path.join(tmp, `many-${n}.json`);
+          fs.writeFileSync(f, JSON.stringify({ event: "COMMENT", body: "x", commit_id: sha, comments: Array.from({ length: n }, (_, i) => ({ path: "a.ts", line: i + 1, body: "c" })) }));
+          return f;
+        };
+        assert.strictEqual(call(launches, ["review", "eng/ui", "12", many(100)]).review.comments.length, 100);
+        refused(["review", "eng/ui", "12", many(101)], /at most 100 inline comments here \(101 given\); split it/);
 
         // The real script refuses without calling gh: no launches file, so no PR.
         const { spawnSync } = require("node:child_process");
@@ -11170,34 +11180,335 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(r.status, 2);
         assert.match(r.stderr, /PUBLISH-REJECTED: PR Dashboard launched no review of eng\/ui#12/);
 
-        // The whole call: argv in the wrapper's order, settings read again, gh started in the
-        // wrapper's own folder (never the session's, the PR's checkout) with the checked review on stdin.
-        fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ ...launches[0], at: Date.now() }]));
+        // Settings turned the switch off since the launch: refused before any gh call.
         const settingsFile = path.join(tmp, "settings.json");
-        fs.writeFileSync(settingsFile, JSON.stringify({}));
-        const spawned = [];
-        const errs = [];
-        const run = (args, status = 0) =>
-          lp.runLaunchPublish(args, { spawn: (cmd, a, o) => (spawned.push({ cmd, a, o }), { status }), stderr: (l) => errs.push(l), env: { PATH: "x", ELECTRON_RUN_AS_NODE: "1" } });
-        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file], 0), 0);
-        assert.strictEqual(spawned.length, 1, errs.join(""));
-        assert.strictEqual(spawned[0].cmd, "gh");
-        assert.deepStrictEqual(spawned[0].a, ok.gh);
-        assert.strictEqual(spawned[0].o.cwd, tmp, "gh starts in the wrapper's folder");
-        assert.strictEqual(spawned[0].o.input, ok.input);
-        assert.strictEqual(spawned[0].o.env.ELECTRON_RUN_AS_NODE, undefined);
-        assert.strictEqual(spawned[0].o.env.GH_PROMPT_DISABLED, "1");
-        assert.strictEqual(spawned[0].o.env.PATH, "x");
-        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file], 4), 4, "gh's exit status passes through");
-        // Settings turned the switch off since the launch: refused before gh.
         fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false } }));
-        assert.strictEqual(run([tmp, settingsFile, "review", "eng/ui", "12", file]), 2);
-        assert.strictEqual(spawned.length, 2);
+        fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ ...launches[0], at: Date.now() }]));
+        const errs = [];
+        assert.strictEqual(lp.runLaunchPublish([tmp, settingsFile, "review", "eng/ui", "12", file], { spawn: () => assert.fail("no gh call"), stderr: (l) => errs.push(l) }), 2);
         assert.match(errs.at(-1), /no longer authorize APPROVE/);
         // A folder that is not absolute would read launches.json from the session's folder.
-        assert.strictEqual(run(["rel", settingsFile, "review", "eng/ui", "12", file]), 2);
+        assert.strictEqual(lp.runLaunchPublish(["rel", settingsFile, "review", "eng/ui", "12", file], { spawn: () => assert.fail("no gh call"), stderr: (l) => errs.push(l) }), 2);
         assert.match(errs.at(-1), /must be an absolute path/);
-        assert.strictEqual(spawned.length, 2);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    test("review positions: a file line is the position of its patch; a line outside the diff is refused", () => {
+      const rp = require(path.join(__dirname, "../dist/main/shared/review-positions.js"));
+      // An added file: the line just below the hunk header is position 1, so file line L is position L
+      // (GHE stored creatio-playwright-tests review 270856267's comment on line 264 at position 264).
+      const added = `@@ -0,0 +1,412 @@\n${Array.from({ length: 412 }, (_, i) => `+line ${i + 1}`).join("\n")}\n`;
+      const addedPlaced = rp.placeComments([{ path: "t.spec.ts", line: 264, side: "RIGHT", body: "x" }], [{ filename: "t.spec.ts", patch: added }]);
+      assert.ok(addedPlaced.ok);
+      assert.strictEqual(addedPlaced.comments[0].position, 264);
+      // A modified file with two hunks: the second header counts as a position too.
+      const mod = "@@ -10,3 +10,4 @@\n a\n+b\n c\n d\n@@ -50,2 +51,3 @@\n x\n+y\n z";
+      const pos = rp.patchPositions(mod);
+      assert.strictEqual(pos.right.get(10), 1, "context line 10, just below the first header, is position 1");
+      assert.strictEqual(pos.right.get(11), 2, "added line 11");
+      assert.strictEqual(pos.right.get(13), 4);
+      assert.strictEqual(pos.right.get(52), 7, "added line 52, past the second header");
+      assert.strictEqual(pos.left.size, 0, "no removed lines: nothing on the left side");
+      assert.strictEqual(pos.context.get(50), 51, "old line 50 is the context line shown as new line 51");
+      assert.strictEqual(pos.right.has(20), false, "between the hunks: outside the diff");
+      const sides = rp.placeComments(
+        [
+          { path: "mod.ts", line: 52, side: "RIGHT", body: "a" },
+          { path: "mod.ts", line: 50, side: "LEFT", body: "b" },
+          { path: "mod.ts", line: 20, side: "RIGHT", body: "c" },
+          { path: "mod.ts", body: "no line" },
+          { path: "mod.ts", line: 52, startLine: 50, body: "range" },
+          { path: "nope.ts", line: 1, body: "not in the PR" },
+        ],
+        [{ filename: "mod.ts", patch: mod }],
+      );
+      assert.ok(!sides.ok);
+      // A LEFT comment on a context line goes on the RIGHT side under the new number: GitHub reads it back so.
+      const ctx = rp.placeComments([{ path: "mod.ts", line: 50, side: "LEFT", body: "b" }], [{ filename: "mod.ts", patch: mod }]);
+      assert.deepStrictEqual(ctx, { ok: true, comments: [{ path: "mod.ts", body: "b", line: 51, side: "RIGHT", position: 6 }] });
+      assert.strictEqual(sides.errors.length, 4, sides.errors.join("\n"));
+      assert.match(sides.errors[0], /mod\.ts:20 \(RIGHT\) is outside the diff/);
+      assert.match(sides.errors[1], /needs a line/);
+      assert.match(sides.errors[2], /range \(start_line\) is not supported/);
+      assert.match(sides.errors[3], /nope\.ts:1: nope\.ts is not changed in this PR/);
+      // The read-back: each requested comment on its path at its position, on the line asked for.
+      const want = [{ path: "mod.ts", body: "a", line: 52, side: "RIGHT", position: 7 }];
+      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 52, side: "RIGHT" }]), []);
+      const off = rp.checkLanded(want, [{ path: "mod.ts", position: 6, line: 51, side: "RIGHT" }]);
+      assert.strictEqual(off.length, 1, off.join("\n"));
+      assert.match(off[0], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 7/);
+      assert.match(rp.checkLanded(want, [])[0], /0 inline comment\(s\) on the review; 1 were requested/);
+      // At the right position but on another line or side: each named.
+      const otherLine = rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 51, side: "RIGHT" }]);
+      assert.deepStrictEqual(otherLine, ["mod.ts:52 (RIGHT): landed on line 51"]);
+      const otherSide = rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 52, side: "LEFT" }]);
+      assert.deepStrictEqual(otherSide, ["mod.ts:52 (RIGHT): landed on side LEFT"]);
+      // GHE reports neither line nor side: path and position decide.
+      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: null, side: null }]), []);
+      // Two requested comments at one position cannot both claim the one that landed.
+      const twice = rp.checkLanded([want[0], { ...want[0], body: "again" }], [{ path: "mod.ts", position: 7, line: 52, side: "RIGHT" }]);
+      assert.strictEqual(twice.length, 2, twice.join("\n"));
+      assert.match(twice[0], /1 inline comment\(s\) on the review; 2 were requested/);
+      assert.match(twice[1], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 7/);
+
+      // Removed lines: the left side counts them, the right side skips them.
+      const del = "@@ -5,4 +5,2 @@\n a\n-b\n-c\n d";
+      const dp = rp.patchPositions(del);
+      assert.deepStrictEqual([...dp.left], [[6, 2], [7, 3]], "old lines 6–7: the two removed");
+      assert.deepStrictEqual([...dp.context], [[5, 5], [8, 6]], "old lines 5 and 8 are context, new 5 and 6");
+      assert.deepStrictEqual([...dp.right], [[5, 1], [6, 4]], "new line 6 is the context line after the removed ones");
+      const removed = rp.placeComments([{ path: "d.ts", line: 7, side: "LEFT", body: "gone" }], [{ filename: "d.ts", patch: del }]);
+      assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 3 }] });
+      assert.ok(!rp.placeComments([{ path: "d.ts", line: 7, side: "RIGHT", body: "x" }], [{ filename: "d.ts", patch: del }]).ok, "new line 7 is not in the diff");
+
+      // "\ No newline at end of file" takes a position of its own and no line, after a removed and after an added last line.
+      const eof = "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file";
+      const ep = rp.patchPositions(eof);
+      assert.deepStrictEqual([...ep.left], [[2, 2]], "removed b at position 2; the marker is position 3");
+      assert.deepStrictEqual([...ep.right], [[1, 1], [2, 4]], "added c at position 4; the second marker is position 5");
+      // A comment with no side is on the RIGHT; a file comment and a file GitHub sent no patch for are refused.
+      assert.deepStrictEqual(rp.placeComments([{ path: "e.ts", line: 2, body: "c" }], [{ filename: "e.ts", patch: eof }]), {
+        ok: true,
+        comments: [{ path: "e.ts", body: "c", line: 2, side: "RIGHT", position: 4 }],
+      });
+      const noPatch = rp.placeComments(
+        [{ path: "img.png", line: 1, body: "x" }, { path: "e.ts", line: 2, subjectType: "file", body: "y" }],
+        [{ filename: "img.png" }, { filename: "e.ts", patch: eof }],
+      );
+      assert.ok(!noPatch.ok);
+      assert.deepStrictEqual(noPatch.errors, ["img.png:1: GitHub sent no diff text for img.png", "e.ts:2: a review comment needs a line"]);
+    });
+
+    test("review publish wrapper: posts each comment at its diff position, then reads the review back", () => {
+      const fs = require("node:fs");
+      const lp = require(path.join(__dirname, "../dist/main/main/agent/launch-publish.js"));
+      const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prd-pos-"));
+      try {
+        const sha = "a".repeat(40);
+        const ADDED = "tests/features/import-templates.spec.ts";
+        const MOD = "src/mod.ts";
+        const files = [
+          { filename: ADDED, patch: "@@ -0,0 +1,300 @@\n" + Array.from({ length: 300 }, (_, i) => `+l${i + 1}`).join("\n") },
+          { filename: MOD, patch: "@@ -10,3 +10,4 @@\n a\n+b\n c\n d\n@@ -50,2 +51,3 @@\n x\n+y\n z" },
+        ];
+        // What GitHub holds for the three comments: the position of each, and the line and side it names.
+        const truth = [
+          { path: ADDED, position: 264, line: 264, side: "RIGHT" },
+          { path: MOD, position: 7, line: 52, side: "RIGHT" },
+          { path: MOD, position: 6, line: 51, side: "RIGHT" },
+        ];
+        const review = {
+          event: "COMMENT",
+          body: "Two findings.",
+          commit_id: sha,
+          comments: [
+            { path: ADDED, line: 264, side: "RIGHT", body: "on line 264" },
+            { path: MOD, line: 52, side: "RIGHT", body: "added y" },
+            { path: MOD, line: 50, side: "LEFT", body: "context x" },
+          ],
+        };
+        const reviewFile = path.join(tmp, "review.json");
+        fs.writeFileSync(reviewFile, JSON.stringify(review));
+        fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["APPROVE", "REQUEST_CHANGES", "COMMENT"] }]));
+        const settingsFile = path.join(tmp, "settings.json");
+        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false, autoCommentReviews: true } }));
+        // A fake gh: the PR's head and files, the POST, and the read-back.
+        // `heads` is the head each PR read sees in turn (the last one repeats); `page(n)` is page n of the file list.
+        const fakeGh = (over = {}) => {
+          const cfg = {
+            heads: [sha],
+            prStatus: 0,
+            prStdout: null,
+            page: (n) => (n === 1 ? files : []),
+            filesStatus: 0,
+            filesStdout: null,
+            postStatus: 0,
+            postStdout: JSON.stringify({ id: 77 }),
+            postError: undefined,
+            backStatus: 0,
+            backStdout: null,
+            landed: truth,
+            ...over,
+          };
+          const spawned = [];
+          const errs = [];
+          const out = [];
+          let prReads = 0;
+          const spawn = (cmd, a, o) => {
+            spawned.push({ cmd, a, o });
+            const ep = a[1];
+            if (ep === "repos/eng/ui/pulls/12") {
+              const head = cfg.heads[Math.min(prReads++, cfg.heads.length - 1)];
+              return { status: cfg.prStatus, stdout: cfg.prStdout ?? JSON.stringify({ head: { sha: head } }) };
+            }
+            const pg = /^repos\/eng\/ui\/pulls\/12\/files\?per_page=100&page=(\d+)$/.exec(ep);
+            if (pg) return { status: cfg.filesStatus, stdout: cfg.filesStdout ?? JSON.stringify(cfg.page(Number(pg[1]))) };
+            if (a.includes("POST")) return { status: cfg.postStatus, stdout: cfg.postStdout, error: cfg.postError };
+            if (ep === "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100") return { status: cfg.backStatus, stdout: cfg.backStdout ?? JSON.stringify(cfg.landed) };
+            return { status: 1, stdout: "" };
+          };
+          const run = (file = reviewFile) =>
+            lp.runLaunchPublish([tmp, settingsFile, "review", "eng/ui", "12", file], {
+              spawn,
+              stderr: (l) => errs.push(l),
+              stdout: (t) => out.push(t),
+              env: { PATH: "x", ELECTRON_RUN_AS_NODE: "1" },
+            });
+          return {
+            run,
+            spawned,
+            errs,
+            out,
+            posts: () => spawned.filter((s) => s.a.includes("POST")),
+            reads: (re) => spawned.filter((s) => re.test(s.a[1])),
+          };
+        };
+
+        // Landed as asked: the post carries the diff positions, gh starts in the wrapper's folder, the review id passes through.
+        const good = fakeGh();
+        assert.strictEqual(good.run(), 0, good.errs.join(""));
+        assert.strictEqual(good.posts().length, 1);
+        const post = good.posts()[0];
+        assert.strictEqual(post.o.cwd, tmp, "gh starts in the wrapper's folder");
+        assert.strictEqual(post.o.env.ELECTRON_RUN_AS_NODE, undefined);
+        assert.strictEqual(post.o.env.GH_PROMPT_DISABLED, "1", "gh never prompts");
+        assert.strictEqual(post.o.env.PATH, "x", "the caller's PATH is kept");
+        assert.deepStrictEqual(JSON.parse(post.o.input), {
+          event: "COMMENT",
+          body: "Two findings.",
+          commit_id: sha,
+          comments: [
+            { path: ADDED, body: "on line 264", position: 264 },
+            { path: MOD, body: "added y", position: 7 },
+            { path: MOD, body: "context x", position: 6 },
+          ],
+        });
+        assert.match(good.out.join(""), /"id":77/);
+        // Every call names the GHE host: without it gh would send the review to github.com.
+        const H = ["--hostname", "creatio.ghe.com"];
+        assert.deepStrictEqual(
+          good.spawned.map((s) => [s.cmd, ...s.a]),
+          [
+            ["gh", "api", "repos/eng/ui/pulls/12", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/files?per_page=100&page=1", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/reviews", "--method", "POST", "--input", "-", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100", ...H],
+          ],
+        );
+
+        // A comment GitHub holds one line below its target (position 265 for line 264, where counting the hunk header as position 1 put it): the read-back refuses it, names it, and does not post again.
+        const shifted = fakeGh({ landed: [{ path: ADDED, position: 265, line: 265, side: "RIGHT" }, truth[1], truth[2]] });
+        assert.strictEqual(shifted.run(), 1);
+        assert.strictEqual(shifted.posts().length, 1, "not retried");
+        assert.match(shifted.errs.join(""), /PUBLISH-CHECK-FAILED: review 77 was posted, but 1 problem/);
+        assert.match(shifted.errs.join(""), new RegExp(`${ADDED.replace(/[.\/]/g, "\\$&")}:264 \\(RIGHT\\): no comment landed on ${ADDED.replace(/[.\/]/g, "\\$&")} at position 264`));
+
+        // A line the diff does not show: refused before anything is posted.
+        const outside = path.join(tmp, "outside.json");
+        fs.writeFileSync(outside, JSON.stringify({ ...review, comments: [{ path: MOD, line: 20, side: "RIGHT", body: "between hunks" }] }));
+        const refused = fakeGh();
+        assert.strictEqual(refused.run(outside), 2);
+        assert.strictEqual(refused.posts().length, 0, "nothing posted");
+        assert.match(refused.errs.join(""), /1 comment\(s\) cannot be placed on the diff; nothing was posted:\n {2}src\/mod\.ts:20 \(RIGHT\) is outside the diff/);
+
+        // The PR moved past the reviewed commit: refused before anything is read or posted.
+        const moved = fakeGh({ heads: ["b".repeat(40)] });
+        assert.strictEqual(moved.run(), 2);
+        assert.strictEqual(moved.posts().length, 0);
+        assert.match(moved.errs.join(""), /the PR head is now b+, not the commit a+ the review was checked against/);
+        assert.strictEqual(moved.reads(/\/files\?/).length, 0, "no file read");
+
+        // A push between the head check and the file read: the positions are of another diff than commit_id's, so nothing is posted.
+        const raced = fakeGh({ heads: [sha, "c".repeat(40)] });
+        assert.strictEqual(raced.run(), 2);
+        assert.strictEqual(raced.posts().length, 0);
+        assert.match(raced.errs.join(""), /the PR head is now c+, not the commit a+/);
+
+        // The PR can't be read, or names no head: exit 1, nothing posted.
+        for (const over of [{ prStatus: 1 }, { prStdout: JSON.stringify({ number: 12 }) }, { prStdout: "not json" }]) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 0, JSON.stringify(over));
+          assert.match(f.errs.join(""), over.prStatus ? /PUBLISH-FAILED: gh could not read the PR \(exit 1\)/ : /PUBLISH-FAILED: could not read the PR's head commit/);
+        }
+
+        // The file list is read page by page until a short page; the file on page 2 is placed.
+        const full = Array.from({ length: 100 }, (_, i) => ({ filename: `pad/${i}.ts`, patch: "@@ -1 +1 @@\n-a\n+b" }));
+        const paged = fakeGh({ page: (n) => (n === 1 ? full : n === 2 ? files : assert.fail(`page ${n} read`)) });
+        assert.strictEqual(paged.run(), 0, paged.errs.join(""));
+        assert.deepStrictEqual(paged.reads(/\/files\?/).map((s) => s.a[1].replace(/.*page=/, "")), ["1", "2"]);
+        // Every page full: it stops at GitHub's own cap of 30 pages (3,000 files), and a file past it is not in the PR.
+        const endless = fakeGh({ page: () => full });
+        assert.strictEqual(endless.run(), 2);
+        assert.strictEqual(endless.reads(/\/files\?/).length, 30);
+        assert.strictEqual(endless.posts().length, 0);
+        assert.match(endless.errs.join(""), /is not among the first 3,000 files GitHub lists for this PR/);
+
+        // A refused post: gh's exit status and its answer pass through, one POST, no read-back.
+        const refusedPost = fakeGh({ postStatus: 4, postStdout: '{"message":"Unprocessable Entity","errors":["Line could not be resolved"]}' });
+        assert.strictEqual(refusedPost.run(), 4);
+        assert.strictEqual(refusedPost.posts().length, 1, "not retried");
+        assert.strictEqual(refusedPost.reads(/\/reviews\/77\/comments/).length, 0, "no read-back");
+        assert.match(refusedPost.out.join(""), /Line could not be resolved/);
+
+        // gh can't be started for the POST: the reason is named, exit 1 (no status).
+        const noGh = fakeGh({ postStatus: null, postStdout: "", postError: new Error("spawn gh ENOENT") });
+        assert.strictEqual(noGh.run(), 1);
+        assert.match(noGh.errs.join(""), /PUBLISH-FAILED: could not run gh to post the review: spawn gh ENOENT/);
+
+        // The file list can't be read, or isn't a list: exit 1, nothing posted.
+        for (const [over, re] of [
+          [{ filesStatus: 1 }, /PUBLISH-FAILED: gh could not read the PR's files \(exit 1\)/],
+          [{ filesStdout: "not json" }, /the PR's file list is not JSON/],
+          [{ filesStdout: JSON.stringify({ message: "x" }) }, /the PR's file list is not an array/],
+        ]) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 0, JSON.stringify(over));
+          assert.match(f.errs.join(""), re);
+        }
+
+        // No inline comments: the head is read once, no files, no read-back; the payload has commit_id and no comments.
+        const bare = path.join(tmp, "bare.json");
+        fs.writeFileSync(bare, JSON.stringify({ ...review, comments: [] }));
+        const plain = fakeGh();
+        assert.strictEqual(plain.run(bare), 0, plain.errs.join(""));
+        assert.deepStrictEqual(plain.spawned.map((s) => s.a[1]), ["repos/eng/ui/pulls/12", "repos/eng/ui/pulls/12/reviews"]);
+        assert.deepStrictEqual(JSON.parse(plain.posts()[0].o.input), { event: "COMMENT", body: "Two findings.", commit_id: sha });
+        const plainMoved = fakeGh({ heads: ["b".repeat(40)] });
+        assert.strictEqual(plainMoved.run(bare), 2);
+        assert.strictEqual(plainMoved.posts().length, 0);
+
+        // A github.com PR: no call names a --hostname.
+        const launches = path.join(tmp, "launches.json");
+        const ghe = fs.readFileSync(launches, "utf8");
+        fs.writeFileSync(launches, JSON.stringify([{ host: "github.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["COMMENT"] }]));
+        try {
+          const dotcom = fakeGh();
+          assert.strictEqual(dotcom.run(), 0, dotcom.errs.join(""));
+          assert.strictEqual(dotcom.spawned.length, 5);
+          assert.ok(dotcom.spawned.every((s) => !s.a.includes("--hostname")), JSON.stringify(dotcom.spawned.map((s) => s.a)));
+        } finally {
+          fs.writeFileSync(launches, ghe);
+        }
+
+        // Posted, but not verified: each case exits 1 with PUBLISH-CHECK-FAILED and posts once.
+        const unverified = [
+          [{ postStdout: JSON.stringify({ state: "COMMENTED" }) }, /the review was posted, but gh's answer names no review id, so its 3 comment\(s\) could not be read back/],
+          [{ postStdout: "not json" }, /names no review id/],
+          [{ backStatus: 1 }, /the review 77 was posted, but gh could not read review 77 back \(exit 1\)/],
+          [{ backStdout: JSON.stringify({ message: "Not Found" }) }, /the review 77 was posted, but its comments could not be read back/],
+        ];
+        for (const [over, re] of unverified) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 1, JSON.stringify(over));
+          assert.match(f.errs.join(""), /^PUBLISH-CHECK-FAILED: /, JSON.stringify(over));
+          assert.match(f.errs.join(""), re, JSON.stringify(over));
+        }
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
