@@ -14,6 +14,7 @@
 
 import type { ReviewPublicationConsent } from "./types";
 import type { ApproveHold } from "./agent-view";
+import { patchPositions } from "./review-positions";
 
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
@@ -300,7 +301,8 @@ export type DiffLines = ReadonlyMap<string, { right: ReadonlySet<number>; left: 
 /**
  * The commentable lines of each file from GitHub's `pulls/<n>/files` answer:
  * a hunk's added and context lines on the RIGHT side, its removed and context
- * lines on the LEFT.
+ * lines on the LEFT. Read through `patchPositions`, the one patch parser the
+ * publish wrapper places its comments with, so both agree on what is in the diff.
  */
 export function diffLinesOf(files: ReadonlyArray<{ filename?: unknown; patch?: unknown }>): DiffLines {
   const out = new Map<string, { right: Set<number>; left: Set<number> } | null>();
@@ -310,25 +312,9 @@ export function diffLinesOf(files: ReadonlyArray<{ filename?: unknown; patch?: u
       out.set(f.filename, null);
       continue;
     }
-    const right = new Set<number>();
-    const left = new Set<number>();
-    let l = 0;
-    let r = 0;
-    for (const line of f.patch.split("\n")) {
-      const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (h) {
-        l = Number(h[1]);
-        r = Number(h[2]);
-        continue;
-      }
-      if (line.startsWith("+")) right.add(r++);
-      else if (line.startsWith("-")) left.add(l++);
-      else if (line.startsWith(" ") || line === "") {
-        right.add(r++);
-        left.add(l++);
-      }
-    }
-    out.set(f.filename, { right, left });
+    const p = patchPositions(f.patch);
+    const left = [...p.left.keys(), ...p.context.keys()].sort((a, b) => a - b);
+    out.set(f.filename, { right: new Set(p.right.keys()), left: new Set(left) });
   }
   return out;
 }

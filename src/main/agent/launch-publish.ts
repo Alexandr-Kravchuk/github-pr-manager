@@ -265,6 +265,7 @@ export function runLaunchPublish(
   let placed: ReturnType<typeof placeComments> = { ok: true, comments: [] };
   if (review.comments.length > 0) {
     const files: ChangedFile[] = [];
+    let capped = false;
     for (let page = 1; page <= MAX_FILE_PAGES; page++) {
       const r = gh(["api", `repos/${repo}/pulls/${number}/files?per_page=${PAGE}&page=${page}`]);
       const filesErr = failed(r, "read the PR's files");
@@ -288,8 +289,9 @@ export function runLaunchPublish(
         files.push({ filename: f.filename, ...(typeof f.patch === "string" ? { patch: f.patch } : {}) });
       }
       if (batch.length < PAGE) break;
+      if (page === MAX_FILE_PAGES) capped = true;
     }
-    placed = placeComments(review.comments, files);
+    placed = placeComments(review.comments, files, capped ? { listCapped: MAX_FILE_PAGES * PAGE } : {});
     if (!placed.ok) {
       stderr(`PUBLISH-REJECTED: ${placed.errors.length} comment(s) cannot be placed on the diff; nothing was posted:\n`);
       for (const e of placed.errors) stderr(`  ${e}\n`);

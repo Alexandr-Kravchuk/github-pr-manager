@@ -291,7 +291,10 @@ Three layers:
   from the file's own patch, the line just
   below the first hunk header being position 1 and each later header counting
   as one; a line outside the diff, a `start_line` range or a
-  comment with no line is refused and nothing is posted), reads the head again
+  comment with no line is refused and nothing is posted; the file list is
+  read to GitHub's 3,000-file cap, and a path past it is refused as such, not
+  as unchanged; `patchPositions` is also what the agent's `diffLinesOf`
+  reads, so the two publish paths agree on which lines are in the diff), reads the head again
   (a push between the two reads would put the positions on another diff than
   `commit_id`'s), posts one unsigned review to that PR's host with `gh api` —
   each comment as `{path, body, position}`, so the wrapper decides the place

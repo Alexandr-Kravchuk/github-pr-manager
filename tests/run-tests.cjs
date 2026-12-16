@@ -106,6 +106,7 @@ for (const mod of [
   "agent-stream.js",
   "agent-view.js",
   "agent-publish.js",
+  "review-positions.js",
   "agent-result.js",
   "agent-diagrams.js",
   "agent-reapprove.js",
@@ -11261,6 +11262,23 @@ test("settings search: every section is on a real tab, every tab has a section",
       const removed = rp.placeComments([{ path: "d.ts", line: 7, side: "LEFT", body: "gone" }], [{ filename: "d.ts", patch: del }]);
       assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 3 }] });
       assert.ok(!rp.placeComments([{ path: "d.ts", line: 7, side: "RIGHT", body: "x" }], [{ filename: "d.ts", patch: del }]).ok, "new line 7 is not in the diff");
+
+      // "\ No newline at end of file" takes a position of its own and no line, after a removed and after an added last line.
+      const eof = "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file";
+      const ep = rp.patchPositions(eof);
+      assert.deepStrictEqual([...ep.left], [[2, 2]], "removed b at position 2; the marker is position 3");
+      assert.deepStrictEqual([...ep.right], [[1, 1], [2, 4]], "added c at position 4; the second marker is position 5");
+      // A comment with no side is on the RIGHT; a file comment and a file GitHub sent no patch for are refused.
+      assert.deepStrictEqual(rp.placeComments([{ path: "e.ts", line: 2, body: "c" }], [{ filename: "e.ts", patch: eof }]), {
+        ok: true,
+        comments: [{ path: "e.ts", body: "c", line: 2, side: "RIGHT", position: 4 }],
+      });
+      const noPatch = rp.placeComments(
+        [{ path: "img.png", line: 1, body: "x" }, { path: "e.ts", line: 2, subjectType: "file", body: "y" }],
+        [{ filename: "img.png" }, { filename: "e.ts", patch: eof }],
+      );
+      assert.ok(!noPatch.ok);
+      assert.deepStrictEqual(noPatch.errors, ["img.png:1: GitHub sent no diff text for img.png", "e.ts:2: a review comment needs a line"]);
     });
 
     test("review publish wrapper: posts each comment at its diff position, then reads the review back", () => {
@@ -11304,8 +11322,11 @@ test("settings search: every section is on a real tab, every tab has a section",
             prStatus: 0,
             prStdout: null,
             page: (n) => (n === 1 ? files : []),
+            filesStatus: 0,
+            filesStdout: null,
             postStatus: 0,
             postStdout: JSON.stringify({ id: 77 }),
+            postError: undefined,
             backStatus: 0,
             backStdout: null,
             landed: truth,
@@ -11323,8 +11344,8 @@ test("settings search: every section is on a real tab, every tab has a section",
               return { status: cfg.prStatus, stdout: cfg.prStdout ?? JSON.stringify({ head: { sha: head } }) };
             }
             const pg = /^repos\/eng\/ui\/pulls\/12\/files\?per_page=100&page=(\d+)$/.exec(ep);
-            if (pg) return { status: 0, stdout: JSON.stringify(cfg.page(Number(pg[1]))) };
-            if (a.includes("POST")) return { status: cfg.postStatus, stdout: cfg.postStdout };
+            if (pg) return { status: cfg.filesStatus, stdout: cfg.filesStdout ?? JSON.stringify(cfg.page(Number(pg[1]))) };
+            if (a.includes("POST")) return { status: cfg.postStatus, stdout: cfg.postStdout, error: cfg.postError };
             if (ep === "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100") return { status: cfg.backStatus, stdout: cfg.backStdout ?? JSON.stringify(cfg.landed) };
             return { status: 1, stdout: "" };
           };
@@ -11352,6 +11373,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         const post = good.posts()[0];
         assert.strictEqual(post.o.cwd, tmp, "gh starts in the wrapper's folder");
         assert.strictEqual(post.o.env.ELECTRON_RUN_AS_NODE, undefined);
+        assert.strictEqual(post.o.env.GH_PROMPT_DISABLED, "1", "gh never prompts");
+        assert.strictEqual(post.o.env.PATH, "x", "the caller's PATH is kept");
         assert.deepStrictEqual(JSON.parse(post.o.input), {
           event: "COMMENT",
           body: "Two findings.",
@@ -11422,7 +11445,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(endless.run(), 2);
         assert.strictEqual(endless.reads(/\/files\?/).length, 30);
         assert.strictEqual(endless.posts().length, 0);
-        assert.match(endless.errs.join(""), /is not changed in this PR/);
+        assert.match(endless.errs.join(""), /is not among the first 3,000 files GitHub lists for this PR/);
 
         // A refused post: gh's exit status and its answer pass through, one POST, no read-back.
         const refusedPost = fakeGh({ postStatus: 4, postStdout: '{"message":"Unprocessable Entity","errors":["Line could not be resolved"]}' });
@@ -11430,6 +11453,47 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(refusedPost.posts().length, 1, "not retried");
         assert.strictEqual(refusedPost.reads(/\/reviews\/77\/comments/).length, 0, "no read-back");
         assert.match(refusedPost.out.join(""), /Line could not be resolved/);
+
+        // gh can't be started for the POST: the reason is named, exit 1 (no status).
+        const noGh = fakeGh({ postStatus: null, postStdout: "", postError: new Error("spawn gh ENOENT") });
+        assert.strictEqual(noGh.run(), 1);
+        assert.match(noGh.errs.join(""), /PUBLISH-FAILED: could not run gh to post the review: spawn gh ENOENT/);
+
+        // The file list can't be read, or isn't a list: exit 1, nothing posted.
+        for (const [over, re] of [
+          [{ filesStatus: 1 }, /PUBLISH-FAILED: gh could not read the PR's files \(exit 1\)/],
+          [{ filesStdout: "not json" }, /the PR's file list is not JSON/],
+          [{ filesStdout: JSON.stringify({ message: "x" }) }, /the PR's file list is not an array/],
+        ]) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 0, JSON.stringify(over));
+          assert.match(f.errs.join(""), re);
+        }
+
+        // No inline comments: the head is read once, no files, no read-back; the payload has commit_id and no comments.
+        const bare = path.join(tmp, "bare.json");
+        fs.writeFileSync(bare, JSON.stringify({ ...review, comments: [] }));
+        const plain = fakeGh();
+        assert.strictEqual(plain.run(bare), 0, plain.errs.join(""));
+        assert.deepStrictEqual(plain.spawned.map((s) => s.a[1]), ["repos/eng/ui/pulls/12", "repos/eng/ui/pulls/12/reviews"]);
+        assert.deepStrictEqual(JSON.parse(plain.posts()[0].o.input), { event: "COMMENT", body: "Two findings.", commit_id: sha });
+        const plainMoved = fakeGh({ heads: ["b".repeat(40)] });
+        assert.strictEqual(plainMoved.run(bare), 2);
+        assert.strictEqual(plainMoved.posts().length, 0);
+
+        // A github.com PR: no call names a --hostname.
+        const launches = path.join(tmp, "launches.json");
+        const ghe = fs.readFileSync(launches, "utf8");
+        fs.writeFileSync(launches, JSON.stringify([{ host: "github.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["COMMENT"] }]));
+        try {
+          const dotcom = fakeGh();
+          assert.strictEqual(dotcom.run(), 0, dotcom.errs.join(""));
+          assert.strictEqual(dotcom.spawned.length, 5);
+          assert.ok(dotcom.spawned.every((s) => !s.a.includes("--hostname")), JSON.stringify(dotcom.spawned.map((s) => s.a)));
+        } finally {
+          fs.writeFileSync(launches, ghe);
+        }
 
         // Posted, but not verified: each case exits 1 with PUBLISH-CHECK-FAILED and posts once.
         const unverified = [

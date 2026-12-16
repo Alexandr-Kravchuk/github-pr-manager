@@ -85,8 +85,14 @@ export function patchPositions(patch: string): {
  * with no line, a multi-line range (`start_line`: the reviews API takes one
  * position per comment), a path the PR does not change, and a line outside the
  * diff's hunks — GitHub would otherwise anchor it on a neighbouring line.
+ * `listCapped` is the file count where the file list stopped short of the PR's
+ * end: a path not in it may still be changed, and the refusal says so.
  */
-export function placeComments(comments: readonly PlanComment[], files: readonly ChangedFile[]): Placement {
+export function placeComments(
+  comments: readonly PlanComment[],
+  files: readonly ChangedFile[],
+  opts: { listCapped?: number } = {},
+): Placement {
   const patches = new Map<string, string | undefined>();
   for (const f of files) patches.set(f.filename, f.patch);
   const positions = new Map<string, ReturnType<typeof patchPositions>>();
@@ -103,7 +109,11 @@ export function placeComments(comments: readonly PlanComment[], files: readonly 
       continue;
     }
     if (!patches.has(c.path)) {
-      errors.push(`${where}: ${c.path} is not changed in this PR`);
+      errors.push(
+        opts.listCapped !== undefined
+          ? `${where}: ${c.path} is not among the first ${opts.listCapped.toLocaleString("en-US")} files GitHub lists for this PR; comment on a file within them`
+          : `${where}: ${c.path} is not changed in this PR`,
+      );
       continue;
     }
     const patch = patches.get(c.path);
