@@ -36,12 +36,19 @@ const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 /**
  * The diff position of every commentable line of one file's patch: the new
  * line numbers of its added and context lines (`right`), the old ones of its
- * removed and context lines (`left`). A `\ No newline at end of file` marker
- * takes a position of its own and no line.
+ * removed lines (`left`). GitHub puts a comment on a context line on the RIGHT
+ * side with its new line number, so `context` maps such a line's old number to
+ * its new one, for a LEFT comment that names it. A `\ No newline at end of
+ * file` marker takes a position of its own and no line.
  */
-export function patchPositions(patch: string): { right: Map<number, number>; left: Map<number, number> } {
+export function patchPositions(patch: string): {
+  right: Map<number, number>;
+  left: Map<number, number>;
+  context: Map<number, number>;
+} {
   const right = new Map<number, number>();
   const left = new Map<number, number>();
+  const context = new Map<number, number>();
   const lines = patch.split("\n");
   // The text after the last newline is no line of the patch.
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
@@ -65,11 +72,11 @@ export function patchPositions(patch: string): { right: Map<number, number>; lef
     else if (line.startsWith("-")) left.set(oldLine++, position);
     else if (line.startsWith("\\")) continue;
     else {
+      context.set(oldLine++, newLine);
       right.set(newLine++, position);
-      left.set(oldLine++, position);
     }
   }
-  return { right, left };
+  return { right, left, context };
 }
 
 /**
@@ -109,13 +116,20 @@ export function placeComments(comments: readonly PlanComment[], files: readonly 
       map = patchPositions(patch);
       positions.set(c.path, map);
     }
-    const side = c.side ?? "RIGHT";
-    const position = (side === "LEFT" ? map.left : map.right).get(c.line);
+    let side = c.side ?? "RIGHT";
+    let line = c.line;
+    // An unchanged line is on the RIGHT side for GitHub, under its new number.
+    const contextNew = side === "LEFT" ? map.context.get(line) : undefined;
+    if (contextNew !== undefined) {
+      side = "RIGHT";
+      line = contextNew;
+    }
+    const position = (side === "LEFT" ? map.left : map.right).get(line);
     if (position === undefined) {
       errors.push(`${where} (${side}) is outside the diff: GitHub takes inline comments only on lines the PR changes or shows as context`);
       continue;
     }
-    out.push({ path: c.path, body: c.body, line: c.line, side, position });
+    out.push({ path: c.path, body: c.body, line, side, position });
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, comments: out };
 }

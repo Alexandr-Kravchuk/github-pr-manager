@@ -11209,8 +11209,8 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(pos.right.get(11), 2, "added line 11");
       assert.strictEqual(pos.right.get(13), 4);
       assert.strictEqual(pos.right.get(52), 7, "added line 52, past the second header");
-      assert.strictEqual(pos.left.get(50), 6, "removed-side line 50 is the context line of the second hunk");
-      assert.strictEqual(pos.left.get(11), 3, "left side counts the removed-side lines of its own");
+      assert.strictEqual(pos.left.size, 0, "no removed lines: nothing on the left side");
+      assert.strictEqual(pos.context.get(50), 51, "old line 50 is the context line shown as new line 51");
       assert.strictEqual(pos.right.has(20), false, "between the hunks: outside the diff");
       const sides = rp.placeComments(
         [
@@ -11224,6 +11224,9 @@ test("settings search: every section is on a real tab, every tab has a section",
         [{ filename: "mod.ts", patch: mod }],
       );
       assert.ok(!sides.ok);
+      // A LEFT comment on a context line goes on the RIGHT side under the new number: GitHub reads it back so.
+      const ctx = rp.placeComments([{ path: "mod.ts", line: 50, side: "LEFT", body: "b" }], [{ filename: "mod.ts", patch: mod }]);
+      assert.deepStrictEqual(ctx, { ok: true, comments: [{ path: "mod.ts", body: "b", line: 51, side: "RIGHT", position: 6 }] });
       assert.strictEqual(sides.errors.length, 4, sides.errors.join("\n"));
       assert.match(sides.errors[0], /mod\.ts:20 \(RIGHT\) is outside the diff/);
       assert.match(sides.errors[1], /needs a line/);
@@ -11252,7 +11255,8 @@ test("settings search: every section is on a real tab, every tab has a section",
       // Removed lines: the left side counts them, the right side skips them.
       const del = "@@ -5,4 +5,2 @@\n a\n-b\n-c\n d";
       const dp = rp.patchPositions(del);
-      assert.deepStrictEqual([...dp.left], [[5, 1], [6, 2], [7, 3], [8, 4]], "old lines 5–8: context, two removed, context");
+      assert.deepStrictEqual([...dp.left], [[6, 2], [7, 3]], "old lines 6–7: the two removed");
+      assert.deepStrictEqual([...dp.context], [[5, 5], [8, 6]], "old lines 5 and 8 are context, new 5 and 6");
       assert.deepStrictEqual([...dp.right], [[5, 1], [6, 4]], "new line 6 is the context line after the removed ones");
       const removed = rp.placeComments([{ path: "d.ts", line: 7, side: "LEFT", body: "gone" }], [{ filename: "d.ts", patch: del }]);
       assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 3 }] });
@@ -11275,7 +11279,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         const truth = [
           { path: ADDED, position: 264, line: 264, side: "RIGHT" },
           { path: MOD, position: 7, line: 52, side: "RIGHT" },
-          { path: MOD, position: 6, line: 50, side: "LEFT" },
+          { path: MOD, position: 6, line: 51, side: "RIGHT" },
         ];
         const review = {
           event: "COMMENT",
@@ -11284,7 +11288,7 @@ test("settings search: every section is on a real tab, every tab has a section",
           comments: [
             { path: ADDED, line: 264, side: "RIGHT", body: "on line 264" },
             { path: MOD, line: 52, side: "RIGHT", body: "added y" },
-            { path: MOD, line: 50, side: "LEFT", body: "removed x" },
+            { path: MOD, line: 50, side: "LEFT", body: "context x" },
           ],
         };
         const reviewFile = path.join(tmp, "review.json");
@@ -11355,7 +11359,7 @@ test("settings search: every section is on a real tab, every tab has a section",
           comments: [
             { path: ADDED, body: "on line 264", position: 264 },
             { path: MOD, body: "added y", position: 7 },
-            { path: MOD, body: "removed x", position: 6 },
+            { path: MOD, body: "context x", position: 6 },
           ],
         });
         assert.match(good.out.join(""), /"id":77/);

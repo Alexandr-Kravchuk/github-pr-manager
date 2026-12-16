@@ -286,7 +286,9 @@ Three layers:
   the PR's head (refused unless it is the reviewed `commit_id`) and its files,
   turns each comment into the diff position GitHub takes
   (`shared/review-positions.ts`: a file line of the commit, `side` RIGHT for a
-  new line, LEFT for a removed one, from the file's own patch, the line just
+  new line, LEFT for a removed one — a LEFT on an unchanged line is placed as
+  RIGHT under its new number, the side and line GitHub reads it back with —
+  from the file's own patch, the line just
   below the first hunk header being position 1 and each later header counting
   as one; a line outside the diff, a `start_line` range or a
   comment with no line is refused and nothing is posted), reads the head again
