@@ -13,7 +13,8 @@
 //   1. reads the PR's head and refuses unless it is the reviewed commit;
 //   2. turns each comment's file line into the diff position GitHub takes,
 //      from the PR's own patch (`shared/review-positions.ts`); a line the
-//      diff does not show is refused and nothing is posted;
+//      diff does not show is refused and nothing is posted; then reads the
+//      head again, so the positions and `commit_id` name the same diff;
 //   3. posts one review with `gh api` to that PR's host, unsigned;
 //   4. reads the posted comments back and checks each one's path, position and
 //      line. A mismatch exits 1 and names the comments; it is not retried.
@@ -176,8 +177,11 @@ export type GhSpawn = (
   opts: { cwd: string; input: string; env: NodeJS.ProcessEnv },
 ) => GhResult;
 
+/** A page of 100 files with their patches can pass spawnSync's 1 MiB default; gh would be killed and nothing posted. */
+const GH_MAX_BUFFER = 64 * 1024 * 1024;
+
 const spawnGh: GhSpawn = (cmd, args, opts) => {
-  const r = spawnSync(cmd, args, { ...opts, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const r = spawnSync(cmd, args, { ...opts, encoding: "utf8", maxBuffer: GH_MAX_BUFFER, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   return { status: r.status, stdout: r.stdout ?? "", error: r.error };
 };
 
@@ -227,28 +231,35 @@ export function runLaunchPublish(
     return 2;
   };
 
+  // The PR's head must be the commit the review was checked against: null when it is, else the exit status.
+  const checkHead = (): number | null => {
+    const head = gh(["api", `repos/${repo}/pulls/${number}`]);
+    const headErr = failed(head, "read the PR");
+    if (headErr) {
+      stderr(`${headErr}\n`);
+      return 1;
+    }
+    let headSha = "";
+    try {
+      const pr: unknown = JSON.parse(head.stdout);
+      const h = isObj(pr) && isObj(pr.head) ? pr.head.sha : undefined;
+      headSha = typeof h === "string" ? h.toLowerCase() : "";
+    } catch {
+      // Left empty: refused below.
+    }
+    if (!headSha) {
+      stderr("PUBLISH-FAILED: could not read the PR's head commit\n");
+      return 1;
+    }
+    if (headSha !== commitId.toLowerCase()) {
+      return rejected(`the PR head is now ${headSha}, not the commit ${commitId} the review was checked against; review the new head first`);
+    }
+    return null;
+  };
+
   // 1. The PR's head must still be the commit the review was checked against.
-  const head = gh(["api", `repos/${repo}/pulls/${number}`]);
-  const headErr = failed(head, "read the PR");
-  if (headErr) {
-    stderr(`${headErr}\n`);
-    return 1;
-  }
-  let headSha = "";
-  try {
-    const pr: unknown = JSON.parse(head.stdout);
-    const h = isObj(pr) && isObj(pr.head) ? pr.head.sha : undefined;
-    headSha = typeof h === "string" ? h.toLowerCase() : "";
-  } catch {
-    // Left empty: refused below.
-  }
-  if (!headSha) {
-    stderr("PUBLISH-FAILED: could not read the PR's head commit\n");
-    return 1;
-  }
-  if (headSha !== commitId.toLowerCase()) {
-    return rejected(`the PR head is now ${headSha}, not the commit ${commitId} the review was checked against; review the new head first`);
-  }
+  const before = checkHead();
+  if (before !== null) return before;
 
   // 2. Each comment's file line becomes the diff position of this commit's patch.
   let placed: ReturnType<typeof placeComments> = { ok: true, comments: [] };
@@ -284,12 +295,16 @@ export function runLaunchPublish(
       for (const e of placed.errors) stderr(`  ${e}\n`);
       return 2;
     }
+    // The positions come from the files read just now: a push since the first head check would put them on another diff than commit_id's.
+    const after = checkHead();
+    if (after !== null) return after;
   }
 
-  // 3. One review, posted once. A failure is reported as gh gave it; nothing is retried.
+  // 3. One review, posted once. A failure is reported as gh gave it — its exit status and the answer it printed; nothing is retried.
   const payload = placedReviewPayload(review.event, review.body, commitId, placed.comments);
   const post = gh(["api", `repos/${repo}/pulls/${number}/reviews`, "--method", "POST", "--input", "-"], JSON.stringify(payload));
   if (post.error || post.status !== 0) {
+    if (post.stdout) stdout(post.stdout);
     if (post.error) stderr(`PUBLISH-FAILED: could not run gh to post the review: ${post.error.message}\n`);
     return post.status ?? 1;
   }

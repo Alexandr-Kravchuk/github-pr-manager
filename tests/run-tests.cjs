@@ -11163,6 +11163,14 @@ test("settings search: every section is on a real tab, every tab has a section",
           assert.ok(bash.startsWith("/"), bash);
           assert.ok(call(launches, ["review", "eng/ui", "12", bash]).commitId, bash);
         }
+        // At most 100 inline comments: one read-back page holds them all.
+        const many = (n) => {
+          const f = path.join(tmp, `many-${n}.json`);
+          fs.writeFileSync(f, JSON.stringify({ event: "COMMENT", body: "x", commit_id: sha, comments: Array.from({ length: n }, (_, i) => ({ path: "a.ts", line: i + 1, body: "c" })) }));
+          return f;
+        };
+        assert.strictEqual(call(launches, ["review", "eng/ui", "12", many(100)]).review.comments.length, 100);
+        refused(["review", "eng/ui", "12", many(101)], /at most 100 inline comments here \(101 given\); split it/);
 
         // The real script refuses without calling gh: no launches file, so no PR.
         const { spawnSync } = require("node:child_process");
@@ -11227,6 +11235,27 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(off.length, 1, off.join("\n"));
       assert.match(off[0], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 8/);
       assert.match(rp.checkLanded(want, [])[0], /0 inline comment\(s\) on the review; 1 were requested/);
+      // At the right position but on another line or side: each named.
+      const otherLine = rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: 51, side: "RIGHT" }]);
+      assert.deepStrictEqual(otherLine, ["mod.ts:52 (RIGHT): landed on line 51"]);
+      const otherSide = rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: 52, side: "LEFT" }]);
+      assert.deepStrictEqual(otherSide, ["mod.ts:52 (RIGHT): landed on side LEFT"]);
+      // GHE reports neither line nor side: path and position decide.
+      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: null, side: null }]), []);
+      // Two requested comments at one position cannot both claim the one that landed.
+      const twice = rp.checkLanded([want[0], { ...want[0], body: "again" }], [{ path: "mod.ts", position: 8, line: 52, side: "RIGHT" }]);
+      assert.strictEqual(twice.length, 2, twice.join("\n"));
+      assert.match(twice[0], /1 inline comment\(s\) on the review; 2 were requested/);
+      assert.match(twice[1], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 8/);
+
+      // Removed lines: the left side counts them, the right side skips them.
+      const del = "@@ -5,4 +5,2 @@\n a\n-b\n-c\n d";
+      const dp = rp.patchPositions(del);
+      assert.deepStrictEqual([...dp.left], [[5, 2], [6, 3], [7, 4], [8, 5]], "old lines 5–8: context, two removed, context");
+      assert.deepStrictEqual([...dp.right], [[5, 2], [6, 5]], "new line 6 is the context line after the removed ones");
+      const removed = rp.placeComments([{ path: "d.ts", line: 7, side: "LEFT", body: "gone" }], [{ filename: "d.ts", patch: del }]);
+      assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 4 }] });
+      assert.ok(!rp.placeComments([{ path: "d.ts", line: 7, side: "RIGHT", body: "x" }], [{ filename: "d.ts", patch: del }]).ok, "new line 7 is not in the diff");
     });
 
     test("review publish wrapper: posts each comment at its diff position, then reads the review back", () => {
@@ -11263,18 +11292,35 @@ test("settings search: every section is on a real tab, every tab has a section",
         const settingsFile = path.join(tmp, "settings.json");
         fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false, autoCommentReviews: true } }));
         // A fake gh: the PR's head and files, the POST, and the read-back.
+        // `heads` is the head each PR read sees in turn (the last one repeats); `page(n)` is page n of the file list.
         const fakeGh = (over = {}) => {
-          const cfg = { head: sha, landed: truth, postStatus: 0, ...over };
+          const cfg = {
+            heads: [sha],
+            prStatus: 0,
+            prStdout: null,
+            page: (n) => (n === 1 ? files : []),
+            postStatus: 0,
+            postStdout: JSON.stringify({ id: 77 }),
+            backStatus: 0,
+            backStdout: null,
+            landed: truth,
+            ...over,
+          };
           const spawned = [];
           const errs = [];
           const out = [];
+          let prReads = 0;
           const spawn = (cmd, a, o) => {
             spawned.push({ cmd, a, o });
             const ep = a[1];
-            if (ep === "repos/eng/ui/pulls/12") return { status: 0, stdout: JSON.stringify({ head: { sha: cfg.head } }) };
-            if (ep.startsWith("repos/eng/ui/pulls/12/files?")) return { status: 0, stdout: JSON.stringify(files) };
-            if (a.includes("POST")) return { status: cfg.postStatus, stdout: JSON.stringify({ id: 77 }) };
-            if (ep === "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100") return { status: 0, stdout: JSON.stringify(cfg.landed) };
+            if (ep === "repos/eng/ui/pulls/12") {
+              const head = cfg.heads[Math.min(prReads++, cfg.heads.length - 1)];
+              return { status: cfg.prStatus, stdout: cfg.prStdout ?? JSON.stringify({ head: { sha: head } }) };
+            }
+            const pg = /^repos\/eng\/ui\/pulls\/12\/files\?per_page=100&page=(\d+)$/.exec(ep);
+            if (pg) return { status: 0, stdout: JSON.stringify(cfg.page(Number(pg[1]))) };
+            if (a.includes("POST")) return { status: cfg.postStatus, stdout: cfg.postStdout };
+            if (ep === "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100") return { status: cfg.backStatus, stdout: cfg.backStdout ?? JSON.stringify(cfg.landed) };
             return { status: 1, stdout: "" };
           };
           const run = (file = reviewFile) =>
@@ -11284,7 +11330,14 @@ test("settings search: every section is on a real tab, every tab has a section",
               stdout: (t) => out.push(t),
               env: { PATH: "x", ELECTRON_RUN_AS_NODE: "1" },
             });
-          return { run, spawned, errs, out, posts: () => spawned.filter((s) => s.a.includes("POST")) };
+          return {
+            run,
+            spawned,
+            errs,
+            out,
+            posts: () => spawned.filter((s) => s.a.includes("POST")),
+            reads: (re) => spawned.filter((s) => re.test(s.a[1])),
+          };
         };
 
         // Landed as asked: the post carries the diff positions, gh starts in the wrapper's folder, the review id passes through.
@@ -11305,6 +11358,18 @@ test("settings search: every section is on a real tab, every tab has a section",
           ],
         });
         assert.match(good.out.join(""), /"id":77/);
+        // Every call names the GHE host: without it gh would send the review to github.com.
+        const H = ["--hostname", "creatio.ghe.com"];
+        assert.deepStrictEqual(
+          good.spawned.map((s) => [s.cmd, ...s.a]),
+          [
+            ["gh", "api", "repos/eng/ui/pulls/12", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/files?per_page=100&page=1", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/reviews", "--method", "POST", "--input", "-", ...H],
+            ["gh", "api", "repos/eng/ui/pulls/12/reviews/77/comments?per_page=100", ...H],
+          ],
+        );
 
         // The old bug: the line was sent as the position, so GitHub anchored it one line up. The read-back refuses it, names it, and does not post again.
         const shifted = fakeGh({ landed: [{ path: ADDED, position: 264, line: 263, side: "RIGHT" }, truth[1], truth[2]] });
@@ -11322,10 +11387,59 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(refused.errs.join(""), /1 comment\(s\) cannot be placed on the diff; nothing was posted:\n {2}src\/mod\.ts:20 \(RIGHT\) is outside the diff/);
 
         // The PR moved past the reviewed commit: refused before anything is read or posted.
-        const moved = fakeGh({ head: "b".repeat(40) });
+        const moved = fakeGh({ heads: ["b".repeat(40)] });
         assert.strictEqual(moved.run(), 2);
         assert.strictEqual(moved.posts().length, 0);
         assert.match(moved.errs.join(""), /the PR head is now b+, not the commit a+ the review was checked against/);
+        assert.strictEqual(moved.reads(/\/files\?/).length, 0, "no file read");
+
+        // A push between the head check and the file read: the positions are of another diff than commit_id's, so nothing is posted.
+        const raced = fakeGh({ heads: [sha, "c".repeat(40)] });
+        assert.strictEqual(raced.run(), 2);
+        assert.strictEqual(raced.posts().length, 0);
+        assert.match(raced.errs.join(""), /the PR head is now c+, not the commit a+/);
+
+        // The PR can't be read, or names no head: exit 1, nothing posted.
+        for (const over of [{ prStatus: 1 }, { prStdout: JSON.stringify({ number: 12 }) }, { prStdout: "not json" }]) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 0, JSON.stringify(over));
+          assert.match(f.errs.join(""), over.prStatus ? /PUBLISH-FAILED: gh could not read the PR \(exit 1\)/ : /PUBLISH-FAILED: could not read the PR's head commit/);
+        }
+
+        // The file list is read page by page until a short page; the file on page 2 is placed.
+        const full = Array.from({ length: 100 }, (_, i) => ({ filename: `pad/${i}.ts`, patch: "@@ -1 +1 @@\n-a\n+b" }));
+        const paged = fakeGh({ page: (n) => (n === 1 ? full : n === 2 ? files : assert.fail(`page ${n} read`)) });
+        assert.strictEqual(paged.run(), 0, paged.errs.join(""));
+        assert.deepStrictEqual(paged.reads(/\/files\?/).map((s) => s.a[1].replace(/.*page=/, "")), ["1", "2"]);
+        // Every page full: it stops at GitHub's own cap of 30 pages (3,000 files), and a file past it is not in the PR.
+        const endless = fakeGh({ page: () => full });
+        assert.strictEqual(endless.run(), 2);
+        assert.strictEqual(endless.reads(/\/files\?/).length, 30);
+        assert.strictEqual(endless.posts().length, 0);
+        assert.match(endless.errs.join(""), /is not changed in this PR/);
+
+        // A refused post: gh's exit status and its answer pass through, one POST, no read-back.
+        const refusedPost = fakeGh({ postStatus: 4, postStdout: '{"message":"Unprocessable Entity","errors":["Line could not be resolved"]}' });
+        assert.strictEqual(refusedPost.run(), 4);
+        assert.strictEqual(refusedPost.posts().length, 1, "not retried");
+        assert.strictEqual(refusedPost.reads(/\/reviews\/77\/comments/).length, 0, "no read-back");
+        assert.match(refusedPost.out.join(""), /Line could not be resolved/);
+
+        // Posted, but not verified: each case exits 1 with PUBLISH-CHECK-FAILED and posts once.
+        const unverified = [
+          [{ postStdout: JSON.stringify({ state: "COMMENTED" }) }, /the review was posted, but gh's answer names no review id, so its 3 comment\(s\) could not be read back/],
+          [{ postStdout: "not json" }, /names no review id/],
+          [{ backStatus: 1 }, /the review 77 was posted, but gh could not read review 77 back \(exit 1\)/],
+          [{ backStdout: JSON.stringify({ message: "Not Found" }) }, /the review 77 was posted, but its comments could not be read back/],
+        ];
+        for (const [over, re] of unverified) {
+          const f = fakeGh(over);
+          assert.strictEqual(f.run(), 1, JSON.stringify(over));
+          assert.strictEqual(f.posts().length, 1, JSON.stringify(over));
+          assert.match(f.errs.join(""), /^PUBLISH-CHECK-FAILED: /, JSON.stringify(over));
+          assert.match(f.errs.join(""), re, JSON.stringify(over));
+        }
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
