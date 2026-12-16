@@ -2,8 +2,11 @@
 // line it names — a file line of the review's commit (`line`, with `side`
 // RIGHT for a new line, LEFT for a removed one) — and the reviews API takes
 // the place in the diff instead: `position`, counted from the first hunk
-// header of the file's patch (that header is position 1; every later line and
-// hunk header adds one). The publish wrapper converts from the PR's own patch
+// header of the file's patch (the line just below that header is position 1;
+// every later line and hunk header adds one — GitHub's documented rule, and
+// what GHE did with a sent `line`: review 270856267 on
+// creatio-playwright-tests PR 6516 put `line: 264` of an added file at
+// position 264). The publish wrapper converts from the PR's own patch
 // (`pulls/<n>/files`), refuses a line the diff does not show, and reads the
 // posted comments back against what it asked for.
 //
@@ -42,7 +45,8 @@ export function patchPositions(patch: string): { right: Map<number, number>; lef
   const lines = patch.split("\n");
   // The text after the last newline is no line of the patch.
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  let position = 0;
+  // The first hunk header is position 0, so the line below it is position 1.
+  let position = -1;
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;

@@ -11196,20 +11196,21 @@ test("settings search: every section is on a real tab, every tab has a section",
 
     test("review positions: a file line is the position of its patch; a line outside the diff is refused", () => {
       const rp = require(path.join(__dirname, "../dist/main/shared/review-positions.js"));
-      // An added file: the hunk header is position 1, file line L is position L + 1.
+      // An added file: the line just below the hunk header is position 1, so file line L is position L
+      // (GHE stored creatio-playwright-tests review 270856267's comment on line 264 at position 264).
       const added = `@@ -0,0 +1,412 @@\n${Array.from({ length: 412 }, (_, i) => `+line ${i + 1}`).join("\n")}\n`;
       const addedPlaced = rp.placeComments([{ path: "t.spec.ts", line: 264, side: "RIGHT", body: "x" }], [{ filename: "t.spec.ts", patch: added }]);
       assert.ok(addedPlaced.ok);
-      assert.strictEqual(addedPlaced.comments[0].position, 265);
+      assert.strictEqual(addedPlaced.comments[0].position, 264);
       // A modified file with two hunks: the second header counts as a position too.
       const mod = "@@ -10,3 +10,4 @@\n a\n+b\n c\n d\n@@ -50,2 +51,3 @@\n x\n+y\n z";
       const pos = rp.patchPositions(mod);
-      assert.strictEqual(pos.right.get(10), 2, "context line 10 is position 2");
-      assert.strictEqual(pos.right.get(11), 3, "added line 11");
-      assert.strictEqual(pos.right.get(13), 5);
-      assert.strictEqual(pos.right.get(52), 8, "added line 52, past the second header");
-      assert.strictEqual(pos.left.get(50), 7, "removed-side line 50 is the context line of the second hunk");
-      assert.strictEqual(pos.left.get(11), 4, "left side counts the removed-side lines of its own");
+      assert.strictEqual(pos.right.get(10), 1, "context line 10, just below the first header, is position 1");
+      assert.strictEqual(pos.right.get(11), 2, "added line 11");
+      assert.strictEqual(pos.right.get(13), 4);
+      assert.strictEqual(pos.right.get(52), 7, "added line 52, past the second header");
+      assert.strictEqual(pos.left.get(50), 6, "removed-side line 50 is the context line of the second hunk");
+      assert.strictEqual(pos.left.get(11), 3, "left side counts the removed-side lines of its own");
       assert.strictEqual(pos.right.has(20), false, "between the hunks: outside the diff");
       const sides = rp.placeComments(
         [
@@ -11229,32 +11230,32 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.match(sides.errors[2], /range \(start_line\) is not supported/);
       assert.match(sides.errors[3], /nope\.ts:1: nope\.ts is not changed in this PR/);
       // The read-back: each requested comment on its path at its position, on the line asked for.
-      const want = [{ path: "mod.ts", body: "a", line: 52, side: "RIGHT", position: 8 }];
-      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: 52, side: "RIGHT" }]), []);
-      const off = rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 51, side: "RIGHT" }]);
+      const want = [{ path: "mod.ts", body: "a", line: 52, side: "RIGHT", position: 7 }];
+      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 52, side: "RIGHT" }]), []);
+      const off = rp.checkLanded(want, [{ path: "mod.ts", position: 6, line: 51, side: "RIGHT" }]);
       assert.strictEqual(off.length, 1, off.join("\n"));
-      assert.match(off[0], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 8/);
+      assert.match(off[0], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 7/);
       assert.match(rp.checkLanded(want, [])[0], /0 inline comment\(s\) on the review; 1 were requested/);
       // At the right position but on another line or side: each named.
-      const otherLine = rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: 51, side: "RIGHT" }]);
+      const otherLine = rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 51, side: "RIGHT" }]);
       assert.deepStrictEqual(otherLine, ["mod.ts:52 (RIGHT): landed on line 51"]);
-      const otherSide = rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: 52, side: "LEFT" }]);
+      const otherSide = rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: 52, side: "LEFT" }]);
       assert.deepStrictEqual(otherSide, ["mod.ts:52 (RIGHT): landed on side LEFT"]);
       // GHE reports neither line nor side: path and position decide.
-      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 8, line: null, side: null }]), []);
+      assert.deepStrictEqual(rp.checkLanded(want, [{ path: "mod.ts", position: 7, line: null, side: null }]), []);
       // Two requested comments at one position cannot both claim the one that landed.
-      const twice = rp.checkLanded([want[0], { ...want[0], body: "again" }], [{ path: "mod.ts", position: 8, line: 52, side: "RIGHT" }]);
+      const twice = rp.checkLanded([want[0], { ...want[0], body: "again" }], [{ path: "mod.ts", position: 7, line: 52, side: "RIGHT" }]);
       assert.strictEqual(twice.length, 2, twice.join("\n"));
       assert.match(twice[0], /1 inline comment\(s\) on the review; 2 were requested/);
-      assert.match(twice[1], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 8/);
+      assert.match(twice[1], /mod\.ts:52 \(RIGHT\): no comment landed on mod\.ts at position 7/);
 
       // Removed lines: the left side counts them, the right side skips them.
       const del = "@@ -5,4 +5,2 @@\n a\n-b\n-c\n d";
       const dp = rp.patchPositions(del);
-      assert.deepStrictEqual([...dp.left], [[5, 2], [6, 3], [7, 4], [8, 5]], "old lines 5–8: context, two removed, context");
-      assert.deepStrictEqual([...dp.right], [[5, 2], [6, 5]], "new line 6 is the context line after the removed ones");
+      assert.deepStrictEqual([...dp.left], [[5, 1], [6, 2], [7, 3], [8, 4]], "old lines 5–8: context, two removed, context");
+      assert.deepStrictEqual([...dp.right], [[5, 1], [6, 4]], "new line 6 is the context line after the removed ones");
       const removed = rp.placeComments([{ path: "d.ts", line: 7, side: "LEFT", body: "gone" }], [{ filename: "d.ts", patch: del }]);
-      assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 4 }] });
+      assert.deepStrictEqual(removed, { ok: true, comments: [{ path: "d.ts", body: "gone", line: 7, side: "LEFT", position: 3 }] });
       assert.ok(!rp.placeComments([{ path: "d.ts", line: 7, side: "RIGHT", body: "x" }], [{ filename: "d.ts", patch: del }]).ok, "new line 7 is not in the diff");
     });
 
@@ -11272,9 +11273,9 @@ test("settings search: every section is on a real tab, every tab has a section",
         ];
         // What GitHub holds for the three comments: the position of each, and the line and side it names.
         const truth = [
-          { path: ADDED, position: 264 + 1, line: 264, side: "RIGHT" },
-          { path: MOD, position: 8, line: 52, side: "RIGHT" },
-          { path: MOD, position: 7, line: 50, side: "LEFT" },
+          { path: ADDED, position: 264, line: 264, side: "RIGHT" },
+          { path: MOD, position: 7, line: 52, side: "RIGHT" },
+          { path: MOD, position: 6, line: 50, side: "LEFT" },
         ];
         const review = {
           event: "COMMENT",
@@ -11352,9 +11353,9 @@ test("settings search: every section is on a real tab, every tab has a section",
           body: "Two findings.",
           commit_id: sha,
           comments: [
-            { path: ADDED, body: "on line 264", position: 265 },
-            { path: MOD, body: "added y", position: 8 },
-            { path: MOD, body: "removed x", position: 7 },
+            { path: ADDED, body: "on line 264", position: 264 },
+            { path: MOD, body: "added y", position: 7 },
+            { path: MOD, body: "removed x", position: 6 },
           ],
         });
         assert.match(good.out.join(""), /"id":77/);
@@ -11371,12 +11372,12 @@ test("settings search: every section is on a real tab, every tab has a section",
           ],
         );
 
-        // The old bug: the line was sent as the position, so GitHub anchored it one line up. The read-back refuses it, names it, and does not post again.
-        const shifted = fakeGh({ landed: [{ path: ADDED, position: 264, line: 263, side: "RIGHT" }, truth[1], truth[2]] });
+        // A comment GitHub holds one line below its target (position 265 for line 264, where counting the hunk header as position 1 put it): the read-back refuses it, names it, and does not post again.
+        const shifted = fakeGh({ landed: [{ path: ADDED, position: 265, line: 265, side: "RIGHT" }, truth[1], truth[2]] });
         assert.strictEqual(shifted.run(), 1);
         assert.strictEqual(shifted.posts().length, 1, "not retried");
         assert.match(shifted.errs.join(""), /PUBLISH-CHECK-FAILED: review 77 was posted, but 1 problem/);
-        assert.match(shifted.errs.join(""), new RegExp(`${ADDED.replace(/[.\/]/g, "\\$&")}:264 \\(RIGHT\\): no comment landed on ${ADDED.replace(/[.\/]/g, "\\$&")} at position 265`));
+        assert.match(shifted.errs.join(""), new RegExp(`${ADDED.replace(/[.\/]/g, "\\$&")}:264 \\(RIGHT\\): no comment landed on ${ADDED.replace(/[.\/]/g, "\\$&")} at position 264`));
 
         // A line the diff does not show: refused before anything is posted.
         const outside = path.join(tmp, "outside.json");

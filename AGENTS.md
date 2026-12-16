@@ -286,15 +286,17 @@ Three layers:
   the PR's head (refused unless it is the reviewed `commit_id`) and its files,
   turns each comment into the diff position GitHub takes
   (`shared/review-positions.ts`: a file line of the commit, `side` RIGHT for a
-  new line, LEFT for a removed one, from the file's own patch, the first hunk
-  header being position 1; a line outside the diff, a `start_line` range or a
+  new line, LEFT for a removed one, from the file's own patch, the line just
+  below the first hunk header being position 1 and each later header counting
+  as one; a line outside the diff, a `start_line` range or a
   comment with no line is refused and nothing is posted), reads the head again
   (a push between the two reads would put the positions on another diff than
   `commit_id`'s), posts one unsigned review to that PR's host with `gh api` —
-  each comment as `{path, body, position}`, not `line`/`side`: GHE took a sent
-  `line` as the position and reports neither line nor side back
-  (creatio-playwright-tests review 270856267: `line: 264` stored as
-  `original_position: 264`, `line: null`, one line above its target) — and
+  each comment as `{path, body, position}`, so the wrapper decides the place
+  and can check it: GHE reports neither line nor side back
+  (creatio-playwright-tests review 270856267: `line: 264` of an added file
+  stored as `original_position: 264`, `line: null` — on its target, since an
+  added file's line L is position L) — and
   gh runs with a 64 MiB `maxBuffer`, since a page of 100 files with their
   patches can pass Node's 1 MiB default. On a refused post gh's answer goes
   to stdout with its exit status. It then reads the review's comments back and checks
