@@ -1,6 +1,6 @@
 {
   "name": "github-pr-manager",
-  "version": "3.16.20",
+  "version": "3.16.21",
   "private": true,
   "description": "Desktop dashboard for pull requests across GitHub and GitHub Enterprise.",
   "productName": "PR Dashboard",
