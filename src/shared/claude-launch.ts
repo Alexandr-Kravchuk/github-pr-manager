@@ -161,7 +161,7 @@ export function reviewConsentFor(
  * as two steps: "dryRun, posts nothing" next to rules on what to post read as
  * a contradiction to people and models alike. A PR you already reviewed gets
  * the same step: the workflow's lenient re-review may approve since
- * creatio-development 1.7.253, so it needs no full chat review in its place.
+ * creatio-development 1.7.252, so it needs no full chat review in its place.
  * Review all puts Step 1 on each PR's own prompt in `{prompts}`.
  */
 const REVIEW_STEP_DRY_RUN =

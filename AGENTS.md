@@ -246,7 +246,7 @@ Three layers:
   its card (`DEFERRED_RULE` in `orchestratorRules`), and your answers resume
   it to record that one event. The former "review comments with inline findings" switch
   (`autoCommentReviews`) is retired (`RETIRED_SETTINGS_FIELDS`). A review needs
-  creatio-development 1.7.253 or later once it is installed
+  creatio-development 1.7.254 or later once it is installed
   (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
   PR agent fails such a run before a session starts, and a Claude Review or
   Review all launch is refused with the reason (Codex runs its own skill and
@@ -256,7 +256,7 @@ Three layers:
   (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
   session publishes — since "dry run" beside rules on what to post read as a
   contradiction), on a PR you already reviewed too: the workflow's lenient
-  re-review may approve since 1.7.253, so the full chat review that used to
+  re-review may approve since 1.7.252, so the full chat review that used to
   stand in for it (`REVIEW_STEP_CHAT`) is gone. Review all puts each PR's
   Step 1 on its own prompt in `{prompts}` and only Step 2 in `{permission}`;
   a custom template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
@@ -873,11 +873,13 @@ already has keeps the ledger's reason
   `APP_APPROVAL_LINES` first — the same source main posts them from — and
   nothing after it longer than a signature) and a creatio-code-review
   approval with a positive sign that it had no finding — no list item at all,
-  folded or not, and either `mode=lenient` in its meta line (the result's
-  reviewMode; a lenient round approves only with my threads resolved and no
-  Blocker in the new code) or its own "approve (no findings)" — are clean.
-  GitHub keeps only the body, so the meta line is the one result field it can
-  read: the workflow writes no `strictVerdict` there. Every other text is feedback, a folded `<details>`
+  folded or not, and a sign of no finding — are clean. Since
+  creatio-development 1.7.254 that sign is the review's own `strictverdict` in
+  its meta line (read as a whole comment at a line's start, pairs split in
+  code): `approve` is clean (its listed points are Minors, `minorOnly`), any
+  other verdict is feedback, and no regex reads the words. A review from an
+  older plugin has none, so its words still decide: `mode=lenient` in the
+  meta line or its own "approve (no findings)". Every other text is feedback, a folded `<details>`
   included, and every list item of a creatio-code-review approval is a point
   (`note` when it names no severity), since nothing makes its publisher name
   one. Hidden comments are stripped in one indexOf pass and a body is read to
