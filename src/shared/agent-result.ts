@@ -37,6 +37,12 @@ export interface RunResultCard {
   /** Read from the session's own block, not guessed from its prose. */
   structured: boolean;
   /**
+   * A review whose workflow deferred its event for the needs-check questions
+   * (`deferredForQuestion`): its `asks` are yours as the reviewer, and the
+   * session posts the event once you answered.
+   */
+  deferred?: true;
+  /**
    * The block gave `findings` as a list and every entry was read with a known
    * severity and text. False when the list is missing or an entry was dropped
    * or had no severity this app knows; absent on a result stored before it.
@@ -190,6 +196,10 @@ export function parseRunResult(text: string, scenario?: string): { card: RunResu
     .slice(0, 8);
   // On a PR you review nothing is asked of you: a question the session asked
   // anyway is one for the author.
+  const deferred = raw.deferred === true && asks.length > 0;
+  if (deferred && scenario && REVIEWING.has(scenario)) {
+    return { card: { summary, asks, findings, authorQuestions, structured: true, findingsChecked, deferred: true }, body };
+  }
   if (scenario && REVIEWING.has(scenario)) {
     return { card: { summary, asks: [], findings, authorQuestions: [...authorQuestions, ...asks.map((a) => a.question)].slice(0, 8), structured: true, findingsChecked }, body };
   }
@@ -200,7 +210,7 @@ export function parseRunResult(text: string, scenario?: string): { card: RunResu
 export function resultCard(item: { result?: RunResultCard; output?: string; scenario?: string }): RunResultCard | null {
   if (item.result) {
     // A result stored before the rule: asks on a PR you review are the author's.
-    if (item.scenario && REVIEWING.has(item.scenario) && item.result.asks.length > 0) {
+    if (item.scenario && REVIEWING.has(item.scenario) && item.result.asks.length > 0 && !item.result.deferred) {
       return { ...item.result, asks: [], authorQuestions: [...(item.result.authorQuestions ?? []), ...item.result.asks.map((a) => a.question)] };
     }
     return { ...item.result, authorQuestions: item.result.authorQuestions ?? [] };

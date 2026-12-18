@@ -65,8 +65,30 @@ const CREATIO_LOW_MAJOR = /low-confidence major/i;
  * "**Decision: approve.** No finding." — the sentence right after the decision.
  */
 const CREATIO_NO_FINDINGS = /approve \(no findings\)|\bdecision:\s*approve\.\*{0,2}\s+no findings?\b/i;
-/** The meta line's mode, written by the workflow's code, not its model. */
-const CREATIO_MODE = /<!-- creatio-code-review:meta [^>]*?\bmode=([a-z-]+)/;
+/**
+ * The meta line, written by the workflow's code, not its model: a whole hidden
+ * comment at the start of a line (a quote inside a sentence does not count).
+ * `[^<>]*` keeps one pass linear on a comment that never closes.
+ */
+const CREATIO_META = /^<!-- creatio-code-review:meta ([^<>]*)-->/m;
+type StrictVerdict = "approve" | "needs-check" | "request-changes";
+
+/** The meta line's pairs, split in code; an unknown key or a pair that is not `key=value` is skipped. */
+function creatioMeta(raw: string): Map<string, string> {
+  const m = CREATIO_META.exec(raw.length > BODY_MAX ? raw.slice(0, BODY_MAX) : raw);
+  const out = new Map<string, string>();
+  for (const pair of m?.[1]?.split(/\s+/) ?? []) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) out.set(pair.slice(0, eq), pair.slice(eq + 1));
+  }
+  return out;
+}
+
+/** The review's own `strictVerdict` (creatio-development 1.7.254+), or null for an older review. */
+function strictVerdictOf(meta: Map<string, string>): StrictVerdict | null {
+  const v = meta.get("strictverdict");
+  return v === "approve" || v === "needs-check" || v === "request-changes" ? v : null;
+}
 const EXCERPT_MAX = 280;
 const POINT_MAX = 220;
 const POINTS_MAX = 10;
@@ -267,8 +289,9 @@ export function readApproval(body: string | undefined): ApprovalReading {
   if (raw.includes(CREATIO_REVIEW_MARKER)) {
     // Its findings go out as list items, but nothing makes an item name its
     // severity: every list item is a point, folded ones too. Clean only with no
-    // item at all and a sign of no finding — a lenient round, which raises
-    // only Blockers and never approves with one, or its own "no findings".
+    // item at all and a sign of no finding. Since creatio-development 1.7.254
+    // the meta line carries the review's own strictVerdict, which decides;
+    // before it, a lenient round (`mode=lenient`) or its own "no findings".
     // Its folded "Review notes" say how the review ran, so they are no items —
     // nor its words: "1 low-confidence Major(s) dismissed by the verifier"
     // there is a Major it did NOT raise (creatio-ui#4729).
@@ -279,7 +302,17 @@ export function readApproval(body: string | undefined): ApprovalReading {
       .filter((t): t is string => t !== null)
       .map(point)
       .slice(0, POINTS_MAX);
-    const lenient = CREATIO_MODE.exec(raw.length > BODY_MAX ? raw.slice(0, BODY_MAX) : raw)?.[1] === "lenient";
+    const meta = creatioMeta(raw);
+    const verdict = strictVerdictOf(meta);
+    if (verdict) {
+      // The review's own verdict (ENG-110648): "approve" means no Blocker and
+      // no Major of any confidence, so any points it lists are Minors and Nits
+      // — notes beside Merge; any other verdict holds a point to read first.
+      if (verdict !== "approve") return { feedback: true, points, excerpt };
+      return points.length === 0 ? { feedback: false, points, excerpt } : { feedback: false, points, excerpt, minorOnly: true };
+    }
+    // A review from a plugin before 1.7.254 has no strictverdict: its words are all there is.
+    const lenient = meta.get("mode") === "lenient";
     const clean = points.length === 0 && !CREATIO_HAS_POINTS.test(said) && (lenient || CREATIO_NO_FINDINGS.test(said));
     if (clean) return { feedback: false, points, excerpt };
     // Only Minors and Nits — every point names one, and no low-confidence

@@ -6,6 +6,8 @@ import path from "node:path";
 import {
   claudeDesktopUrl,
   consentedEvents,
+  mayPublishReviews,
+  publishesReviews,
   codexAppUrl,
   codexGroupReviewInstructions,
   normalizeRemote,
@@ -13,7 +15,6 @@ import {
   launchProgram,
   pickClaudeLaunch,
   publishAllowRule,
-  publishesReviews,
   type ClaudeLaunchKind,
   posixLaunchCommand,
   prRemoteKey,
@@ -36,6 +37,10 @@ import { hasCommand } from "./command-path";
 import { safeGit, withNoHooks } from "./agent/drive";
 import { runGitLong, type GitRunner } from "./agent/worktrees";
 import { openTerminalWith } from "./terminal";
+import { readInstalledPlugins, reviewPluginError, type InstalledPlugin } from "./agent/plugins";
+
+/** Claude Code's installed plugins, for the review's minimum plugin version; tests inject a list. */
+type PluginsReader = () => ReadonlyArray<Pick<InstalledPlugin, "name" | "version">>;
 
 /** Writes the review publish wrapper, lets it post to `prs`, and returns its path — or null. */
 export type ReviewPublisher = (prs: readonly PullRequest[], events: ReturnType<typeof consentedEvents>) => string | null;
@@ -338,6 +343,8 @@ export async function launchClaude(
     publisher?: ReviewPublisher;
     /** Whether a command is on PATH; tests inject one. */
     hasCommand?: (name: string) => boolean;
+    /** The installed plugins (`reviewPluginError`); tests inject a list. */
+    plugins?: PluginsReader;
   },
 ): Promise<ClaudeLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
@@ -370,8 +377,15 @@ export async function launchClaude(
     dir = target.dir;
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
+  // The verdict is the review skill's own (ENG-110648): an older plugin would end a re-review with no verdict.
+  if (kind === "review") {
+    const tooOld = reviewPluginError((opts.plugins ?? readInstalledPlugins)());
+    if (tooOld) return { ok: false, error: tooOld };
+  }
   const consent = reviewConsentFor([pr], settings);
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.([pr], consentedEvents(consent)) ?? null) : null;
+  // The wrapper also carries the confirm entry point for an event the user picks, so it is
+  // written whenever the PR may get a review; the allow rule only while a switch posts unasked.
+  const wrapper = kind === "review" && mayPublishReviews([pr]) ? (opts.publisher?.([pr], consentedEvents(consent)) ?? null) : null;
   const prompt = renderClaudePrompt(settings.prompts, kind, pr, consent, wrapper);
   const error = await startSession(
     dir,
@@ -381,7 +395,7 @@ export async function launchClaude(
     opts.inTerminal,
     launchProgram(kind),
     true,
-    wrapper ? publishAllowRule(wrapper) : null,
+    wrapper && publishesReviews(consent) ? publishAllowRule(wrapper) : null,
   );
   return error ? { ok: false, error } : { ok: true, kind, dir };
 }
@@ -434,7 +448,7 @@ async function openCodexGroup(
       `Assignment JSON: ${JSON.stringify(assignmentFile)}`,
       `Coordinator script: ${JSON.stringify(coordinator)}`,
       `Run the script with Node and arguments dispatch 1 through dispatch ${prs.length}, one index per call. Launch one subagent per PR with fork_turns="none" within the concurrency limit. Use each returned message unchanged and work from its checkout when present.`,
-      "Wait for every subagent. Save their result objects as an array in results.json beside the script. Run the script with Node and argument reconcile. Summarize every returned SHA, finding, verdict, and review link or chat-only reason. If validation fails, recover missing or invalid details from the assigned reviewers. Report the batch as incomplete if any result still fails validation.",
+      "Wait for every subagent. Save their result objects as an array in results.json beside the script. Run the script with Node and argument reconcile. Summarize every returned SHA, finding, verdict, strict verdict, and review link or chat-only reason. Then ask the user each PR's openQuestions, one PR at a time; once a PR's answers are in, post the one review event the user picked for it, bound to its returned SHA with commit_id after checking that SHA is still the head, and only after the user's explicit answer. If validation fails, recover missing or invalid details from the assigned reviewers. Report the batch as incomplete if any result still fails validation.",
     ].join("\n");
     const url = codexAppUrl(dir, prompt);
     if (url.length > MAX_EXTERNAL_URL_LENGTH) {
@@ -473,9 +487,13 @@ export async function launchGroup(
   key: string,
   candidates: readonly PullRequest[],
   settings: ClaudeSettings,
-  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string; publisher?: ReviewPublisher },
+  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string; publisher?: ReviewPublisher; plugins?: PluginsReader },
 ): Promise<ClaudeGroupLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
+  if (kind === "review") {
+    const tooOld = reviewPluginError((opts.plugins ?? readInstalledPlugins)());
+    if (tooOld) return { ok: false, error: tooOld };
+  }
   if (kind === "review" && settings.terminal !== "desktop") {
     return {
       ok: false,
@@ -527,7 +545,7 @@ export async function launchGroup(
   const consent = reviewConsentFor(prs, settings);
   // Review all runs in Claude Desktop only, so the nested sessions take the
   // wrapper's allow rule from the user's settings.
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.(prs, consentedEvents(consent)) ?? null) : null;
+  const wrapper = kind === "review" && mayPublishReviews(prs) ? (opts.publisher?.(prs, consentedEvents(consent)) ?? null) : null;
   const prompt = renderGroupPrompt(settings.prompts, kind, key, prs, folders, consent, wrapper);
   const error = await startSession(dir, prompt, settings, opts.openUrl);
   return error ? { ok: false, error } : { ok: true, count: prs.length, dir };

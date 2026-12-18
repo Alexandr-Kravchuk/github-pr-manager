@@ -62,7 +62,7 @@ import type {
   Settings,
 } from "../../shared/types";
 import { builtOn, chooseMergeMethod, mergeArgs } from "./merge";
-import { mountUserSkills, readInstalledPlugins, resolveSkillRefs, skillWorkflows, USER_SKILLS_PLUGIN, type InstalledPlugin } from "./plugins";
+import { mountUserSkills, readInstalledPlugins, resolveSkillRefs, reviewPluginError, skillWorkflows, USER_SKILLS_PLUGIN, type InstalledPlugin } from "./plugins";
 import { sessionToolRules, type ToolRulesRun } from "../../shared/agent-guard";
 import {
   ghApiArgs,
@@ -376,18 +376,16 @@ function fullSha(sha: string | null | undefined): string | null {
 
 /**
  * The workflow's approve args for a run's key: none unless its head is a full
- * commit id. A first review is also strict: the workflow approves only with no
- * Blocker and no Major of any confidence, never on "approve (minor issues)".
- * Not a re-review: the workflow's re-review is lenient, and a lenient round's
- * strict verdict is never "approve" (`needs-check`), so every clean re-review
- * would go out as a comment. Every automatic approve is held on the app's side
- * by its own result too (`resultHold`), which covers the re-review
- * and older plugins that don't read `strictApprove`.
+ * commit id. Always strict, a re-review too: the workflow then approves only
+ * on its own `strictVerdict: approve` (ENG-110648 — a lenient re-review with
+ * the earlier threads resolved and no Blocker in the new code is one). Every
+ * automatic approve is still held on the app's side by its own result
+ * (`resultHold`).
  */
-function approveArgs(key: string, strict: boolean): { approve: true; approveHeadSha: string; strictApprove?: true } | Record<string, never> {
+function approveArgs(key: string): { approve: true; approveHeadSha: string; strictApprove: true } | Record<string, never> {
   const head = keyHead(key);
   if (!head || !fullSha(head)) return {};
-  return strict ? { approve: true, approveHeadSha: head, strictApprove: true } : { approve: true, approveHeadSha: head };
+  return { approve: true, approveHeadSha: head, strictApprove: true };
 }
 
 /**
@@ -421,7 +419,7 @@ export function reviewWorkflowArgs(
     pr: item.url,
     dryRun: folder === null,
     keepRun: false,
-    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key, item.scenario === "review") } : {}),
+    ...(folder ? { publish: true, publishCommand: gitBashPath(folder.wrapperPath), statusComment: false, ...approveArgs(item.key) } : {}),
     ...(item.scenario === "rereview" && item.threadsOnly ? { rereview: "threads-only" } : {}),
     ...(models.sonnetWorkflow ? { model: "sonnet" } : {}),
     ...(models.sonnetWorkflow || models.sonnetReviewers ? { reviewerModel: "sonnet" } : {}),
@@ -461,11 +459,22 @@ export function orchestratorRules(
       : "",
     folder ? OWN_THREADS_RULE : "",
     `Once its result is back, end with a short summary of what the workflow ${folder ? `prepared${scenario === "rereview" ? ", resolved and escalated" : ""}` : "found"}, taken from its result.`,
+    folder && w ? DEFERRED_RULE : "",
     NEVER_RULE,
   ]
     .filter(Boolean)
     .join(" ");
 }
+
+/**
+ * A publishing run on `strictVerdict: needs-check` records nothing and returns
+ * `deferredForQuestion` (creatio-development 1.7.253): the skill's questions
+ * are for the user, who is not in an unattended run, so they go on the card,
+ * and the user's answers come back to this session. Which event follows from
+ * the answers is the skill's rule, not restated here.
+ */
+const DEFERRED_RULE =
+  "If its result says deferredForQuestion: true, it recorded nothing yet: the review skill's needs-check questions are the user's, and the user is not here. Put each one in your final result's asks, with the facts and the options the skill names, set deferred: true in that result, and record nothing. When the user's answers come back to this session, post the one review event the skill builds from them through the same wrapper.";
 
 const NEVER_RULE = "Never push, and never try to work around a refused tool call: if something is refused, say what you would have done and continue without it.";
 
@@ -2250,6 +2259,12 @@ export function createAgent(deps: AgentDeps): Agent {
         : null;
     if (folder) item.runFolder = folder.runDir;
 
+    // The review's verdict is the skill's own (ENG-110648): an older plugin would
+    // leave a lenient re-review or a needs-check round with nothing to post.
+    if (kind === "review" || kind === "rereview") {
+      const tooOld = reviewPluginError(plugins());
+      if (tooOld) return fail(tooOld);
+    }
     const fromPlugins = resolveSkillRefs(renderAgentPrompt(promptFor(item, all.claude), "", item.url), plugins());
     const mine = mountUserSkills(fromPlugins.prompt, plugins(), path.join(runDir, "user-skills"), deps.userSkillsDir);
     const pluginDirs = [...fromPlugins.pluginDirs, ...mine.pluginDirs];
@@ -2769,6 +2784,9 @@ export function createAgent(deps: AgentDeps): Agent {
         // be refused at publish: On waits for you rather than send the rest past either.
         publishNow = item.mode === "on" && !item.plan.held?.length && !heldUnchecked;
         if (item.mode === "on" && heldUnchecked) item.headline += " — waits for you: couldn't check whose threads its replies land in";
+      } else if (item.result?.deferred) {
+        // The workflow deferred its event for your needs-check answers: the session posts it once you answer.
+        item.headline = `Your call: ${item.result.asks.length} question${item.result.asks.length === 1 ? "" : "s"} before the review is posted`;
       } else {
         // Nothing captured to post: there's nothing to send — the report says what it found.
         item.state = "done";

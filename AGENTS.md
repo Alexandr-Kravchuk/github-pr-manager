@@ -215,8 +215,12 @@ Three layers:
   Node script beside the temporary `assignment.json`). Each `dispatch` call
   renders one review prompt from its PR, checkout when found, and the verbatim
   shared publication rules (`codexGroupReviewInstructions`).
-  Each subagent reviews read-only, then submits its own eligible verdict
-  or COMMENT review if the matching opt-in is on. If the head changed
+  Each subagent reviews read-only, then submits the event matching its
+  strict verdict if that opt-in is on, else reports the open question to the
+  parent and stops. Its result carries `strictVerdict` (the skill's own, or
+  derived from the findings when Codex's skill gives none) and
+  `openQuestions`, which `reconcile` checks; the parent asks the user those
+  questions and posts the event the user picks. If the head changed
   or the reviewer already reviewed it, the subagent skips publication.
   The parent runs `reconcile` on `results.json` before summarizing. A complete
   batch has one result per assigned PR with a full head SHA, findings, verdict,
@@ -231,41 +235,49 @@ Three layers:
   searches the wrong code. The parent passes the saved publication permission
   verbatim to each Claude review session via `{permission}`, and is told
   that statement's "you" is that session, never the parent itself. Single and group
-  review launches in Claude and Codex share three explicit opt-ins under Settings →
-  Integrations → Claude. Approve defaults on when its setting is missing.
-  Request changes and review comments with inline findings default off.
-  Saved values are preserved. The APPROVE and REQUEST_CHANGES
-  switches authorize their own verdicts. An APPROVE needs no Blocker or Major
-  of any confidence, and a low-confidence Major backs REQUEST_CHANGES only
-  once checked. When another finding justifies REQUEST_CHANGES, unchecked
-  low-confidence Majors are questions in chat. Other verdicts go to chat
-  unless the separate switch for review comments with inline findings is on.
-  That switch authorizes one `COMMENT` review with inline Blocker and Major
-  findings and unchecked low-confidence Majors phrased as questions.
-  Your own PRs and drafts carry
+  review launches in Claude and Codex share two explicit opt-ins under Settings →
+  Integrations → Claude: Approve (on when its setting is missing) and Request
+  changes (off). Saved values are preserved. The verdict is the review skill's
+  own (ENG-110648): the prompt holds no copy of its rules and says only to
+  publish the event that matches the workflow's `strictVerdict` when its switch
+  authorizes it, an APPROVE only while the workflow calls the review
+  `eligibleToApprove` (a held approval, e.g. `needs-human`, is a needs-check).
+  `needs-check`, or a verdict whose switch is off, posts nothing
+  on its own: the session asks the user, as the skill says for needs-check
+  (verify now / ask the author / decide), and once every answer is in posts
+  the one event the skill builds from them; a Codex group subagent hands that
+  question to its parent. A PR agent review publishes through the wrapper, so
+  on needs-check the workflow records nothing and returns
+  `deferredForQuestion` (1.7.253): the session puts the skill's questions in
+  its result's `asks` with `deferred: true` (`DEFERRED_RULE` in
+  `orchestratorRules`); `parseRunResult` keeps such asks yours instead of
+  moving them to `authorQuestions`, the run stays in `needsYou` ("Your call:
+  N questions before the review is posted"), and your answers resume it to
+  record that one event. The former "review comments with inline findings" switch
+  (`autoCommentReviews`) is retired (`RETIRED_SETTINGS_FIELDS`). A review needs
+  creatio-development 1.7.254 or later in every install the registry lists
+  (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
+  PR agent fails such a run before a session starts, and a Claude Review or
+  Review all launch is refused with the reason (Codex runs its own skill and
+  is not checked, so `CODEX_READ_ONLY_REVIEW` keeps one fallback: with no
+  `strictVerdict` from the skill, approve needs no Blocker and no Major of any
+  confidence, request-changes a Blocker or a Major not marked low-confidence,
+  and the rest is needs-check). Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
   (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
   session publishes — since "dry run" beside rules on what to post read as a
-  contradiction) — except on a PR you already reviewed (`hasMyReview`:
-  `viewerHasReviewed`, or the `reviewed` role, which a plain Comment review
-  sets too): there a dry run is the workflow's lenient re-review, which the
-  rules never let approve (clio-knowledge#388 spent a whole round on one), so
-  Step 1 is a chat review instead (`REVIEW_STEP_CHAT`: only `pr` and
-  `strictApprove: true`, no dryRun, no publish), which reads the whole diff
-  from scratch and also posts nothing. Its wording names the two arguments
-  and never dryRun: the workflow relays the prompt to its agents as the
-  user's word, and its preflight request carries `dryRun: true` for a chat
-  review, so "neither dryRun nor publish" made that agent refuse
-  (package-store#1). Review all puts each PR's Step 1 on its
-  own prompt in `{prompts}` and only Step 2 in `{permission}`; a custom
-  template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
+  contradiction), on a PR you already reviewed too: the workflow's lenient
+  re-review may approve since 1.7.252, so the full chat review that used to
+  stand in for it (`REVIEW_STEP_CHAT`) is gone. Review all puts each PR's
+  Step 1 on its own prompt in `{prompts}` and only Step 2 in `{permission}`;
+  a custom template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
-  and skips duplicate reviews on that head. A Claude session posts that
-  review through the app's publish wrapper while any switch is on, never a
-  raw `gh api` call: on clio-knowledge#388 Claude Code's auto mode refused
+  and skips duplicate reviews on that head. A Claude session posts an event a
+  switch authorizes through the app's publish wrapper, never a raw `gh api`
+  call, and an event the user picks through its confirm entry point (below): on clio-knowledge#388 Claude Code's auto mode refused
   `gh api -X POST …/reviews` with no reason, and no allow rule can pin a
   `gh api` call down. The wrapper (`main/review-publish.ts`, run as
   `agent/launch-publish.js`) sits at one plain path the user owns —
@@ -276,7 +288,16 @@ Three layers:
   written to a fresh file (`wx`) and renamed into place, since the rule
   allows that path for good. Every launch rewrites it and adds the launched
   PRs to `launches.json` beside it, each with the events its switches allow
-  (`consentedEvents`). It takes only `review OWNER/REPO NUMBER FILE`, only
+  (`consentedEvents`: APPROVE and REQUEST_CHANGES behind their switches,
+  never COMMENT — the allow rule asks no one). Beside it sits
+  `pr-review-confirm.sh` (`confirmWrapperPath`), the same script started with
+  mode `confirmed` instead of `auto` (`PublishMode`, written into the script
+  before the session's arguments, so a session cannot choose it): no allow
+  rule matches it, so Claude Code asks the user before each call, and it
+  posts the event the user picked, a needs-check COMMENT included, with every
+  check below but the switches. Both are written for every Claude review
+  launch on a PR that may get one (`mayPublishReviews`); the allow rule goes
+  with the launch only while a switch is on. It takes only `review OWNER/REPO NUMBER FILE`, only
   for a PR launched in the last day (`LAUNCH_TTL_MS`, checked by the wrapper
   itself), only with a `commit_id` and an event that PR's latest launch
   allowed and that the switches still allow — the wrapper reads
@@ -323,7 +344,7 @@ Three layers:
   `ruleActionOnSave` reads the rule the app last added from
   `userData/claude-allow-rule.json`, so Approve being on by default still gets
   it on the first Save, and a rule the user took out by hand stays out — and
-  one that turns Claude launches or all publication switches off takes it out:
+  one that turns Claude launches or both publication switches off takes it out:
   that rule only, at every root the
   wrapper may live in, other keys and the file's layout kept, a file that is
   not a JSON object left alone and reported (never with the parser's message,
@@ -870,9 +891,13 @@ already has keeps the ledger's reason
   `APP_APPROVAL_LINES` first — the same source main posts them from — and
   nothing after it longer than a signature) and a creatio-code-review
   approval with a positive sign that it had no finding — no list item at all,
-  folded or not, and either `mode=lenient` in its meta line (a lenient round
-  raises only Blockers and never approves with one) or its own "approve (no
-  findings)" — are clean. Every other text is feedback, a folded `<details>`
+  folded or not, and a sign of no finding — are clean. Since
+  creatio-development 1.7.254 that sign is the review's own `strictverdict` in
+  its meta line (read as a whole comment at a line's start, pairs split in
+  code): `approve` is clean (its listed points are Minors, `minorOnly`), any
+  other verdict is feedback, and no regex reads the words. A review from an
+  older plugin has none, so its words still decide: `mode=lenient` in the
+  meta line or its own "approve (no findings)". Every other text is feedback, a folded `<details>`
   included, and every list item of a creatio-code-review approval is a point
   (`note` when it names no severity), since nothing makes its publisher name
   one. Hidden comments are stripped in one indexOf pass and a body is read to
@@ -1529,10 +1554,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   no longer publishes — `approve: true` pinned to the run's head
   (`approveHeadSha`; the workflow never approves without it, and since the
   app spelled the args out no agent review approved until it was passed —
-  the opt-ins above still decide what goes out) and, for a first review,
-  strict (`strictApprove: true`: no approve over a Major of any confidence;
-  not a re-review, which the workflow runs lenient, and a lenient round's
-  strict verdict is never "approve" — the app's own hold covers it),
+  the opt-ins above still decide what goes out) and strict
+  (`strictApprove: true`, a re-review too: the workflow approves only on its
+  own `strictVerdict: approve`, which a lenient round with my threads
+  resolved and no Blocker reaches),
   `statusComment: false`, `rereview: "threads-only"` for a run over the
   threads, `model`/`reviewerModel` for the Sonnet options) — and nothing
   else to do first: `orchestratorRules` replaces the plan, tool and Sonnet

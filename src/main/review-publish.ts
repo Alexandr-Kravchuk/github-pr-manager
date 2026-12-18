@@ -24,7 +24,8 @@ import path from "node:path";
 
 import { isUsableWrapperPath, type ReviewEvent } from "../shared/agent-publish";
 import type { PullRequest } from "../shared/types";
-import { LAUNCH_TTL_MS, LAUNCHES_FILE, readLaunches, type LaunchedReview } from "./agent/launch-publish";
+import { confirmWrapperPath } from "../shared/claude-launch";
+import { LAUNCH_TTL_MS, LAUNCHES_FILE, readLaunches, type LaunchedReview, type PublishMode } from "./agent/launch-publish";
 
 const MAX_LAUNCHES = 500;
 
@@ -120,12 +121,14 @@ function shQuote(p: string): string {
   return `'${p.replace(/\\/g, "/").replace(/'/g, `'\\''`)}'`;
 }
 
-export function launchWrapperScript(execPath: string, script: string, dir: string, settingsPath: string): string {
+export function launchWrapperScript(execPath: string, script: string, dir: string, settingsPath: string, mode: PublishMode = "auto"): string {
   return [
     "#!/bin/sh",
     "# PR Dashboard — the publish wrapper of the review sessions it launches.",
-    "# It posts one checked review to a PR PR Dashboard launched a review of.",
-    `ELECTRON_RUN_AS_NODE=1 exec ${shQuote(execPath)} ${shQuote(script)} ${shQuote(dir)} ${shQuote(settingsPath)} "$@"`,
+    mode === "auto"
+      ? "# It posts one checked review to a PR PR Dashboard launched a review of, with an event its switches allow."
+      : "# It posts one checked review with the event the user picked; no allow rule matches it, so Claude Code asks first.",
+    `ELECTRON_RUN_AS_NODE=1 exec ${shQuote(execPath)} ${shQuote(script)} ${shQuote(dir)} ${shQuote(settingsPath)} ${mode} "$@"`,
     "",
   ].join("\n");
 }
@@ -182,6 +185,7 @@ export function prepareReviewPublisher(
       const launches = withLaunches(readLaunches(root), prs, events, (deps.now ?? Date.now)());
       writeFresh(path.join(root, LAUNCHES_FILE), JSON.stringify(launches, null, 2), 0o600);
       writeFresh(wrapperPath, launchWrapperScript(deps.execPath, deps.script, root, deps.settingsPath), 0o700);
+      writeFresh(confirmWrapperPath(wrapperPath), launchWrapperScript(deps.execPath, deps.script, root, deps.settingsPath, "confirmed"), 0o700);
       return wrapperPath;
     } catch {
       // Not writable after all — try the next root.
