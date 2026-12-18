@@ -12610,8 +12610,24 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(scanner.parseDesktopRecord(real), {
         sessionId: real.sessionId, cliSessionId: real.cliSessionId, title: real.title, isArchived: false, scheduled: true,
         prKeys: ["creatio.ghe.com/engineering/creatio-ui/pull/3705", "creatio.ghe.com/engineering/creatio-ui/pull/3750"],
-        lastActivityAt: 1792699591065,
+        lastActivityAt: 1792699591065, asksUser: false,
       });
+      // Trimmed from a real record of a turn that ended with a question and buttons (Claude Desktop, 2026-12-18).
+      const asking = {
+        sessionId: "local_c27a513b-8ecc-4e6a-af69-e115aca384bc", latestUserFrameAt: 1797589344288,
+        turnWrapUp: { needsUser: "Merge PR #102?", asksUser: true },
+        standingAsk: { at: 1797589419778, id: "85cc1722-f5e7-4592-ac5a-1c7836ee1807" },
+      };
+      assert.strictEqual(scanner.parseDesktopRecord(asking).asksUser, true, "a standing ask is a question for the user");
+      assert.strictEqual(
+        scanner.parseDesktopRecord({ ...asking, standingAsk: undefined }).asksUser,
+        false,
+        "answered: Desktop removes the standing ask, while turnWrapUp keeps asksUser",
+      );
+      assert.strictEqual(scanner.parseDesktopRecord({ ...asking, latestUserFrameAt: 1797589419779 }).asksUser, false, "a user message after it answers it");
+      for (const standingAsk of [null, "yes", {}, { at: "1797589419778" }, { at: Infinity }]) {
+        assert.strictEqual(scanner.parseDesktopRecord({ ...asking, standingAsk }).asksUser, false, JSON.stringify(standingAsk));
+      }
       const plain = scanner.parseDesktopRecord({ sessionId: "local_x", prs: [{ url: "nope" }, null, 3], cliSessionId: "../x" });
       assert.deepStrictEqual(
         { prKeys: plain.prKeys, cli: plain.cliSessionId, scheduled: plain.scheduled, title: plain.title },
@@ -12763,6 +12779,65 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual((await sc.scan()).length, 1);
         clock += 61_000;
         assert.deepStrictEqual((await sc.scan()).map((x) => x.name).sort(), ["New", "Paused older"]);
+      } finally {
+        nfs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    // A turn that ends with a question and buttons leaves Claude Code idle; only
+    // Desktop's record says the session waits for the user (adac-setup-wizard#102).
+    await atest("claude sessions: Desktop's standing question makes a session wait for you", async () => {
+      const root = nfs.mkdtempSync(path.join(os.tmpdir(), "prd-asks-"));
+      try {
+        const configDir = path.join(root, "claude");
+        const desktopDir = path.join(root, "desktop");
+        const org = path.join(desktopDir, "claude-code-sessions", "acct", "org");
+        nfs.mkdirSync(org, { recursive: true });
+        nfs.mkdirSync(path.join(configDir, "sessions"), { recursive: true });
+        let clock = Date.now();
+        const pr7 = "https://github.com/acme/widgets/pull/7";
+        const record = (id, fields) => {
+          const p = path.join(org, `${id}.json`);
+          nfs.writeFileSync(p, JSON.stringify({ sessionId: id, isArchived: false, title: id, prs: [{ url: pr7 }], ...fields }));
+          nfs.utimesSync(p, clock / 1000, clock / 1000);
+        };
+        const registry = (status) => nfs.writeFileSync(path.join(configDir, "sessions", "401.json"), JSON.stringify({
+          pid: 401, sessionId: SID2, cwd: root, entrypoint: "claude-desktop", hostSessionId: "local_live", name: "x", status,
+        }));
+        const ask = { latestUserFrameAt: clock - 60_000, standingAsk: { at: clock - 1000, id: "a1" } };
+        registry("idle");
+        record("local_live", { cliSessionId: SID2, ...ask });
+        const P = "33333333-3333-4333-8333-333333333333";
+        record("local_paused", { cliSessionId: P, ...ask });
+
+        const sc = scanner.createClaudeSessionScanner({ configDir, desktopDir, isAlive: (pid) => pid === 401, now: () => clock });
+        const pick = (list, id) => {
+          const s = list.find((x) => x.id === id);
+          return { status: s.status, waitingFor: s.waitingFor, stopped: s.stopped };
+        };
+        let list = await sc.scan();
+        assert.deepStrictEqual(pick(list, SID2), { status: "waiting", waitingFor: scanner.STANDING_ASK_WAITS_FOR, stopped: undefined });
+        assert.deepStrictEqual(
+          pick(list, P),
+          { status: "waiting", waitingFor: scanner.STANDING_ASK_WAITS_FOR, stopped: true },
+          "Desktop pauses one that waits, too: it waits, with no process",
+        );
+        assert.strictEqual(cs.sessionGlow(list.find((x) => x.id === SID2)), "waiting", "the tile asks for you");
+        const opened = [];
+        assert.deepStrictEqual(await sc.focus(P, { openUrl: async (url) => { opened.push(url); } }), { ok: true });
+        assert.deepStrictEqual(opened, ["claude://claude.ai/epitaxy/local_paused"], "opening it still resumes it in Desktop");
+
+        // Answered: the session works again, then Desktop drops the standing ask.
+        registry("busy");
+        clock += 5000;
+        assert.strictEqual(pick(await sc.scan(), SID2).status, "busy", "a session at work is busy whatever Desktop holds");
+        registry("idle");
+        record("local_live", { cliSessionId: SID2, latestUserFrameAt: clock - 4000 });
+        record("local_paused", { cliSessionId: P, latestUserFrameAt: clock - 4000 });
+        clock += 5000;
+        list = await sc.scan();
+        assert.deepStrictEqual(pick(list, SID2), { status: "idle", waitingFor: undefined, stopped: undefined });
+        assert.deepStrictEqual(pick(list, P), { status: "paused", waitingFor: undefined, stopped: true });
       } finally {
         nfs.rmSync(root, { recursive: true, force: true });
       }
@@ -16528,8 +16603,14 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.deepStrictEqual(refused, { ok: false, error: 'Your Claude session "PR 7 by hand" is on this PR — carry on there, or end it first.' });
         assert.strictEqual(only(f).length, 0, "nothing queued beside it");
         // Paused by Claude Desktop: still on it, and the refusal says how to let go of it.
-        yours.status = "paused";
-        assert.deepStrictEqual(await f.agent.act({ type: "enqueue", prId: pr.id }), { ok: false, error: 'Your Claude session "PR 7 by hand" is on this PR, paused in Claude Desktop — carry on there, or archive it first.' });
+        const pausedError = 'Your Claude session "PR 7 by hand" is on this PR, paused in Claude Desktop — carry on there, or archive it first.';
+        Object.assign(yours, { status: "paused", stopped: true });
+        assert.deepStrictEqual(await f.agent.act({ type: "enqueue", prId: pr.id }), { ok: false, error: pausedError });
+        // Paused with a question Desktop holds: it waits for you, and still has no process to end.
+        Object.assign(yours, { status: "waiting", waitingFor: "its question" });
+        assert.deepStrictEqual(await f.agent.act({ type: "enqueue", prId: pr.id }), { ok: false, error: pausedError });
+        delete yours.stopped;
+        delete yours.waitingFor;
         yours.status = "idle";
         sessions.length = 0;
         // Queued while the agent is paused, then the session opens before it starts: it waits.

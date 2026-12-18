@@ -385,7 +385,14 @@ Three layers:
   session — so its own records (`claude-code-sessions/*/*/local_*.json`:
   `isArchived`, the `prs` bound to it, `scheduledTaskId`) add those as
   `paused` and drop archived ones; routine runs are left out because one run
-  touches every PR it drove. A live routine run (`scheduledTaskId`) is bound
+  touches every PR it drove. A turn that ends with a question and buttons
+  (Desktop's "next step" box) leaves Claude Code's registry `idle`, so an idle
+  or paused session whose record holds a `standingAsk` — on 2026-12-18 it was
+  on exactly the sessions Desktop's sidebar marked "needs input" and gone from
+  answered ones; the field is undocumented — is `waiting` (`hasStandingAsk`; a
+  user message after it counts as the answer). A paused one keeps `stopped`,
+  which the agent's refusal ("archive it first") reads. A question asked in
+  prose only, or a ✋🏻 title, sets nothing and stays `idle`. A live routine run (`scheduledTaskId`) is bound
   instead to the PRs its subagents drive right now (`agentTraffic`: an `Agent`
   call's first PR link, until its result or its task notification), shown
   `busy` while one works — the run itself sits idle waiting — and its button

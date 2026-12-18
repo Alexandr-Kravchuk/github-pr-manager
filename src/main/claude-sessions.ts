@@ -252,6 +252,28 @@ export interface DesktopRecord {
   /** The PRs Desktop bound to the session — the ones it opened or worked on. */
   prKeys: string[];
   lastActivityAt: number;
+  /** Desktop holds a question for the user (`hasStandingAsk`). */
+  asksUser: boolean;
+}
+
+/** What a session waits for when its question is Desktop's standing ask. */
+export const STANDING_ASK_WAITS_FOR = "its question";
+
+/**
+ * Whether Desktop holds a question for the user: the question and buttons a
+ * turn ended with (the "next step" box). Claude Code's registry calls such a
+ * session idle — its turn is over — so Desktop's `standingAsk` is the only
+ * place it shows. Read from live records (2026-12-18): it was on exactly the
+ * sessions Desktop's sidebar marked "needs input", and missing from answered
+ * ones that kept `turnWrapUp.asksUser`. A user message after it counts as the
+ * answer too, in case Desktop leaves it behind.
+ */
+function hasStandingAsk(r: Record<string, unknown>): boolean {
+  const ask = r.standingAsk;
+  if (typeof ask !== "object" || ask === null) return false;
+  const at = (ask as Record<string, unknown>).at;
+  if (typeof at !== "number" || !Number.isFinite(at)) return false;
+  return !(typeof r.latestUserFrameAt === "number" && r.latestUserFrameAt > at);
 }
 
 /** A Desktop session record's JSON, or null when it isn't one this module can use. */
@@ -275,6 +297,7 @@ export function parseDesktopRecord(raw: unknown): DesktopRecord | null {
     scheduled: typeof r.scheduledTaskId === "string" && r.scheduledTaskId.length > 0,
     prKeys: [...prKeys].sort(),
     lastActivityAt: typeof r.lastActivityAt === "number" ? r.lastActivityAt : 0,
+    asksUser: hasStandingAsk(r),
   };
 }
 
@@ -559,10 +582,12 @@ export function createClaudeSessionScanner(
       // the PRs its subagents work on right now.
       // A group session holds none of the PRs it lists, whatever Desktop bound.
       const desktopPrs = record && !record.scheduled && !groups ? record.prKeys : [];
+      // A turn that ended with a question is idle to Claude Code, waiting to Desktop.
+      const asks = entry.status === "idle" && record?.asksUser === true;
       const info: ClaudeSessionInfo = {
         id: entry.sessionId,
         name: record?.title ?? entry.name,
-        status: entry.status,
+        status: asks ? "waiting" : entry.status,
         where: sessionWhere(entry),
         prKeys: [...new Set([...state.prKeys, ...desktopPrs, ...state.agents.values()])].sort(),
         repoKeys: [...new Set(git.remotes.map(normalizeRemote).filter((k): k is string => k !== null))].sort(),
@@ -570,6 +595,7 @@ export function createClaudeSessionScanner(
       };
       if (groups) info.groups = groups;
       if (entry.waitingFor) info.waitingFor = entry.waitingFor;
+      if (asks) info.waitingFor = STANDING_ASK_WAITS_FOR;
       if (routine) {
         info.routine = true;
         // The run waits idle for its background subagents; for their PRs it works.
@@ -593,13 +619,16 @@ export function createClaudeSessionScanner(
       const info: ClaudeSessionInfo = {
         id,
         name: r.title,
-        status: "paused",
+        // Desktop pauses a session that waits for an answer too; opening it resumes it.
+        status: r.asksUser ? "waiting" : "paused",
         where: "desktop",
         prKeys: groups ? [] : r.prKeys,
         repoKeys: [],
         branch: null,
         lastActivityAt: r.lastActivityAt,
+        stopped: true,
       };
+      if (r.asksUser) info.waitingFor = STANDING_ASK_WAITS_FOR;
       if (groups) info.groups = groups;
       sessions.push(info);
     }

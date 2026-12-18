@@ -1187,6 +1187,11 @@ export interface ClaudeSessionInfo {
   /** What it waits for, when `status` is `waiting` (e.g. "input needed"). */
   waitingFor?: string;
   /**
+   * Desktop stopped its process without archiving it: every `paused` one, and
+   * a `waiting` one whose question Desktop holds after pausing it.
+   */
+  stopped?: true;
+  /**
    * Where it runs, which decides what "switch to it" opens: a Claude Desktop
    * session, a terminal tab, or a process with no window (`claude -p`, the SDK).
    */

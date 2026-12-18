@@ -1414,7 +1414,7 @@ export function createAgent(deps: AgentDeps): Agent {
     return sessionsForPr(pr, yourSessions())[0] ?? null;
   }
   const sessionOnItError = (x: ClaudeSessionInfo): string =>
-    x.status === "paused"
+    x.stopped
       ? `Your Claude session "${x.name}" is on this PR, paused in Claude Desktop — carry on there, or archive it first.`
       : `Your Claude session "${x.name}" is on this PR — carry on there, or end it first.`;
 
