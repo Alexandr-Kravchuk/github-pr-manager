@@ -61,6 +61,17 @@ export const LAUNCHES_FILE = "launches.json";
 
 export const LAUNCH_PUBLISH_USAGE = "usage: pr-review-publish.sh review <owner/repo> <number> <absolute path of the review JSON>";
 
+/**
+ * How the wrapper was started: `auto` is `pr-review-publish.sh`, which the
+ * allow rule lets run unasked, so it posts only the events the switches allow;
+ * `confirmed` is `pr-review-confirm.sh`, which no allow rule matches, so Claude
+ * Code asks the user before each call — it posts the event the user picked,
+ * with every other check the same. The script writes the mode before the
+ * session's own arguments, so a session cannot choose it.
+ */
+export type PublishMode = "auto" | "confirmed";
+export const PUBLISH_MODES: readonly PublishMode[] = ["auto", "confirmed"];
+
 const EVENTS: readonly ReviewEvent[] = ["APPROVE", "REQUEST_CHANGES", "COMMENT"];
 
 /** GitHub's file list is read in pages of this size; a review over this many inline comments cannot be read back in one page. */
@@ -110,7 +121,7 @@ export interface LaunchedCall {
 export function launchPublishCall(
   launches: readonly LaunchedReview[],
   args: readonly string[],
-  opts: { now?: number; platform?: NodeJS.Platform; current: readonly ReviewEvent[] },
+  opts: { now?: number; platform?: NodeJS.Platform; current: readonly ReviewEvent[]; mode?: PublishMode },
 ): LaunchedCall | { error: string } {
   if (args[0] !== "review") return { error: LAUNCH_PUBLISH_USAGE };
   const parsed = parsePublishCall(args);
@@ -146,7 +157,9 @@ export function launchPublishCall(
   const review = parseReview(json);
   if (!review.ok) return { error: review.error };
   if (!review.value.commitId) return { error: "a review needs commit_id: the head SHA you reviewed and verified as current" };
-  if (!allowed.includes(review.value.event)) {
+  if (opts.mode === "confirmed") {
+    // The user approved this very call in Claude Code's prompt: the switches don't decide it.
+  } else if (!allowed.includes(review.value.event)) {
     return {
       error:
         `PR Dashboard Settings do not authorize ${review.value.event} for this launch` +
@@ -154,7 +167,7 @@ export function launchPublishCall(
         "; report the verdict in chat",
     };
   }
-  if (!opts.current.includes(review.value.event)) {
+  if (opts.mode !== "confirmed" && !opts.current.includes(review.value.event)) {
     return { error: `PR Dashboard Settings no longer authorize ${review.value.event}; report the verdict in chat` };
   }
   if (review.value.comments.length > PAGE) {
@@ -211,7 +224,12 @@ export function runLaunchPublish(
   } catch {
     // Unreadable: currentEvents allows nothing.
   }
-  const call = launchPublishCall(readLaunches(dir), args.slice(2), { current: currentEvents(settings) });
+  const mode = args[2] as PublishMode;
+  if (!PUBLISH_MODES.includes(mode)) {
+    stderr(`PUBLISH-REJECTED: unknown wrapper mode: ${args[2] ?? ""}\n`);
+    return 2;
+  }
+  const call = launchPublishCall(readLaunches(dir), args.slice(3), { current: currentEvents(settings), mode });
   if ("error" in call) {
     stderr(`PUBLISH-REJECTED: ${call.error}\n`);
     return 2;

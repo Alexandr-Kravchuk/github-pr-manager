@@ -474,7 +474,7 @@ export function orchestratorRules(
  * the answers is the skill's rule, not restated here.
  */
 const DEFERRED_RULE =
-  "If its result says deferredForQuestion: true, it recorded nothing yet: the review skill's needs-check questions are the user's, and the user is not here. Put each one in your final result's questions, with the facts and the options the skill names, and record nothing. When the user's answers come back to this session, post the one review event the skill builds from them through the same wrapper.";
+  "If its result says deferredForQuestion: true, it recorded nothing yet: the review skill's needs-check questions are the user's, and the user is not here. Put each one in your final result's asks, with the facts and the options the skill names, set deferred: true in that result, and record nothing. When the user's answers come back to this session, post the one review event the skill builds from them through the same wrapper.";
 
 const NEVER_RULE = "Never push, and never try to work around a refused tool call: if something is refused, say what you would have done and continue without it.";
 
@@ -2784,6 +2784,9 @@ export function createAgent(deps: AgentDeps): Agent {
         // be refused at publish: On waits for you rather than send the rest past either.
         publishNow = item.mode === "on" && !item.plan.held?.length && !heldUnchecked;
         if (item.mode === "on" && heldUnchecked) item.headline += " — waits for you: couldn't check whose threads its replies land in";
+      } else if (item.result?.deferred) {
+        // The workflow deferred its event for your needs-check answers: the session posts it once you answer.
+        item.headline = `Your call: ${item.result.asks.length} question${item.result.asks.length === 1 ? "" : "s"} before the review is posted`;
       } else {
         // Nothing captured to post: there's nothing to send — the report says what it found.
         item.state = "done";

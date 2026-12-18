@@ -8,6 +8,9 @@ type ReviewAssignment = { reviewInstructions: string; prs: ReviewTarget[] };
 
 const reviewVerdicts = new Set(["APPROVE", "APPROVE_WITH_MINOR_ISSUES", "REQUEST_CHANGES"]);
 const verdictOptions = [...reviewVerdicts].join(", ");
+/** The verdict publication follows: the skill's strictVerdict, which a needs-check answer of the user's settles. */
+const strictVerdicts = new Set(["approve", "needs-check", "request-changes"]);
+const strictOptions = [...strictVerdicts].join(", ");
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,6 +51,7 @@ function dispatch(assignment: ReviewAssignment, index: number) {
     "Review in read-only mode. Do not write to Jira or change repository files. Only you may submit the authorized review for this PR.",
     "Return one JSON object with url, sha (full reviewed head SHA), findings (array of all finding strings, empty if none), verdict, and exactly one of reviewUrl (formal GitHub review link) or chatOnlyReason. If you cannot establish a SHA, explain this in chat.",
     `Use one of these review verdicts: ${verdictOptions}. Use APPROVE_WITH_MINOR_ISSUES for the skill's "approve (minor issues)" verdict. The verdict describes the review decision independently of the GitHub publication event.`,
+    `Also return strictVerdict, one of ${strictOptions}: the skill's own when it reports one; otherwise approve only with no Blocker and no Major of any confidence, request-changes with a Blocker or a Major not marked low-confidence, and needs-check for the rest. Return openQuestions, the questions the user must answer before any event is posted (an array; empty unless strictVerdict is needs-check or its event is not authorized), and chatOnlyReason for such a PR.`,
   ].join("\n") + "\n\n" + assignment.reviewInstructions;
   return { ...target, message };
 }
@@ -68,13 +72,20 @@ function reconcile({ prs }: ReviewAssignment, results: unknown) {
   const received = new Map<string, Record<string, unknown>>();
   for (const result of results) {
     if (!object(result) || !nonempty(result.url)) throw new Error("Each result needs its assigned PR URL.");
-    const { url, sha, findings, verdict, reviewUrl, chatOnlyReason } = result;
+    const { url, sha, findings, verdict, strictVerdict, openQuestions, reviewUrl, chatOnlyReason } = result;
     if (!expected.has(url)) throw new Error(`Unexpected PR result: ${url}`);
     if (received.has(url)) throw new Error(`Duplicate PR result: ${url}`);
     if (typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha)) throw new Error(`Expected a full head SHA for ${url}`);
     if (!Array.isArray(findings) || !findings.every(nonempty)) throw new Error(`Expected a findings array for ${url}`);
     if (typeof verdict !== "string" || !reviewVerdicts.has(verdict)) {
       throw new Error(`Expected a verdict for ${url} from: ${verdictOptions}`);
+    }
+    if (typeof strictVerdict !== "string" || !strictVerdicts.has(strictVerdict)) {
+      throw new Error(`Expected a strictVerdict for ${url} from: ${strictOptions}`);
+    }
+    if (!Array.isArray(openQuestions) || !openQuestions.every(nonempty)) throw new Error(`Expected an openQuestions array for ${url}`);
+    if (strictVerdict === "needs-check" && reviewUrl === undefined && openQuestions.length === 0) {
+      throw new Error(`A needs-check review of ${url} needs its openQuestions for the user`);
     }
     if (reviewUrl !== undefined) {
       if (chatOnlyReason !== undefined || !nonempty(reviewUrl) || !isReviewLink(reviewUrl, url)) {

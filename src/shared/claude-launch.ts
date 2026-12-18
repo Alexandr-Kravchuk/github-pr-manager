@@ -234,7 +234,7 @@ export function publishAllowRule(wrapperPath: string): string {
  */
 function publishThroughWrapper(wrapperPath: string): string {
   return (
-    "Submit the review only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses. " +
+    "Submit an event authorized above only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses. " +
     "Two steps: first write the review as JSON — event, body, commit_id and any comments — with the Write tool to a file in your " +
     "scratchpad folder; then run " +
     `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file, ` +
@@ -242,6 +242,20 @@ function publishThroughWrapper(wrapperPath: string): string {
     "since its allow rule matches the wrapper alone. " +
     "It posts to the PR's host and prints GitHub's answer. If Claude Code refuses to run the wrapper, do not post another way: " +
     "report the verdict in chat and say that PR Dashboard Settings, Claude, show the allow rule to add. "
+  );
+}
+
+/** The wrapper's sibling that posts an event the user picked: no allow rule matches it, so Claude Code asks first. */
+export function confirmWrapperPath(wrapperPath: string): string {
+  return wrapperPath.replace(/pr-review-publish\.sh$/, "pr-review-confirm.sh");
+}
+
+/** How the session posts the event the user picked: the same checks, with Claude Code's own approval prompt. */
+function publishConfirmed(wrapperPath: string): string {
+  return (
+    "Post the event the user picked, COMMENT included, only through " +
+    `${gitBashPath(confirmWrapperPath(wrapperPath))} review OWNER/REPO NUMBER FILE, the JSON written the same way as for the publish wrapper ` +
+    "and the command alone in its Bash call; Claude Code asks the user to approve that call. Never a raw gh api call, and never edit PR Dashboard's files. "
   );
 }
 
@@ -257,30 +271,37 @@ function reviewPublicationInstruction(
   reviewInstruction: string,
   headInstruction = RECHECK_REVIEW_HEAD,
   wrapperPath: string | null = null,
-  askWho = "ask me in this session",
+  group = false,
 ): string {
   const allowed: string[] = [];
-  if (consent.autoApproveReviews) allowed.push("APPROVE when the strict verdict is approve");
+  if (consent.autoApproveReviews) allowed.push("APPROVE when the strict verdict is approve and the workflow calls the review eligible to approve");
   if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES when the strict verdict is request-changes");
   const review = reviewInstruction + " " + headInstruction;
   const granted = allowed.length > 0
     ? "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". "
     : "The user has disabled automatic GitHub review publication in PR Dashboard Settings. ";
+  // Where an event the user picks goes: a group subagent hands the question up and stops,
+  // a launch with the wrapper posts it through the confirm entry point, which Claude Code asks about.
+  const picked = group
+    ? "report the open question to the parent session and stop: the parent asks the user and posts the event the user picks. "
+    : "ask me in this session what to do, as the review skill says for needs-check, and once every answer is in post the one event the skill builds from them. " +
+      (wrapperPath
+        ? publishConfirmed(wrapperPath)
+        : "Post that event only after my explicit answer, as one review bound to the verified head with commit_id. ");
   return granted + review + " " +
     "Publish the event that matches the review's strict verdict (strictVerdict) when it is authorized above; do not decide another verdict. " +
-    "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + askWho +
-    " what to do, as the review skill says for needs-check, and once every answer is in post the one event the skill builds from them. " +
-    "An event chosen there that the wrapper does not take goes out as one plain gh api call, for Claude Code to ask the user's approval; never edit PR Dashboard's files to let the wrapper take it. " +
+    "An approval the workflow held back (eligibleToApprove false, or an approvalHeldReason) is no approve here: treat it as needs-check. " +
+    "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + picked +
     "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note; it does not block an authorized event. " +
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +
     "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
-    (wrapperPath ? publishThroughWrapper(wrapperPath) : "") +
+    (wrapperPath && publishesReviews(consent) ? publishThroughWrapper(wrapperPath) : "") +
     "Link the submitted review in chat.";
 }
 
 /** Group subagents share the single-review publication rules and report a moved head to the parent. */
 export function codexGroupReviewInstructions(consent: ReviewPublicationConsent): string {
-  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD, null, "report the open question to the parent session, which asks the user");
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD, null, true);
 }
 
 /**

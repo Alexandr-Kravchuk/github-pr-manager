@@ -84,12 +84,9 @@ export function compareVersions(a: string, b: string): number {
  */
 export function reviewPluginError(plugins: ReadonlyArray<Pick<InstalledPlugin, "name" | "version">>): string | null {
   const { name, version } = MIN_REVIEW_PLUGIN;
-  const found = plugins.find((p) => p.name === name);
-  if (!found) return null;
-  if (found.version && compareVersions(found.version, version) < 0) {
-    return `The code review needs ${name} ${version} or later; ${found.version} is installed. Update the plugin, then start the review again.`;
-  }
-  return null;
+  // Every scope or marketplace that installs it must meet the minimum: which one the session loads isn't known here.
+  const old = plugins.find((p) => p.name === name && p.version && compareVersions(p.version, version) < 0);
+  return old ? `The code review needs ${name} ${version} or later; ${old.version} is installed. Update the plugin, then start the review again.` : null;
 }
 
 /**

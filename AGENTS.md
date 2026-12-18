@@ -216,7 +216,11 @@ Three layers:
   renders one review prompt from its PR, checkout when found, and the verbatim
   shared publication rules (`codexGroupReviewInstructions`).
   Each subagent reviews read-only, then submits the event matching its
-  strict verdict if that opt-in is on, else reports the open question to the parent. If the head changed
+  strict verdict if that opt-in is on, else reports the open question to the
+  parent and stops. Its result carries `strictVerdict` (the skill's own, or
+  derived from the findings when Codex's skill gives none) and
+  `openQuestions`, which `reconcile` checks; the parent asks the user those
+  questions and posts the event the user picks. If the head changed
   or the reviewer already reviewed it, the subagent skips publication.
   The parent runs `reconcile` on `results.json` before summarizing. A complete
   batch has one result per assigned PR with a full head SHA, findings, verdict,
@@ -236,17 +240,22 @@ Three layers:
   changes (off). Saved values are preserved. The verdict is the review skill's
   own (ENG-110648): the prompt holds no copy of its rules and says only to
   publish the event that matches the workflow's `strictVerdict` when its switch
-  authorizes it. `needs-check`, or a verdict whose switch is off, posts nothing
+  authorizes it, an APPROVE only while the workflow calls the review
+  `eligibleToApprove` (a held approval, e.g. `needs-human`, is a needs-check).
+  `needs-check`, or a verdict whose switch is off, posts nothing
   on its own: the session asks the user, as the skill says for needs-check
   (verify now / ask the author / decide), and once every answer is in posts
   the one event the skill builds from them; a Codex group subagent hands that
   question to its parent. A PR agent review publishes through the wrapper, so
   on needs-check the workflow records nothing and returns
-  `deferredForQuestion` (1.7.253): the session puts the skill's questions on
-  its card (`DEFERRED_RULE` in `orchestratorRules`), and your answers resume
-  it to record that one event. The former "review comments with inline findings" switch
+  `deferredForQuestion` (1.7.253): the session puts the skill's questions in
+  its result's `asks` with `deferred: true` (`DEFERRED_RULE` in
+  `orchestratorRules`); `parseRunResult` keeps such asks yours instead of
+  moving them to `authorQuestions`, the run stays in `needsYou` ("Your call:
+  N questions before the review is posted"), and your answers resume it to
+  record that one event. The former "review comments with inline findings" switch
   (`autoCommentReviews`) is retired (`RETIRED_SETTINGS_FIELDS`). A review needs
-  creatio-development 1.7.254 or later once it is installed
+  creatio-development 1.7.254 or later in every install the registry lists
   (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
   PR agent fails such a run before a session starts, and a Claude Review or
   Review all launch is refused with the reason (Codex runs its own skill and
@@ -263,9 +272,9 @@ Three layers:
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
-  and skips duplicate reviews on that head. A Claude session posts that
-  review through the app's publish wrapper while either switch is on, never a
-  raw `gh api` call: on clio-knowledge#388 Claude Code's auto mode refused
+  and skips duplicate reviews on that head. A Claude session posts an event a
+  switch authorizes through the app's publish wrapper, never a raw `gh api`
+  call, and an event the user picks through its confirm entry point (below): on clio-knowledge#388 Claude Code's auto mode refused
   `gh api -X POST …/reviews` with no reason, and no allow rule can pin a
   `gh api` call down. The wrapper (`main/review-publish.ts`, run as
   `agent/launch-publish.js`) sits at one plain path the user owns —
@@ -277,9 +286,15 @@ Three layers:
   allows that path for good. Every launch rewrites it and adds the launched
   PRs to `launches.json` beside it, each with the events its switches allow
   (`consentedEvents`: APPROVE and REQUEST_CHANGES behind their switches,
-  never COMMENT — the allow rule asks no one, so an event the user picks in
-  the session, a needs-check COMMENT included, goes out as a plain `gh api`
-  call that Claude Code asks the user to approve). It takes only `review OWNER/REPO NUMBER FILE`, only
+  never COMMENT — the allow rule asks no one). Beside it sits
+  `pr-review-confirm.sh` (`confirmWrapperPath`), the same script started with
+  mode `confirmed` instead of `auto` (`PublishMode`, written into the script
+  before the session's arguments, so a session cannot choose it): no allow
+  rule matches it, so Claude Code asks the user before each call, and it
+  posts the event the user picked, a needs-check COMMENT included, with every
+  check below but the switches. Both are written for every Claude review
+  launch on a PR that may get one (`mayPublishReviews`); the allow rule goes
+  with the launch only while a switch is on. It takes only `review OWNER/REPO NUMBER FILE`, only
   for a PR launched in the last day (`LAUNCH_TTL_MS`, checked by the wrapper
   itself), only with a `commit_id` and an event that PR's latest launch
   allowed and that the switches still allow — the wrapper reads
