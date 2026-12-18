@@ -1,4 +1,4 @@
-import { useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 // Node-free, like notify.ts — value-imported for the defaults and the number bounds,
 // the same ones `validateAgent` clamps with in the main process.
@@ -6,6 +6,7 @@ import { AGENT_BOUNDS, AGENT_LANGUAGES, DEFAULT_AGENT_SIGNATURE, DEFAULT_AGENT_T
 import type { SettingsSectionId } from "../../../shared/settings-search";
 import type { AgentEffort, AgentLanguage, AgentMode, AgentRunKind, AgentSettings, MergeMethod } from "../../../shared/types";
 import { cn } from "../format";
+import { takeSettingFocus } from "../setting-focus";
 
 /** The Agent tab's sections — their ids, titles and search words live in settings-search.ts. */
 export type AgentSectionId = Extract<SettingsSectionId, `agent${string}`>;
@@ -370,6 +371,7 @@ function LimitsSection({ agent, setAgent, inputCls }: SectionProps) {
   const l = agent.limits;
   const patch = (value: Partial<AgentSettings["limits"]>) => setAgent((a) => ({ ...a, limits: { ...a.limits, ...value } }));
   const quiet = (value: Partial<AgentSettings["limits"]["quietHours"]>) => patch({ quietHours: { ...l.quietHours, ...value } });
+  useEffect(takeSettingFocus, []);
   return (
     <section className={cn(SECTION, "space-y-3")}>
       <h2 className={H2}>Limits</h2>
@@ -386,7 +388,7 @@ function LimitsSection({ agent, setAgent, inputCls }: SectionProps) {
           them at a time go further past it. Reaching the limit itself holds every run until it resets. Budget: what today&apos;s runs cost as Claude reports it;
           on a subscription it is a measure, not a bill. 0 turns either off.
         </p>
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-setting="quietHours" className="flex flex-wrap items-center gap-2">
           <Check checked={l.quietHours.enabled} onChange={(enabled) => quiet({ enabled })} title="Quiet hours — start nothing new between" />
           <input type="time" value={l.quietHours.from} disabled={!l.quietHours.enabled} onChange={(e) => e.target.value && quiet({ from: e.target.value })} className={cn(inputCls, "mt-0 w-28")} />
           <span className="text-sm text-fg-subtle">and</span>
@@ -794,7 +796,7 @@ function Num({ bound, value, unit, onChange }: { bound: AgentBoundKey; value: nu
 
 function NumField(props: { label: string; bound: AgentBoundKey; value: number; unit?: string; onChange: (v: number) => void }) {
   return (
-    <div>
+    <div data-setting={props.bound}>
       <span className="mb-1 block text-xs font-medium text-fg-muted">{props.label}</span>
       <Num {...props} />
     </div>
