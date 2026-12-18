@@ -184,26 +184,33 @@ const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
-/**
- * The global Bash rule is for review sessions launched through Claude: every
- * such session may need the wrapper, since a needs-check answer the user picks
- * in the session (a COMMENT, an approve, a change request) goes out through it.
- */
-export function canInstallPublishAllowRule(claude: ClaudeSettings): boolean {
-  return claude.enabled;
+/** Whether any publication switch lets a launched review post its verdict unasked. */
+export function publishesReviews(consent: ReviewPublicationConsent): boolean {
+  return consent.autoApproveReviews || consent.autoRequestChangesReviews;
 }
 
 /**
- * The review events the publish wrapper takes for a launch's PRs: APPROVE and
- * REQUEST_CHANGES behind their switches, and always COMMENT — a COMMENT is
- * posted only when the user chose it in the session (the review skill's
- * needs-check question, "Ask the author"), never as a verdict of its own.
+ * The global Bash rule is for review sessions launched through Claude with a
+ * publication switch on. An event the user picks in the session (the skill's
+ * needs-check question) never rides on it: it goes through Claude Code's own
+ * per-call permission prompt, so the allow rule grants nothing the switches
+ * did not.
+ */
+export function canInstallPublishAllowRule(claude: ClaudeSettings): boolean {
+  return claude.enabled && publishesReviews(claude);
+}
+
+/**
+ * The review events the publish wrapper takes for a launch's PRs: only what
+ * the switches allow unasked. The wrapper's allow rule needs no confirmation,
+ * so nothing a session could decide on its own — a COMMENT included — is
+ * added here; an event the user chooses in the session goes through Claude
+ * Code's permission prompt instead (`reviewPublicationInstruction`).
  */
 export function consentedEvents(consent: ReviewPublicationConsent): Array<"APPROVE" | "REQUEST_CHANGES" | "COMMENT"> {
   return [
     ...(consent.autoApproveReviews ? (["APPROVE"] as const) : []),
     ...(consent.autoRequestChangesReviews ? (["REQUEST_CHANGES"] as const) : []),
-    "COMMENT",
   ];
 }
 
@@ -263,6 +270,7 @@ function reviewPublicationInstruction(
     "Publish the event that matches the review's strict verdict (strictVerdict) when it is authorized above; do not decide another verdict. " +
     "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + askWho +
     " what to do, as the review skill says for needs-check, and post only what is chosen there. " +
+    "An event chosen there that the wrapper does not take goes out as one plain gh api call, for Claude Code to ask the user's approval; never edit PR Dashboard's files to let the wrapper take it. " +
     "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note; it does not block an authorized event. " +
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +
     "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +

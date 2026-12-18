@@ -10358,7 +10358,13 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
   // --- Claude session launcher -----------------------------------------------
   {
     const cl = require(path.join(__dirname, "../dist/main/shared/claude-launch.js"));
-    const launcher = require(path.join(__dirname, "../dist/main/main/claude-launch.js"));
+    // Launches read no real plugin registry: the machine's installed creatio-development must not decide a test.
+    const launcherModule = require(path.join(__dirname, "../dist/main/main/claude-launch.js"));
+    const launcher = {
+      ...launcherModule,
+      launchClaude: (pr, settings, opts = {}) => launcherModule.launchClaude(pr, settings, { plugins: () => [], ...opts }),
+      launchGroup: (kind, key, prs, settings, opts = {}) => launcherModule.launchGroup(kind, key, prs, settings, { plugins: () => [], ...opts }),
+    };
     const quiet = {
       roles: ["author"], failingChecks: [], pendingChecks: [], hasUnaddressedChangeRequest: false,
       hasUnaddressedReviewFeedback: false, hasUnaddressedComments: false, hasConflicts: false,
@@ -10782,13 +10788,13 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.match(preload, /addPublishAllowRule: \(\) => electron_1\.ipcRenderer\.invoke\("claude:addPublishAllowRule"\)/);
     });
 
-    test("claude allow rule: installation requires enabled Claude launches, whatever the publication switches", () => {
+    test("claude allow rule: installation requires enabled Claude launches and a publication switch", () => {
       const { DEFAULT_CLAUDE_SETTINGS, canInstallPublishAllowRule } = require("../dist/main/shared/claude-launch.js");
       assert.strictEqual(canInstallPublishAllowRule(DEFAULT_CLAUDE_SETTINGS), false);
       const enabled = { ...DEFAULT_CLAUDE_SETTINGS, enabled: true };
       assert.strictEqual(canInstallPublishAllowRule(enabled), true);
-      // An answer to the skill's needs-check question goes out through the wrapper with every switch off too.
-      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false, autoRequestChangesReviews: false }), true);
+      // A needs-check answer the user picks goes through Claude Code's own permission prompt, never the rule.
+      assert.strictEqual(canInstallPublishAllowRule({ ...enabled, autoApproveReviews: false, autoRequestChangesReviews: false }), false);
     });
 
     test("claude allow rule: failed removal stays pending across Settings saves", () => {
@@ -11060,8 +11066,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         const on = { enabled: true, projectsRoot: "", repoPaths: { [pr.repo]: dir }, prompts: {}, terminal: "auto", autoApproveReviews: true, autoRequestChangesReviews: true };
         const res = await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "review", publisher });
         assert.strictEqual(res.ok, true, res.error);
-        // COMMENT always: it goes out only when the user picks it in the session (ENG-110648).
-        assert.deepStrictEqual(asked, [[[pr.url], ["APPROVE", "REQUEST_CHANGES", "COMMENT"]]], "the wrapper is told the PR and the events the switches allow");
+        // No COMMENT: the allow rule needs no confirmation, so the wrapper takes only what the switches allow (ENG-110648).
+        assert.deepStrictEqual(asked, [[[pr.url], ["APPROVE", "REQUEST_CHANGES"]]], "the wrapper is told the PR and the events the switches allow");
         const rule = "Bash(/c/Users/me/AppData/Local/Temp/prd-review-publish/bin/pr-review-publish.sh *)";
         assert.strictEqual(cl.publishAllowRule(wrapper), rule);
         assert.doesNotMatch(cl.renderClaudePrompt({}, "review", pr, on, wrapper), /["%^&|<>]/, "nothing a Windows terminal launch refuses");
@@ -11082,14 +11088,12 @@ test("settings search: every section is on a real tab, every tab has a section",
         await launcher.launchClaude(pr, { ...on, terminal: "desktop" }, { trackComments: true, openUrl, kind: "review", publisher });
         assert.ok(new URL(opened[0]).searchParams.get("q").includes("/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE"));
 
-        // Every switch off: the wrapper still takes the COMMENT the user may choose in the session.
+        // Nothing to publish unasked, your own PR, or not a Claude review: no wrapper, no rule.
         asked.length = 0;
+        const withWrapper = terminals.length;
         const off = { ...on, autoApproveReviews: false, autoRequestChangesReviews: false };
         await launcher.launchClaude(pr, off, { trackComments: true, openUrl, kind: "review", publisher });
-        assert.deepStrictEqual(asked, [[[pr.url], ["COMMENT"]]]);
-        const withWrapper = terminals.length;
-        // Your own PR, or not a Claude review: no wrapper, no rule.
-        asked.length = 0;
+        assert.match(terminals.at(-1).command.posix, /goes out as one plain gh api call, for Claude Code to ask the user/);
         await launcher.launchClaude({ ...pr, roles: ["author"] }, on, { trackComments: true, openUrl, kind: "review", publisher });
         await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "codexReview", publisher });
         await launcher.launchClaude(pr, on, { trackComments: true, openUrl, kind: "explain", publisher });
@@ -11149,8 +11153,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.ok(call([{ ...launches[0], events: ["REQUEST_CHANGES"] }, { ...launches[0], at: 5 }], ["review", "eng/ui", "12", file], 6).commitId);
         // A switch turned off in Settings since the launch takes effect at once.
         assert.match(call(launches, ["review", "eng/ui", "12", file], 2, ["COMMENT"]).error, /no longer authorize APPROVE; report the verdict in chat/);
-        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({ claude: { autoApproveReviews: false } })), ["COMMENT"], "a COMMENT the user chose in the session");
-        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({})), ["APPROVE", "COMMENT"], "the app's own default: Approve on");
+        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({ claude: { autoApproveReviews: false } })), [], "no COMMENT: a user's choice goes through Claude Code's prompt");
+        assert.deepStrictEqual(lp.currentEvents(JSON.stringify({})), ["APPROVE"], "the app's own default: Approve on");
         assert.deepStrictEqual(lp.currentEvents(null), [], "an unreadable settings.json allows nothing");
         assert.deepStrictEqual(lp.currentEvents("{not json"), []);
         // A day after its launch an entry lets nothing through, whether or not a later launch rewrote the file.
@@ -11169,7 +11173,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         // At most 100 inline comments: one read-back page holds them all.
         const many = (n) => {
           const f = path.join(tmp, `many-${n}.json`);
-          fs.writeFileSync(f, JSON.stringify({ event: "COMMENT", body: "x", commit_id: sha, comments: Array.from({ length: n }, (_, i) => ({ path: "a.ts", line: i + 1, body: "c" })) }));
+          fs.writeFileSync(f, JSON.stringify({ event: "REQUEST_CHANGES", body: "x", commit_id: sha, comments: Array.from({ length: n }, (_, i) => ({ path: "a.ts", line: i + 1, body: "c" })) }));
           return f;
         };
         assert.strictEqual(call(launches, ["review", "eng/ui", "12", many(100)]).review.comments.length, 100);
@@ -11184,7 +11188,7 @@ test("settings search: every section is on a real tab, every tab has a section",
 
         // Settings turned the switch off since the launch: refused before any gh call.
         const settingsFile = path.join(tmp, "settings.json");
-        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false } }));
+        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false, autoRequestChangesReviews: true } }));
         fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ ...launches[0], at: Date.now() }]));
         const errs = [];
         assert.strictEqual(lp.runLaunchPublish([tmp, settingsFile, "review", "eng/ui", "12", file], { spawn: () => assert.fail("no gh call"), stderr: (l) => errs.push(l) }), 2);
@@ -11302,7 +11306,7 @@ test("settings search: every section is on a real tab, every tab has a section",
           { path: MOD, position: 6, line: 51, side: "RIGHT" },
         ];
         const review = {
-          event: "COMMENT",
+          event: "REQUEST_CHANGES",
           body: "Two findings.",
           commit_id: sha,
           comments: [
@@ -11315,7 +11319,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         fs.writeFileSync(reviewFile, JSON.stringify(review));
         fs.writeFileSync(path.join(tmp, "launches.json"), JSON.stringify([{ host: "creatio.ghe.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["APPROVE", "REQUEST_CHANGES", "COMMENT"] }]));
         const settingsFile = path.join(tmp, "settings.json");
-        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false } }));
+        fs.writeFileSync(settingsFile, JSON.stringify({ claude: { autoApproveReviews: false, autoRequestChangesReviews: true } }));
         // A fake gh: the PR's head and files, the POST, and the read-back.
         // `heads` is the head each PR read sees in turn (the last one repeats); `page(n)` is page n of the file list.
         const fakeGh = (over = {}) => {
@@ -11378,7 +11382,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(post.o.env.GH_PROMPT_DISABLED, "1", "gh never prompts");
         assert.strictEqual(post.o.env.PATH, "x", "the caller's PATH is kept");
         assert.deepStrictEqual(JSON.parse(post.o.input), {
-          event: "COMMENT",
+          event: "REQUEST_CHANGES",
           body: "Two findings.",
           commit_id: sha,
           comments: [
@@ -11479,7 +11483,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         const plain = fakeGh();
         assert.strictEqual(plain.run(bare), 0, plain.errs.join(""));
         assert.deepStrictEqual(plain.spawned.map((s) => s.a[1]), ["repos/eng/ui/pulls/12", "repos/eng/ui/pulls/12/reviews"]);
-        assert.deepStrictEqual(JSON.parse(plain.posts()[0].o.input), { event: "COMMENT", body: "Two findings.", commit_id: sha });
+        assert.deepStrictEqual(JSON.parse(plain.posts()[0].o.input), { event: "REQUEST_CHANGES", body: "Two findings.", commit_id: sha });
         const plainMoved = fakeGh({ heads: ["b".repeat(40)] });
         assert.strictEqual(plainMoved.run(bare), 2);
         assert.strictEqual(plainMoved.posts().length, 0);
@@ -11487,7 +11491,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         // A github.com PR: no call names a --hostname.
         const launches = path.join(tmp, "launches.json");
         const ghe = fs.readFileSync(launches, "utf8");
-        fs.writeFileSync(launches, JSON.stringify([{ host: "github.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["COMMENT"] }]));
+        fs.writeFileSync(launches, JSON.stringify([{ host: "github.com", repo: "eng/ui", number: 12, at: Date.now(), events: ["REQUEST_CHANGES"] }]));
         try {
           const dotcom = fakeGh();
           assert.strictEqual(dotcom.run(), 0, dotcom.errs.join(""));
@@ -11986,7 +11990,7 @@ test("settings search: every section is on a real tab, every tab has a section",
           publisher: (picked, events) => { told.push([picked.map((p) => p.url), events]); return "/tmp/prd-review-publish/bin/pr-review-publish.sh"; },
         });
         assert.strictEqual(viaWrapper.ok, true);
-        assert.deepStrictEqual(told, [[prs.map((p) => p.url), ["APPROVE", "COMMENT"]]]);
+        assert.deepStrictEqual(told, [[prs.map((p) => p.url), ["APPROVE"]]]);
         assert.ok(opened.pop().includes("/tmp/prd-review-publish/bin/pr-review-publish.sh review OWNER/REPO NUMBER FILE"), "the permission names the wrapper");
 
         const terminal =await launcher.launchGroup("review", "ENG-7", prs, { ...settings, terminal: "auto" }, { openUrl });
@@ -14171,6 +14175,30 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(plugins.readInstalledPlugins(path.join(dir, "missing")), []);
     });
 
+    await atest("claude launches: a Claude review refuses an installed creatio-development older than 1.7.252 (ENG-110648)", async () => {
+      const fs = require("node:fs");
+      const launcherModule = require(path.join(__dirname, "../dist/main/main/claude-launch.js"));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prd-claude-"));
+      try {
+        const pr = { url: "https://github.com/acme/widgets/pull/7", repo: "acme/widgets", number: 7, isDraft: false, roles: ["reviewer"], host: "github.com" };
+        const settings = { enabled: true, projectsRoot: "", repoPaths: { [pr.repo]: dir }, prompts: {}, terminal: "desktop" };
+        const old = () => [{ name: "creatio-development", version: "1.7.249" }];
+        const opened = [];
+        const openUrl = async (u) => { opened.push(u); };
+        const refused = await launcherModule.launchClaude(pr, settings, { openUrl, kind: "review", plugins: old });
+        assert.strictEqual(refused.ok, false);
+        assert.match(refused.error, /needs creatio-development 1\.7\.252 or later; 1\.7\.249 is installed/);
+        const group = await launcherModule.launchGroup("review", "ENG-7", [pr], settings, { openUrl, plugins: old });
+        assert.strictEqual(group.ok, false);
+        assert.match(group.error, /1\.7\.252/);
+        assert.strictEqual(opened.length, 0, "nothing opens on a refusal");
+        const explain = await launcherModule.launchClaude(pr, settings, { openUrl, kind: "explain", plugins: old });
+        assert.strictEqual(explain.ok, true, "only a review needs the new plugin");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     test("agent plugins: a code review needs creatio-development 1.7.252 or later once it is installed (ENG-110648)", () => {
       const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-plugins-"));
       const inst = path.join(dir, "cache", "cd", "1.7.249");
@@ -15660,6 +15688,26 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         await until(() => f.agent.getState().items.some((i) => i.state === "error"));
         assert.strictEqual(f.agent.getState().items[0].headline, "The run failed");
         await until(() => f.gitCalls.some((a) => a[0] === "worktree" && a[1] === "remove"));
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent: a review on creatio-development older than 1.7.252 fails before any session starts (ENG-110648)", async () => {
+      let started = 0;
+      const f = agentFixture({
+        plugins: [{ name: "creatio-development", version: "1.7.249", installPath: "/p/cd", skills: ["creatio-code-review"] }],
+        script: (c) => {
+          started += 1;
+          setImmediate(() => c.emit("exit", 0));
+        },
+      });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().items.some((i) => i.state === "error"));
+        const item = f.agent.getState().items[0];
+        assert.match(`${item.headline} ${item.error ?? ""}`, /creatio-development 1\.7\.252 or later; 1\.7\.249 is installed/);
+        assert.strictEqual(started, 0, "no session for a review the plugin cannot finish");
       } finally {
         f.agent.stop();
       }

@@ -1222,7 +1222,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   A Claude review session submits its review through PR Dashboard&apos;s publish wrapper, since Claude Code&apos;s auto
                   mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself; Claude Desktop and
                   Review all need this rule in <code>permissions.allow</code> of <code>{publishRule.file}</code>. Saving with Claude
-                  launches on adds it, since an answer you give a review session goes out through the wrapper. Turning off Claude launches removes it.
+                  launches and a publication switch on adds it. Turning off Claude launches or both publication switches removes it. An event you choose in a session (a needs-check answer) is not covered by it: Claude Code asks you to approve that post.
                   <span className="mt-1 flex flex-wrap items-center gap-2">
                     {publishRule.state === "present" && (
                       <span className="text-emerald-700 dark:text-emerald-400">✓ In your Claude settings.</span>

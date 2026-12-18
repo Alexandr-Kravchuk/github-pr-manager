@@ -244,7 +244,9 @@ Three layers:
   (`autoCommentReviews`) is retired (`RETIRED_SETTINGS_FIELDS`). A review needs
   creatio-development 1.7.252 or later once it is installed
   (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
-  PR agent fails such a run with the reason. Your own PRs and drafts carry
+  PR agent fails such a run before a session starts, and a Claude Review or
+  Review all launch is refused with the reason (Codex runs its own skill and
+  is not checked). Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
   (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
@@ -258,7 +260,7 @@ Three layers:
   reporting or publishing. If it moved, a single review or Claude group
   review checks the new head again. Publication is bound to the verified SHA with `commit_id`
   and skips duplicate reviews on that head. A Claude session posts that
-  review through the app's publish wrapper (every switch off too), never a
+  review through the app's publish wrapper while either switch is on, never a
   raw `gh api` call: on clio-knowledge#388 Claude Code's auto mode refused
   `gh api -X POST …/reviews` with no reason, and no allow rule can pin a
   `gh api` call down. The wrapper (`main/review-publish.ts`, run as
@@ -271,7 +273,9 @@ Three layers:
   allows that path for good. Every launch rewrites it and adds the launched
   PRs to `launches.json` beside it, each with the events its switches allow
   (`consentedEvents`: APPROVE and REQUEST_CHANGES behind their switches,
-  COMMENT always — it goes out only when the user picks it in the session). It takes only `review OWNER/REPO NUMBER FILE`, only
+  never COMMENT — the allow rule asks no one, so an event the user picks in
+  the session, a needs-check COMMENT included, goes out as a plain `gh api`
+  call that Claude Code asks the user to approve). It takes only `review OWNER/REPO NUMBER FILE`, only
   for a PR launched in the last day (`LAUNCH_TTL_MS`, checked by the wrapper
   itself), only with a `commit_id` and an event that PR's latest launch
   allowed and that the switches still allow — the wrapper reads
@@ -313,12 +317,12 @@ Three layers:
   any number of values, so with a space the prompt after it was read as a
   second rule and the session started without one); a Claude Desktop link carries no
   permissions, so Review all and Desktop launches need it in the user's
-  `permissions.allow`. A Save with Claude launches on writes it into
+  `permissions.allow`. A Save with Claude launches and a publication switch on writes it into
   `<Claude config dir>/settings.json` (`main/claude-allow-rule.ts`) once —
   `ruleActionOnSave` reads the rule the app last added from
   `userData/claude-allow-rule.json`, so Approve being on by default still gets
   it on the first Save, and a rule the user took out by hand stays out — and
-  one that turns Claude launches off takes it out:
+  one that turns Claude launches or both publication switches off takes it out:
   that rule only, at every root the
   wrapper may live in, other keys and the file's layout kept, a file that is
   not a JSON object left alone and reported (never with the parser's message,
