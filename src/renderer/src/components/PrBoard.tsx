@@ -4,6 +4,7 @@ import { useContext, useEffect, useState, type FormEvent, type ReactNode } from 
 import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner } from "../../../shared/agent-explain";
 import { agentSummary, dollars, queueOrder, todayKey, type QueueBlock } from "../../../shared/agent-view";
 import { SETTING_FOCUS_KEY } from "../setting-focus";
+import type { AgentBoundKey } from "../../../shared/agent-defaults";
 // Node-free too: a held write is worded once, for the card and the publish refusal alike.
 import { heldLabel, type HeldWrite, type PublishSummary } from "../../../shared/agent-publish";
 import { inlineParts, shortWhere } from "../../../shared/approval-feedback";
@@ -255,13 +256,15 @@ function SetAside({ list, run, onOpen }: { list: BoardEntry[]; run: Run; onOpen:
 
 const SETTINGS_TAB_KEY = "prd:settings-tab:v1";
 
-/** Which Limits field holds the queue for each kind of hold (paused has no field: Resume is its button). */
-const LIMIT_FOR_BLOCK: Record<Exclude<QueueBlock, "paused">, string> = { usage: "usageCap", quiet: "quietHours", daily: "perDay", budget: "costPerDay" };
-const LIMIT_LABEL: Record<Exclude<QueueBlock, "paused">, string> = {
-  usage: "Start nothing past Claude usage",
-  quiet: "Quiet hours",
-  daily: "Runs per day",
-  budget: "Daily budget at API prices",
+/**
+ * The Limits field that holds the queue, per kind of hold (paused has none: Resume is its button) —
+ * one table for the field AgentSettings marks with `data-setting`, its label there and the button's words.
+ */
+const HOLD_LIMIT: Record<Exclude<QueueBlock, "paused">, { field: AgentBoundKey | "quietHours"; label: string; button: string }> = {
+  usage: { field: "usageCap", label: "Start nothing past Claude usage", button: "Change usage cap" },
+  quiet: { field: "quietHours", label: "Quiet hours", button: "Change quiet hours" },
+  daily: { field: "perDay", label: "Runs per day", button: "Change runs per day" },
+  budget: { field: "costPerDay", label: "Daily budget at API prices", button: "Change daily budget" },
 };
 
 /**
@@ -295,7 +298,7 @@ function HoldBanner({ state, run, onOpenSettings }: { state: AgentState; run: Ru
     if (!sum.block || sum.block === "paused") return;
     localStorage.setItem(SETTINGS_TAB_KEY, "agent");
     // The one limit that holds the queue: Settings scrolls to it and lights it up.
-    localStorage.setItem(SETTING_FOCUS_KEY, LIMIT_FOR_BLOCK[sum.block]);
+    localStorage.setItem(SETTING_FOCUS_KEY, HOLD_LIMIT[sum.block].field);
     onOpenSettings?.();
   };
   return (
@@ -327,8 +330,8 @@ function HoldBanner({ state, run, onOpenSettings }: { state: AgentState; run: Ru
           </button>
         )}
         {sum.block !== "paused" && onOpenSettings && (
-          <button type="button" className={BTN} onClick={toLimits} title={`Settings › Agent › Limits › ${LIMIT_LABEL[sum.block]}`}>
-            {sum.block === "usage" ? "Change usage cap" : sum.block === "quiet" ? "Change quiet hours" : sum.block === "daily" ? "Change runs per day" : "Change daily budget"}
+          <button type="button" className={BTN} onClick={toLimits} title={`Settings › Agent › Limits › ${HOLD_LIMIT[sum.block].label}`}>
+            {HOLD_LIMIT[sum.block].button}
           </button>
         )}
       </div>
