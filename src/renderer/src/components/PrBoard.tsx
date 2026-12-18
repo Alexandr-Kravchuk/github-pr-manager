@@ -97,6 +97,8 @@ export function PrBoard({
     if (stale.length > 0) setMarked((m) => Object.fromEntries(Object.entries(m).filter(([id]) => !stale.includes(id))));
   }, [all, marked]);
 
+  const wide = useWideBoard();
+  const stickyTop = useStickyTop(wide);
   if (!state) {
     return <div className="rounded-lg border border-line bg-surface/40 p-8 text-center text-sm text-fg-subtle">The PR agent isn&apos;t available here.</div>;
   }
@@ -123,9 +125,16 @@ export function PrBoard({
   const others = entries.filter((e) => e.owner === "others");
   const done = entries.filter((e) => e.owner === "done");
 
+  // Two columns only while the agent's side has something to show: an empty column would only take width from Your turn.
+  const split = wide && (agent.length > 0 || (state.enabled && agentSummary(state).block !== null));
+  const banner = <HoldBanner state={state} run={run} onOpenSettings={onOpenSettings} />;
+  const agentSection = (
+    <StatusSection title="The agent is on it" hint="nothing to do — the result comes up in Your turn" list={agent} state={state} first={first} run={run} onOpen={open} compact={split} />
+  );
+
   return (
-    <div className="mx-auto max-w-4xl space-y-7 pb-10">
-      <HoldBanner state={state} run={run} onOpenSettings={onOpenSettings} />
+    <div className={cn("mx-auto space-y-7 pb-10", split ? "max-w-[96rem]" : "max-w-4xl")}>
+      {!split && banner}
       <Overview
         state={state}
         yours={yours.length}
@@ -139,31 +148,72 @@ export function PrBoard({
         run={run}
       />
 
-      {yours.length > 0 && (
-        <section aria-label="Your turn" className="space-y-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">Your turn</h2>
-          {yours.map((e, i) => (
-            <Decision key={e.prId} e={e} n={i + 1} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
-          ))}
-        </section>
-      )}
+      <div className={cn(split && "grid grid-cols-[minmax(0,1fr)_26rem] items-start gap-6")}>
+        <div className="min-w-0 space-y-7">
+          {yours.length > 0 && (
+            <section aria-label="Your turn" className="space-y-4">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">Your turn</h2>
+              {yours.map((e, i) => (
+                <Decision key={e.prId} e={e} n={i + 1} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
+              ))}
+            </section>
+          )}
 
-      <StatusSection title="The agent is on it" hint="nothing to do — the result comes up in Your turn" list={agent} state={state} first={first} run={run} onOpen={open} />
-      <StatusSection title="Waiting on others" hint="nothing to do — the agent picks it up again when they answer" list={others} state={state} first={first} run={run} onOpen={open} />
-      <StatusSection
-        title="Done today"
-        hint=""
-        list={done}
-        state={state}
-        first={first}
-        run={run}
-        onOpen={open}
-        aside={earlier > 0 ? <span className="text-xs font-normal text-fg-subtle" title="Your approvals from earlier days: their PRs wait on others now">+{earlier} approved earlier</span> : null}
-      />
+          {!split && agentSection}
+          <StatusSection title="Waiting on others" hint="nothing to do — the agent picks it up again when they answer" list={others} state={state} first={first} run={run} onOpen={open} />
+          <StatusSection
+            title="Done today"
+            hint=""
+            list={done}
+            state={state}
+            first={first}
+            run={run}
+            onOpen={open}
+            aside={earlier > 0 ? <span className="text-xs font-normal text-fg-subtle" title="Your approvals from earlier days: their PRs wait on others now">+{earlier} approved earlier</span> : null}
+          />
 
-      <SetAside list={aside} run={run} onOpen={open} />
+          <SetAside list={aside} run={run} onOpen={open} />
+        </div>
+        {split && (
+          <aside aria-label="The agent's work" className="sticky space-y-4 self-start overflow-y-auto pb-4" style={{ top: stickyTop, maxHeight: `calc(100vh - ${stickyTop}px)` }}>
+            {banner}
+            {agentSection}
+          </aside>
+        )}
+      </div>
     </div>
   );
+}
+
+/** Wide enough for Your turn and the agent's work side by side; a narrower window keeps one column. */
+const WIDE_BOARD = "(min-width: 1400px)";
+
+function useWideBoard(): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_BOARD).matches ?? false);
+  useEffect(() => {
+    const mq = window.matchMedia?.(WIDE_BOARD);
+    if (!mq) return;
+    const on = () => setWide(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
+
+/** The sticky page header's height, so the agent column sticks just under it (the header wraps on narrower windows). */
+function useStickyTop(enabled: boolean): number {
+  const [top, setTop] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const header = document.querySelector<HTMLElement>("header.sticky");
+    if (!header) return;
+    const measure = () => setTop(header.getBoundingClientRect().height + 8);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(header);
+    return () => ro.disconnect();
+  }, [enabled]);
+  return top;
 }
 
 /**
@@ -820,6 +870,7 @@ function StatusSection({
   run,
   onOpen,
   aside,
+  compact = false,
 }: {
   title: string;
   hint: string;
@@ -829,6 +880,8 @@ function StatusSection({
   run: Run;
   onOpen: (e: BoardEntry) => void;
   aside?: ReactNode;
+  /** A narrow column: no lane label, the row's second line not indented under the title. */
+  compact?: boolean;
 }) {
   if (list.length === 0 && !aside) return null;
   return (
@@ -842,7 +895,7 @@ function StatusSection({
       {list.length > 0 && (
         <ul className="mt-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
           {list.map((e) => (
-            <StatusRow key={e.prId} e={e} state={state} first={first} run={run} onOpen={() => onOpen(e)} />
+            <StatusRow key={e.prId} e={e} state={state} first={first} run={run} onOpen={() => onOpen(e)} compact={compact} />
           ))}
         </ul>
       )}
@@ -850,7 +903,7 @@ function StatusSection({
   );
 }
 
-function StatusRow({ e, state, first, run, onOpen }: { e: BoardEntry; state: AgentState; first: string | null; run: Run; onOpen: () => void }) {
+function StatusRow({ e, state, first, run, onOpen, compact = false }: { e: BoardEntry; state: AgentState; first: string | null; run: Run; onOpen: () => void; compact?: boolean }) {
   const { openCompanion } = useContext(AgentContext);
   const [more, setMore] = useState(false);
   const tone = OWNER_TONE[e.owner];
@@ -874,17 +927,20 @@ function StatusRow({ e, state, first, run, onOpen }: { e: BoardEntry; state: Age
   if (item?.state === "working" && state.headerChip) extra.push({ label: "Watch", does: "The plan, the log, and a note to the agent.", act: undefined });
   if (item?.state === "queued" && first && first !== item.runId) extra.push({ label: "Run it next", does: "Puts it at the front of the line.", act: { type: "moveQueued", runId: item.runId, before: first } });
   const choices = [...extra, ...e.choices];
+  const title = (
+    <button type="button" onClick={onOpen} className={cn("min-w-0 text-left text-sm text-fg hover:underline", compact ? "line-clamp-2" : "flex-1 truncate")} title={e.title}>
+      <span className="text-fg-subtle">#{e.number}</span> {e.title}
+    </button>
+  );
   return (
     <li data-run-id={item?.runId} data-pr-id={e.prId} className="px-4 py-2.5">
       <div className="flex items-center gap-3">
         <span aria-hidden className={cn("size-2 shrink-0 rounded-full", tone.dot)} />
-        <span className={cn("w-24 shrink-0 truncate text-xs font-medium", tone.text)} title={who}>
+        <span className={cn("shrink-0 truncate text-xs font-medium", compact ? "min-w-0 flex-1" : "w-24", tone.text)} title={who}>
           {who}
         </span>
-        <button type="button" onClick={onOpen} className="min-w-0 flex-1 truncate text-left text-sm text-fg hover:underline" title={e.title}>
-          <span className="text-fg-subtle">#{e.number}</span> {e.title}
-        </button>
-        <span className="hidden shrink-0 text-[11px] text-fg-subtle sm:inline">{e.laneLabel}</span>
+        {!compact && title}
+        {!compact && <span className="hidden shrink-0 text-[11px] text-fg-subtle sm:inline">{e.laneLabel}</span>}
         <span className="shrink-0 text-xs text-fg-subtle" title={new Date(e.since).toLocaleString()}>
           {relativeTime(e.since)}
         </span>
@@ -894,12 +950,13 @@ function StatusRow({ e, state, first, run, onOpen }: { e: BoardEntry; state: Age
           </button>
         )}
       </div>
-      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-[8.25rem] text-xs text-fg-muted max-sm:pl-5">
+      {compact && <div className="mt-0.5 pl-5">{title}</div>}
+      <div className={cn("mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-fg-muted", compact ? "pl-5" : "pl-[8.25rem] max-sm:pl-5")}>
         <span className="min-w-0">{e.now}</span>
         <RunProgress e={e} />
       </div>
       {more && (
-        <div className="mt-2 space-y-2 pl-[8.25rem] max-sm:pl-5">
+        <div className={cn("mt-2 space-y-2", compact ? "pl-5" : "pl-[8.25rem] max-sm:pl-5")}>
           {e.next && <p className="text-xs text-fg-subtle">Then: {e.next}</p>}
           {e.progress?.activity && <p className="truncate font-mono text-[11px] text-fg-subtle">{e.progress.activity}</p>}
           {choices.length > 0 && (
