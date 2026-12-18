@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   claudeDesktopUrl,
   consentedEvents,
+  mayPublishReviews,
   codexAppUrl,
   codexGroupReviewInstructions,
   normalizeRemote,
@@ -13,7 +14,6 @@ import {
   launchProgram,
   pickClaudeLaunch,
   publishAllowRule,
-  publishesReviews,
   type ClaudeLaunchKind,
   posixLaunchCommand,
   prRemoteKey,
@@ -371,7 +371,7 @@ export async function launchClaude(
   }
   const kind = opts.kind ?? pickClaudeLaunch(pr, opts);
   const consent = reviewConsentFor([pr], settings);
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.([pr], consentedEvents(consent)) ?? null) : null;
+  const wrapper = kind === "review" && mayPublishReviews([pr]) ? (opts.publisher?.([pr], consentedEvents(consent)) ?? null) : null;
   const prompt = renderClaudePrompt(settings.prompts, kind, pr, consent, wrapper);
   const error = await startSession(
     dir,
@@ -527,7 +527,7 @@ export async function launchGroup(
   const consent = reviewConsentFor(prs, settings);
   // Review all runs in Claude Desktop only, so the nested sessions take the
   // wrapper's allow rule from the user's settings.
-  const wrapper = kind === "review" && publishesReviews(consent) ? (opts.publisher?.(prs, consentedEvents(consent)) ?? null) : null;
+  const wrapper = kind === "review" && mayPublishReviews(prs) ? (opts.publisher?.(prs, consentedEvents(consent)) ?? null) : null;
   const prompt = renderGroupPrompt(settings.prompts, kind, key, prs, folders, consent, wrapper);
   const error = await startSession(dir, prompt, settings, opts.openUrl);
   return error ? { ok: false, error } : { ok: true, count: prs.length, dir };

@@ -1199,7 +1199,8 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
               <legend className={labelCls}>Automatic review publication</legend>
               <p className="text-xs text-fg-faint">
                 Applies to new Claude and Codex review sessions started here and to automatic verdicts from the PR Agent. Posts under your GitHub account.
-                The PR Agent uses the approval and change-request switches.
+                The PR Agent uses the same switches. A verdict the review leaves open (needs-check) is a question to you in the
+                session, never posted on its own.
               </p>
               {([
                 ["autoApproveReviews", "Automatically approve"],
@@ -1216,27 +1217,12 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                   {label}
                 </label>
               ))}
-              <label className="flex items-start gap-3 text-sm text-fg-secondary">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={claude.autoCommentReviews}
-                  onChange={(e) => setClaude((prev) => ({ ...prev, autoCommentReviews: e.target.checked }))}
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-sky-500"
-                />
-                <span>
-                  Automatically post review comments with inline findings
-                  <span className="block text-xs text-fg-faint">
-                    Applies to Claude, Codex, and Review all when the verdict cannot be published as an approval or change request.
-                  </span>
-                </span>
-              </label>
               {canInstallPublishAllowRule(claude) && publishRule?.rule && (
                 <div className="text-xs text-fg-faint" data-publish-rule={publishRule.state}>
                   A Claude review session submits its review through PR Dashboard&apos;s publish wrapper, since Claude Code&apos;s auto
                   mode refuses a plain <code>gh api</code> call. A terminal launch allows the wrapper by itself; Claude Desktop and
                   Review all need this rule in <code>permissions.allow</code> of <code>{publishRule.file}</code>. Saving with Claude
-                  launches and a publication switch on adds it. Turning off Claude launches or all publication switches removes it.
+                  launches on adds it, since an answer you give a review session goes out through the wrapper. Turning off Claude launches removes it.
                   <span className="mt-1 flex flex-wrap items-center gap-2">
                     {publishRule.state === "present" && (
                       <span className="text-emerald-700 dark:text-emerald-400">✓ In your Claude settings.</span>

@@ -13,6 +13,8 @@ export interface InstalledPlugin {
   /** "creatio-development" — the part before "@marketplace". */
   name: string;
   installPath: string;
+  /** The installed version, as `installed_plugins.json` records it; absent when it names none. */
+  version?: string;
   /** Skill folder names under `<installPath>/skills`. */
   skills: string[];
 }
@@ -36,7 +38,7 @@ export function readInstalledPlugins(configDir = claudeConfigDir()): InstalledPl
     if (!Array.isArray(entries)) continue;
     const entry = entries.find(
       (e) => typeof e === "object" && e !== null && typeof (e as { installPath?: unknown }).installPath === "string",
-    ) as { installPath: string } | undefined;
+    ) as { installPath: string; version?: unknown } | undefined;
     if (!entry) continue;
     let skills: string[] = [];
     try {
@@ -47,9 +49,45 @@ export function readInstalledPlugins(configDir = claudeConfigDir()): InstalledPl
     } catch {
       // A plugin without skills (hooks or MCP only) — nothing for a prompt to name.
     }
-    out.push({ name: id.split("@")[0], installPath: entry.installPath, skills });
+    out.push({ name: id.split("@")[0], installPath: entry.installPath, ...(typeof entry.version === "string" ? { version: entry.version } : {}), skills });
   }
   return out;
+}
+
+/**
+ * The oldest creatio-development whose code review owns its verdict end to end
+ * (ENG-110648): a lenient re-review may approve under `strictApprove`, and
+ * `strictVerdict: needs-check` ends in the skill's own question to the user.
+ * PR Dashboard no longer restates those rules, so an older plugin would leave
+ * a review with no verdict and no next step.
+ */
+export const MIN_REVIEW_PLUGIN = { name: "creatio-development", version: "1.7.252" } as const;
+
+/** -1, 0 or 1 for two dotted numeric versions; a part that is not a number reads as 0. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((x) => Number.parseInt(x, 10) || 0);
+  const pb = b.split(".").map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Why a code review cannot start with these plugins, or null: creatio-development
+ * installed in a version older than `MIN_REVIEW_PLUGIN`. Not installed, or an
+ * install the registry names no version for (a local `--plugin-dir` build), is
+ * left to the session, as for any prompt's skill.
+ */
+export function reviewPluginError(plugins: ReadonlyArray<Pick<InstalledPlugin, "name" | "version">>): string | null {
+  const { name, version } = MIN_REVIEW_PLUGIN;
+  const found = plugins.find((p) => p.name === name);
+  if (!found) return null;
+  if (found.version && compareVersions(found.version, version) < 0) {
+    return `The code review needs ${name} ${version} or later; ${found.version} is installed. Update the plugin, then start the review again.`;
+  }
+  return null;
 }
 
 /**

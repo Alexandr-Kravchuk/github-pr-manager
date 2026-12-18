@@ -129,8 +129,12 @@ export const GROUP_PROMPT_KEY: Record<GroupLaunchKind, "explainGroup" | "reviewG
 const NO_REVIEW_PUBLICATION: ReviewPublicationConsent = {
   autoApproveReviews: false,
   autoRequestChangesReviews: false,
-  autoCommentReviews: false,
 };
+
+/** Whether a review of these PRs may post anything at all: none is a draft or your own. */
+export function mayPublishReviews(prs: readonly Pick<PullRequest, "isDraft" | "roles">[]): boolean {
+  return prs.every((pr) => !pr.isDraft && !pr.roles.includes("author"));
+}
 
 /**
  * The publication permission a launch may carry for these PRs: none when any
@@ -142,67 +146,30 @@ export function reviewConsentFor(
   prs: readonly Pick<PullRequest, "isDraft" | "roles">[],
   consent: ReviewPublicationConsent,
 ): ReviewPublicationConsent {
-  const eligible = prs.every((pr) => !pr.isDraft && !pr.roles.includes("author"));
-  return eligible
+  return mayPublishReviews(prs)
     ? {
         autoApproveReviews: consent.autoApproveReviews,
         autoRequestChangesReviews: consent.autoRequestChangesReviews,
-        autoCommentReviews: consent.autoCommentReviews,
       }
     : NO_REVIEW_PUBLICATION;
 }
 
 /**
- * The review workflow posts its own verdict — an APPROVE even over a
- * low-confidence Major ("approve (minor issues)") — unless it runs dry, so the
- * session reviews dry and posts the verdict itself, by the rules that follow.
- * Spelled as two steps: "dryRun, posts nothing" next to rules on what to post
- * read as a contradiction to people and models alike.
- *
- * Step 1 depends on the PR. A dry run on a PR you already reviewed is the
- * workflow's lenient re-review — your old threads and a Blocker hunt in the
- * changes since — which the rules below never let approve: on clio-knowledge
- * #388 a whole round went by with nothing it could publish. There the session
- * runs a chat review instead (`{ pr, strictApprove: true }`, no dryRun, no
- * publish): the workflow reads the whole diff from scratch and also posts
- * nothing itself. Worded without braces: a launch prompt crosses cmd.exe and
- * the tests hold it to no unfilled placeholder.
- *
- * The chat step names the two arguments it passes and never the ones it
- * leaves out. The workflow relays this prompt to each of its agents as the
- * user's own word, which wins over the agent's task, while its preflight
- * request for a chat review carries dryRun: true internally. A step that said
- * "neither dryRun nor publish" made the preflight agent refuse that request
- * (package-store#1, 2026-12-09).
+ * The review runs dry and the session publishes: the workflow computes the
+ * verdict (its `strictVerdict` — the skill owns those rules, ENG-110648), and
+ * what goes to the PR is the user's permission, said in this prompt. Spelled
+ * as two steps: "dryRun, posts nothing" next to rules on what to post read as
+ * a contradiction to people and models alike. A PR you already reviewed gets
+ * the same step: the workflow's lenient re-review may approve since
+ * creatio-development 1.7.252, so it needs no full chat review in its place.
+ * Review all puts Step 1 on each PR's own prompt in `{prompts}`.
  */
 const REVIEW_STEP_DRY_RUN =
   "Step 1, the review: run the review workflow with dryRun: true. The workflow only computes the review and posts nothing " +
   "on its own — no review, no comment, no status comment.";
 
-const REVIEW_STEP_CHAT =
-  "Step 1, the review: I already reviewed this PR, so run the review workflow as a chat review with exactly two " +
-  "arguments, pr and strictApprove: true. The chat review reads the whole diff from scratch and posts nothing on its " +
-  "own — no review, no comment, no status comment.";
-
 const REVIEW_STEP_PUBLISH =
-  "Step 2, the publication: what goes to the PR after that is your own decision, made by the rules in this prompt.";
-
-type ReviewedPr = Partial<Pick<PullRequest, "roles" | "viewerHasReviewed">>;
-
-/**
- * Whether you already submitted a review on the PR — any review, a plain
- * Comment included, since the workflow's re-review starts on any of them:
- * `viewerHasReviewed` sees only approvals and change requests, the `reviewed`
- * role (GitHub's `reviewed-by:@me`) sees a Comment too.
- */
-export function hasMyReview(pr: ReviewedPr): boolean {
-  return pr.viewerHasReviewed === true || (pr.roles ?? []).includes("reviewed");
-}
-
-/** The review step for this PR: a full chat review once you reviewed it, a dry run before. */
-export function reviewStepFor(pr: ReviewedPr): string {
-  return hasMyReview(pr) ? REVIEW_STEP_CHAT : REVIEW_STEP_DRY_RUN;
-}
+  "Step 2, the publication: what goes to the PR after that is decided by the rules in this prompt.";
 
 const VERIFY_REVIEW_HEAD =
   "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
@@ -217,26 +184,26 @@ const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
   "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
 
-/** Whether any publication switch lets a launched review post its verdict. */
-export function publishesReviews(consent: ReviewPublicationConsent): boolean {
-  return consent.autoApproveReviews || consent.autoRequestChangesReviews || consent.autoCommentReviews;
-}
-
-/** The global Bash rule is for review sessions launched through Claude. */
+/**
+ * The global Bash rule is for review sessions launched through Claude: every
+ * such session may need the wrapper, since a needs-check answer the user picks
+ * in the session (a COMMENT, an approve, a change request) goes out through it.
+ */
 export function canInstallPublishAllowRule(claude: ClaudeSettings): boolean {
-  return claude.enabled && publishesReviews(claude);
+  return claude.enabled;
 }
 
 /**
- * The review events a launch's switches allow the session to post — and so
- * the only ones the publish wrapper takes for its PRs. A COMMENT needs the
- * inline-comments switch: without it other verdicts stay in chat.
+ * The review events the publish wrapper takes for a launch's PRs: APPROVE and
+ * REQUEST_CHANGES behind their switches, and always COMMENT — a COMMENT is
+ * posted only when the user chose it in the session (the review skill's
+ * needs-check question, "Ask the author"), never as a verdict of its own.
  */
 export function consentedEvents(consent: ReviewPublicationConsent): Array<"APPROVE" | "REQUEST_CHANGES" | "COMMENT"> {
   return [
     ...(consent.autoApproveReviews ? (["APPROVE"] as const) : []),
     ...(consent.autoRequestChangesReviews ? (["REQUEST_CHANGES"] as const) : []),
-    ...(consent.autoCommentReviews ? (["COMMENT"] as const) : []),
+    "COMMENT",
   ];
 }
 
@@ -271,45 +238,32 @@ function publishThroughWrapper(wrapperPath: string): string {
   );
 }
 
-/** Explicit publication permission from saved user settings, shared by both launchers. */
+/**
+ * Explicit publication permission from saved user settings, shared by both
+ * launchers. Only what the review skill cannot know: which events the user
+ * lets the session post unasked, the head pin and the wrapper. The verdict is
+ * the review's own strict verdict; its rules, and the question a
+ * `needs-check` verdict ends in, are the skill's (ENG-110648).
+ */
 function reviewPublicationInstruction(
   consent: ReviewPublicationConsent,
   reviewInstruction: string,
   headInstruction = RECHECK_REVIEW_HEAD,
   wrapperPath: string | null = null,
+  askWho = "ask me in this session",
 ): string {
   const allowed: string[] = [];
-  if (consent.autoApproveReviews) allowed.push("APPROVE for an eligible approve verdict");
-  if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES for a request-changes verdict");
-  if (consent.autoCommentReviews) allowed.push("COMMENT with inline findings for other verdicts");
+  if (consent.autoApproveReviews) allowed.push("APPROVE when the strict verdict is approve");
+  if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES when the strict verdict is request-changes");
   const review = reviewInstruction + " " + headInstruction;
-  if (allowed.length === 0) {
-    return review + " Report in chat. The user has disabled automatic GitHub review publication. " +
-      "Wait for explicit permission in this session before posting.";
-  }
-  return "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". " + review +
-    " Decide the verdict yourself, even if the review suggests approve (minor issues). " +
-    "Follow explicit chat-only instructions, review policy and tool permissions. " +
-    (consent.autoApproveReviews
-      ? "An approve verdict is eligible only with no Blocker and no Major of any confidence. " +
-        "A re-review that only rechecks earlier threads and hunts Blockers in the changes since the last review " +
-        "(the Claude workflow reports it as reviewMode lenient) is not an eligible approve verdict, " +
-        "even with no findings: name that in the report and offer a full review. "
-      : "") +
-    (consent.autoRequestChangesReviews
-      ? "A request-changes verdict needs a Blocker or a high-confidence Major. A low-confidence Major counts only once it is checked " +
-        "against the code, on a stand or by a test. If another finding justifies REQUEST_CHANGES, leave unchecked low-confidence Majors " +
-        "out of the published review and ask about them as questions in chat. "
-      : "") +
-    (consent.autoApproveReviews || consent.autoRequestChangesReviews
-      ? "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note. " +
-        "It does not block an otherwise eligible, authorized APPROVE or REQUEST_CHANGES. "
-      : "") +
-    "If the verdict is an authorized, eligible APPROVE or REQUEST_CHANGES, submit one formal review with that event. " +
-    (consent.autoCommentReviews
-      ? "Otherwise publish one COMMENT review with a non-empty verdict summary. Put each Blocker and Major on its line as an inline comment, " +
-        "and ask each unchecked low-confidence Major as a question. "
-      : "Keep other verdicts in chat. ") +
+  const granted = allowed.length > 0
+    ? "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". "
+    : "The user has disabled automatic GitHub review publication in PR Dashboard Settings. ";
+  return granted + review + " " +
+    "Publish the event that matches the review's strict verdict (strictVerdict) when it is authorized above; do not decide another verdict. " +
+    "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + askWho +
+    " what to do, as the review skill says for needs-check, and post only what is chosen there. " +
+    "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note; it does not block an authorized event. " +
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +
     "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
     (wrapperPath ? publishThroughWrapper(wrapperPath) : "") +
@@ -318,7 +272,7 @@ function reviewPublicationInstruction(
 
 /** Group subagents share the single-review publication rules and report a moved head to the parent. */
 export function codexGroupReviewInstructions(consent: ReviewPublicationConsent): string {
-  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD);
+  return reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW, STOP_ON_MOVED_REVIEW_HEAD, null, "report the open question to the parent session, which asks the user");
 }
 
 /**
@@ -513,7 +467,7 @@ export function renderGroupPrompt(
   prompts: Partial<Record<ClaudePromptKey, string>>,
   kind: GroupLaunchKind,
   key: string,
-  prs: readonly (Pick<PullRequest, "url"> & ReviewedPr)[],
+  prs: readonly Pick<PullRequest, "url">[],
   folders: readonly (string | null)[] = [],
   consent = NO_REVIEW_PUBLICATION,
   wrapperPath: string | null = null,
@@ -523,8 +477,8 @@ export function renderGroupPrompt(
   const fill = (text: string, token: string, value: string) => text.split(token).join(value);
   let filled = template;
   if (kind === "review") {
-    // Step 1 differs per PR, so it rides on each PR's own prompt in
-    // {prompts}; a custom template without {prompts} keeps the dry run.
+    // Step 1 rides on each PR's own prompt in {prompts}; a custom template
+    // without {prompts} keeps it here.
     const perPr = template.includes("{prompts}");
     const permission = reviewPublicationInstruction(
       consent,
@@ -543,7 +497,7 @@ export function renderGroupPrompt(
     filled,
     "{prompts}",
     prs
-      .map((p, i) => `${i + 1}) ${folders[i] ? `in ${folders[i]}: ` : ""}${renderClaudePrompt(prompts, "review", p)} ${reviewStepFor(p)}`)
+      .map((p, i) => `${i + 1}) ${folders[i] ? `in ${folders[i]}: ` : ""}${renderClaudePrompt(prompts, "review", p)} ${REVIEW_STEP_DRY_RUN}`)
       .join(" "),
   );
   return `${groupMarker(kind, key)} ${filled}`;
@@ -588,7 +542,6 @@ export const DEFAULT_CLAUDE_SETTINGS: ClaudeSettings = {
   // review by default before the switch existed, and a launch is yours to send.
   autoApproveReviews: true,
   autoRequestChangesReviews: false,
-  autoCommentReviews: false,
 };
 
 export const CLAUDE_LAUNCH_LABEL: Record<ClaudeLaunchKind, string> = {
@@ -626,7 +579,7 @@ export function pickClaudeLaunch(pr: LaunchPr, opts: { trackComments: boolean })
 export function renderClaudePrompt(
   prompts: Partial<Record<ClaudePromptKey, string>>,
   kind: ClaudeLaunchKind,
-  pr: Pick<PullRequest, "url"> & ReviewedPr,
+  pr: Pick<PullRequest, "url">,
   consent?: ReviewPublicationConsent,
   wrapperPath: string | null = null,
 ): string {
@@ -635,7 +588,7 @@ export function renderClaudePrompt(
   if (!consent) return prompt;
   if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
   if (kind === "review") {
-    return prompt + " " + reviewPublicationInstruction(consent, reviewStepFor(pr) + " " + REVIEW_STEP_PUBLISH, RECHECK_REVIEW_HEAD, wrapperPath);
+    return prompt + " " + reviewPublicationInstruction(consent, REVIEW_STEP_DRY_RUN + " " + REVIEW_STEP_PUBLISH, RECHECK_REVIEW_HEAD, wrapperPath);
   }
   return prompt;
 }

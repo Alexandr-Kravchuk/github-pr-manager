@@ -267,8 +267,11 @@ export function readApproval(body: string | undefined): ApprovalReading {
   if (raw.includes(CREATIO_REVIEW_MARKER)) {
     // Its findings go out as list items, but nothing makes an item name its
     // severity: every list item is a point, folded ones too. Clean only with no
-    // item at all and a sign of no finding — a lenient round, which raises
-    // only Blockers and never approves with one, or its own "no findings".
+    // item at all and a sign of no finding — a lenient round (`mode=lenient`,
+    // the result's reviewMode, written by the workflow's code), which approves
+    // only with my earlier threads resolved and no Blocker in the new code, or
+    // its own "no findings". The body carries no strictVerdict: GitHub keeps
+    // only the text, so the meta line is the one result field to read here.
     // Its folded "Review notes" say how the review ran, so they are no items —
     // nor its words: "1 low-confidence Major(s) dismissed by the verifier"
     // there is a Major it did NOT raise (creatio-ui#4729).
