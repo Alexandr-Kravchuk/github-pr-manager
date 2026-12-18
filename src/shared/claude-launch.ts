@@ -182,7 +182,10 @@ const STOP_ON_MOVED_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
 
 const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
-  "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review.";
+  "Do not invoke the Claude Code Workflow or post a review, comment, or status comment during the review. " +
+  // Codex's skill is not version-checked and may report no strictVerdict: then the verdict comes from its findings, never its decision line.
+  "If the skill reports no strictVerdict, it is approve only with no Blocker and no Major of any confidence, " +
+  "request-changes with a Blocker or a Major not marked low-confidence, and needs-check otherwise.";
 
 /** Whether any publication switch lets a launched review post its verdict unasked. */
 export function publishesReviews(consent: ReviewPublicationConsent): boolean {

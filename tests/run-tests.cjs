@@ -11790,7 +11790,9 @@ test("settings search: every section is on a real tab, every tab has a section",
               assert.match(prompt, /Publish the event that matches the review's strict verdict \(strictVerdict\) when it is authorized above; do not decide another verdict\./);
               assert.match(prompt, /For needs-check, or a verdict the user has not authorized, post nothing on your own: ask me in this session what to do, as the review skill says for needs-check/);
               assert.match(prompt, /once every answer is in post the one event the skill builds from them/);
-              assert.doesNotMatch(prompt, /no Blocker and no Major of any confidence|low-confidence Major|reviewMode lenient|COMMENT with inline findings/);
+              // Codex's skill is not version-checked, so its prompt keeps the one fallback for a missing strictVerdict.
+              if (kind === "review") assert.doesNotMatch(prompt, /no Blocker and no Major of any confidence|low-confidence Major|reviewMode lenient|COMMENT with inline findings/);
+              else assert.doesNotMatch(prompt, /reviewMode lenient|COMMENT with inline findings/);
               assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
               if (kind === "codexReview") {
                 assert.match(prompt, /Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub/);
@@ -11849,6 +11851,15 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.doesNotMatch(text, /wrapper|Claude Code asks/);
       }
       assert.match(cl.renderClaudePrompt({}, "codexReview", pr, { autoApproveReviews: false, autoRequestChangesReviews: false }), /Post that event only after my explicit answer/);
+      // Codex's skill is not version-checked: with no strictVerdict, "approve (minor issues)" over a Major is no approve.
+      for (const text of [cl.renderClaudePrompt({}, "codexReview", pr, { autoApproveReviews: true, autoRequestChangesReviews: false }), cl.codexGroupReviewInstructions({ autoApproveReviews: true, autoRequestChangesReviews: false })]) {
+        assert.match(text, /If the skill reports no strictVerdict, it is approve only with no Blocker and no Major of any confidence/);
+      }
+      // A Claude launch with a wrapper and a switch on: the wrapper-only rule covers authorized events, a picked one goes to the confirm script.
+      const both = cl.renderClaudePrompt({}, "review", pr, { autoApproveReviews: true, autoRequestChangesReviews: true }, "/w/bin/pr-review-publish.sh");
+      assert.match(both, /Submit an event authorized above only through PR Dashboard's publish wrapper/);
+      assert.match(both, /Post the event the user picked, COMMENT included, only through \/w\/bin\/pr-review-confirm\.sh review/);
+      assert.doesNotMatch(both, /Submit the review only through|goes out as one plain gh api call/);
     });
 
     test("review launch: a PR you already reviewed gets the dry run too — the workflow's lenient re-review may approve (ENG-110648)", () => {
@@ -12091,7 +12102,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(assignment.reviewInstructions, /Settings: APPROVE when the strict verdict is approve and the workflow calls/);
         assert.match(assignment.reviewInstructions, /creatio-code-review skill for Codex/);
         assert.match(assignment.reviewInstructions, /do not invoke the Claude Code Workflow/i);
-        assert.doesNotMatch(assignment.reviewInstructions, /no Blocker and no Major of any confidence/, "the verdict rules are the skill's");
+        assert.match(assignment.reviewInstructions, /If the skill reports no strictVerdict, it is approve only with no Blocker and no Major of any confidence/, "Codex's skill is not version-checked: the fallback stays");
         assert.match(assignment.reviewInstructions, /commit_id/);
         assert.match(assignment.reviewInstructions, /duplicate reviews on the same head/);
         assert.match(assignment.reviewInstructions, /If the head changed or cannot be verified, skip publication and report the reason to the parent session/);

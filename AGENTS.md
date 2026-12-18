@@ -259,7 +259,10 @@ Three layers:
   (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
   PR agent fails such a run before a session starts, and a Claude Review or
   Review all launch is refused with the reason (Codex runs its own skill and
-  is not checked). Your own PRs and drafts carry
+  is not checked, so `CODEX_READ_ONLY_REVIEW` keeps one fallback: with no
+  `strictVerdict` from the skill, approve needs no Blocker and no Major of any
+  confidence, request-changes a Blocker or a Major not marked low-confidence,
+  and the rest is needs-check). Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
   (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
