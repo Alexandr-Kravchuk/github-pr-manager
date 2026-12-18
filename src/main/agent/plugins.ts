@@ -56,12 +56,14 @@ export function readInstalledPlugins(configDir = claudeConfigDir()): InstalledPl
 
 /**
  * The oldest creatio-development whose code review owns its verdict end to end
- * (ENG-110648): a lenient re-review may approve under `strictApprove`, and
- * `strictVerdict: needs-check` ends in the skill's own question to the user.
+ * (ENG-110648): a lenient re-review may approve under `strictApprove`,
+ * `strictVerdict: needs-check` ends in the skill's own question to the user,
+ * and a publishing run defers its event until the answers are in
+ * (`deferredForQuestion`).
  * PR Dashboard no longer restates those rules, so an older plugin would leave
  * a review with no verdict and no next step.
  */
-export const MIN_REVIEW_PLUGIN = { name: "creatio-development", version: "1.7.252" } as const;
+export const MIN_REVIEW_PLUGIN = { name: "creatio-development", version: "1.7.253" } as const;
 
 /** -1, 0 or 1 for two dotted numeric versions; a part that is not a number reads as 0. */
 export function compareVersions(a: string, b: string): number {

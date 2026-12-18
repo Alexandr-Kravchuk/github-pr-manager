@@ -459,11 +459,22 @@ export function orchestratorRules(
       : "",
     folder ? OWN_THREADS_RULE : "",
     `Once its result is back, end with a short summary of what the workflow ${folder ? `prepared${scenario === "rereview" ? ", resolved and escalated" : ""}` : "found"}, taken from its result.`,
+    folder && w ? DEFERRED_RULE : "",
     NEVER_RULE,
   ]
     .filter(Boolean)
     .join(" ");
 }
+
+/**
+ * A publishing run on `strictVerdict: needs-check` records nothing and returns
+ * `deferredForQuestion` (creatio-development 1.7.253): the skill's questions
+ * are for the user, who is not in an unattended run, so they go on the card,
+ * and the user's answers come back to this session. Which event follows from
+ * the answers is the skill's rule, not restated here.
+ */
+const DEFERRED_RULE =
+  "If its result says deferredForQuestion: true, it recorded nothing yet: the review skill's needs-check questions are the user's, and the user is not here. Put each one in your final result's questions, with the facts and the options the skill names, and record nothing. When the user's answers come back to this session, post the one review event the skill builds from them through the same wrapper.";
 
 const NEVER_RULE = "Never push, and never try to work around a refused tool call: if something is refused, say what you would have done and continue without it.";
 

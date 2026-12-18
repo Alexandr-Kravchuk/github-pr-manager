@@ -11753,6 +11753,7 @@ test("settings search: every section is on a real tab, every tab has a section",
               // ENG-110648: the verdict rules are the skill's; the prompt keeps only the user's permission.
               assert.match(prompt, /Publish the event that matches the review's strict verdict \(strictVerdict\) when it is authorized above; do not decide another verdict\./);
               assert.match(prompt, /For needs-check, or a verdict the user has not authorized, post nothing on your own: ask me in this session what to do, as the review skill says for needs-check/);
+              assert.match(prompt, /once every answer is in post the one event the skill builds from them/);
               assert.doesNotMatch(prompt, /no Blocker and no Major of any confidence|low-confidence Major|reviewMode lenient|COMMENT with inline findings/);
               assert.ok(!prompt.includes('"'), "no double quote in a launch prompt");
               if (kind === "codexReview") {
@@ -13788,6 +13789,13 @@ test("settings search: every section is on a real tab, every tab has a section",
       // A re-review is strict too (ENG-110648): the workflow's lenient round approves on its own strictVerdict.
       const re = agentCore.reviewWorkflowArgs({ ...item, scenario: "rereview", key: `PR_1|rereview|${head}` }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
       assert.deepStrictEqual([re.approve, re.approveHeadSha, re.strictApprove], [true, head, true]);
+      // creatio-development 1.7.253: needs-check defers the event; an unattended run hands the skill's questions to the user.
+      const wf = { scriptPath: "C:/p/w.workflow.js", args };
+      const rules = agentCore.orchestratorRules("review", "on", folder, { repo: "acme/widgets", number: 12, workflow: wf });
+      assert.match(rules, /If its result says deferredForQuestion: true, it recorded nothing yet/);
+      assert.match(rules, /post the one review event the skill builds from them through the same wrapper/);
+      assert.doesNotMatch(rules, /REQUEST_CHANGES|APPROVE|COMMENT/, "which event follows from the answers is the skill's rule");
+      assert.doesNotMatch(agentCore.orchestratorRules("review", "on", null, { repo: "acme/widgets", number: 12, workflow: wf }), /deferredForQuestion/, "a dry run posts nothing anyway");
       // A key with no full commit id approves nothing.
       for (const key of ["PR_1|review|-", "PR_1|review|0123abc", "PR_1|review"]) {
         const a = agentCore.reviewWorkflowArgs({ ...item, key }, folder, { sonnetReviewers: false, sonnetWorkflow: false });
@@ -14175,7 +14183,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.deepStrictEqual(plugins.readInstalledPlugins(path.join(dir, "missing")), []);
     });
 
-    await atest("claude launches: a Claude review refuses an installed creatio-development older than 1.7.252 (ENG-110648)", async () => {
+    await atest("claude launches: a Claude review refuses an installed creatio-development older than 1.7.253 (ENG-110648)", async () => {
       const fs = require("node:fs");
       const launcherModule = require(path.join(__dirname, "../dist/main/main/claude-launch.js"));
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prd-claude-"));
@@ -14187,10 +14195,10 @@ test("settings search: every section is on a real tab, every tab has a section",
         const openUrl = async (u) => { opened.push(u); };
         const refused = await launcherModule.launchClaude(pr, settings, { openUrl, kind: "review", plugins: old });
         assert.strictEqual(refused.ok, false);
-        assert.match(refused.error, /needs creatio-development 1\.7\.252 or later; 1\.7\.249 is installed/);
+        assert.match(refused.error, /needs creatio-development 1\.7\.253 or later; 1\.7\.249 is installed/);
         const group = await launcherModule.launchGroup("review", "ENG-7", [pr], settings, { openUrl, plugins: old });
         assert.strictEqual(group.ok, false);
-        assert.match(group.error, /1\.7\.252/);
+        assert.match(group.error, /1\.7\.253/);
         assert.strictEqual(opened.length, 0, "nothing opens on a refusal");
         const explain = await launcherModule.launchClaude(pr, settings, { openUrl, kind: "explain", plugins: old });
         assert.strictEqual(explain.ok, true, "only a review needs the new plugin");
@@ -14199,7 +14207,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       }
     });
 
-    test("agent plugins: a code review needs creatio-development 1.7.252 or later once it is installed (ENG-110648)", () => {
+    test("agent plugins: a code review needs creatio-development 1.7.253 or later once it is installed (ENG-110648)", () => {
       const dir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-plugins-"));
       const inst = path.join(dir, "cache", "cd", "1.7.249");
       nfsA.mkdirSync(path.join(inst, "skills", "creatio-code-review"), { recursive: true });
@@ -14210,9 +14218,9 @@ test("settings search: every section is on a real tab, every tab has a section",
       );
       const read = plugins.readInstalledPlugins(dir);
       assert.strictEqual(read[0].version, "1.7.249");
-      assert.match(plugins.reviewPluginError(read), /needs creatio-development 1\.7\.252 or later; 1\.7\.249 is installed/);
+      assert.match(plugins.reviewPluginError(read), /needs creatio-development 1\.7\.253 or later; 1\.7\.249 is installed/);
       const cd = (version) => [{ name: "creatio-development", version }];
-      assert.strictEqual(plugins.reviewPluginError(cd("1.7.252")), null);
+      assert.strictEqual(plugins.reviewPluginError(cd("1.7.253")), null);
       assert.strictEqual(plugins.reviewPluginError(cd("1.8.0")), null, "compared as numbers, not text");
       assert.strictEqual(plugins.reviewPluginError(cd("1.7.1000")), null);
       assert.notStrictEqual(plugins.reviewPluginError(cd("1.7.99")), null);
@@ -15693,7 +15701,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
-    await atest("agent: a review on creatio-development older than 1.7.252 fails before any session starts (ENG-110648)", async () => {
+    await atest("agent: a review on creatio-development older than 1.7.253 fails before any session starts (ENG-110648)", async () => {
       let started = 0;
       const f = agentFixture({
         plugins: [{ name: "creatio-development", version: "1.7.249", installPath: "/p/cd", skills: ["creatio-code-review"] }],
@@ -15706,7 +15714,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         f.agent.onSnapshot(f.snapshot);
         await until(() => f.agent.getState().items.some((i) => i.state === "error"));
         const item = f.agent.getState().items[0];
-        assert.match(`${item.headline} ${item.error ?? ""}`, /creatio-development 1\.7\.252 or later; 1\.7\.249 is installed/);
+        assert.match(`${item.headline} ${item.error ?? ""}`, /creatio-development 1\.7\.253 or later; 1\.7\.249 is installed/);
         assert.strictEqual(started, 0, "no session for a review the plugin cannot finish");
       } finally {
         f.agent.stop();

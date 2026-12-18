@@ -161,7 +161,7 @@ export function reviewConsentFor(
  * as two steps: "dryRun, posts nothing" next to rules on what to post read as
  * a contradiction to people and models alike. A PR you already reviewed gets
  * the same step: the workflow's lenient re-review may approve since
- * creatio-development 1.7.252, so it needs no full chat review in its place.
+ * creatio-development 1.7.253, so it needs no full chat review in its place.
  * Review all puts Step 1 on each PR's own prompt in `{prompts}`.
  */
 const REVIEW_STEP_DRY_RUN =
@@ -269,7 +269,7 @@ function reviewPublicationInstruction(
   return granted + review + " " +
     "Publish the event that matches the review's strict verdict (strictVerdict) when it is authorized above; do not decide another verdict. " +
     "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + askWho +
-    " what to do, as the review skill says for needs-check, and post only what is chosen there. " +
+    " what to do, as the review skill says for needs-check, and once every answer is in post the one event the skill builds from them. " +
     "An event chosen there that the wrapper does not take goes out as one plain gh api call, for Claude Code to ask the user's approval; never edit PR Dashboard's files to let the wrapper take it. " +
     "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note; it does not block an authorized event. " +
     "Skip your own PRs, drafts and duplicate reviews on the same head. " +

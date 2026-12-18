@@ -238,11 +238,15 @@ Three layers:
   publish the event that matches the workflow's `strictVerdict` when its switch
   authorizes it. `needs-check`, or a verdict whose switch is off, posts nothing
   on its own: the session asks the user, as the skill says for needs-check
-  (verify now / ask the author with a COMMENT on the line / decide), and posts
-  what the user chose; a Codex group subagent hands that question to its
-  parent. The former "review comments with inline findings" switch
+  (verify now / ask the author / decide), and once every answer is in posts
+  the one event the skill builds from them; a Codex group subagent hands that
+  question to its parent. A PR agent review publishes through the wrapper, so
+  on needs-check the workflow records nothing and returns
+  `deferredForQuestion` (1.7.253): the session puts the skill's questions on
+  its card (`DEFERRED_RULE` in `orchestratorRules`), and your answers resume
+  it to record that one event. The former "review comments with inline findings" switch
   (`autoCommentReviews`) is retired (`RETIRED_SETTINGS_FIELDS`). A review needs
-  creatio-development 1.7.252 or later once it is installed
+  creatio-development 1.7.253 or later once it is installed
   (`MIN_REVIEW_PLUGIN`, `reviewPluginError` in `main/agent/plugins.ts`): the
   PR agent fails such a run before a session starts, and a Claude Review or
   Review all launch is refused with the reason (Codex runs its own skill and
@@ -252,7 +256,7 @@ Three layers:
   (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
   session publishes — since "dry run" beside rules on what to post read as a
   contradiction), on a PR you already reviewed too: the workflow's lenient
-  re-review may approve since 1.7.252, so the full chat review that used to
+  re-review may approve since 1.7.253, so the full chat review that used to
   stand in for it (`REVIEW_STEP_CHAT`) is gone. Review all puts each PR's
   Step 1 on its own prompt in `{prompts}` and only Step 2 in `{permission}`;
   a custom template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
