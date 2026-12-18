@@ -1154,6 +1154,25 @@
 }
 
 /*
+ * A Settings field opened from a button elsewhere ("Change usage cap" on the
+ * Board) — setting-focus.ts adds the class for 3 s. A finite ring, three
+ * breaths, then gone; no infinite animation.
+ */
+.setting-focus {
+  border-radius: 0.5rem;
+  animation: setting-focus 1s ease-in-out 3;
+}
+@keyframes setting-focus {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgb(245 158 11 / 0.9);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgb(245 158 11 / 0.25);
+  }
+}
+
+/*
  * Horizontal scroller for the Cozy table (components/PrTable.tsx).
  *
  * macOS ships overlay scrollbars: they fade out a second after the last scroll,
