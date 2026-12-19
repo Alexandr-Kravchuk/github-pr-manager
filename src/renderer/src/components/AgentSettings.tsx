@@ -6,6 +6,7 @@ import { AGENT_BOUNDS, AGENT_LANGUAGES, DEFAULT_AGENT_SIGNATURE, DEFAULT_AGENT_T
 import type { SettingsSectionId } from "../../../shared/settings-search";
 import type { AgentEffort, AgentLanguage, AgentMode, AgentRunKind, AgentSettings, MergeMethod } from "../../../shared/types";
 import { cn } from "../format";
+import { Select } from "./Select";
 import { takeSettingFocus } from "../setting-focus";
 
 /** The Agent tab's sections — their ids, titles and search words live in settings-search.ts. */
@@ -77,16 +78,16 @@ function GeneralSection({ agent, setAgent, inputCls }: SectionProps) {
       <Dimmed off={!agent.enabled}>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Model">
-            <select value={agent.model} onChange={(e) => setAgent((a) => ({ ...a, model: e.target.value }))} className={inputCls}>
+            <Select value={agent.model} onChange={(e) => setAgent((a) => ({ ...a, model: e.target.value }))} className={inputCls}>
               <option value="">Claude Code&apos;s default</option>
               <option value="fable">Fable</option>
               <option value="opus">Opus</option>
               <option value="sonnet">Sonnet</option>
               <option value="haiku">Haiku</option>
-            </select>
+            </Select>
           </Field>
           <Field label="Effort">
-            <select
+            <Select
               value={agent.effort}
               onChange={(e) => setAgent((a) => ({ ...a, effort: e.target.value as AgentSettings["effort"] }))}
               className={inputCls}
@@ -95,7 +96,7 @@ function GeneralSection({ agent, setAgent, inputCls }: SectionProps) {
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
-            </select>
+            </Select>
           </Field>
           <div className="sm:col-span-2">
             <RunModels agent={agent} setAgent={setAgent} inputCls={inputCls} />
@@ -278,7 +279,7 @@ function ScenariosSection({ agent, setAgent, inputCls, onEditPrompts }: SectionP
               />
               <div className="grid gap-3 pt-1 sm:grid-cols-2">
                 <Field label="Merge method">
-                  <select
+                  <Select
                     value={sc.merge.method}
                     onChange={(e) => patch("merge", { method: e.target.value as "github" | MergeMethod })}
                     className={inputCls}
@@ -287,7 +288,7 @@ function ScenariosSection({ agent, setAgent, inputCls, onEditPrompts }: SectionP
                     <option value="squash">Squash and merge</option>
                     <option value="merge">Merge commit</option>
                     <option value="rebase">Rebase and merge</option>
-                  </select>
+                  </Select>
                 </Field>
                 <div className="pt-6">
                   <Check checked={sc.merge.deleteBranch} onChange={(deleteBranch) => patch("merge", { deleteBranch })} title="Delete the branch after merging" />
@@ -452,7 +453,7 @@ function RunModels({ agent, setAgent, inputCls }: SectionProps) {
             return (
               <div key={k} className="contents">
                 <span className="pr-2">{RUN_KIND_LABEL[k]}</span>
-                <select
+                <Select
                   aria-label={`Model for ${RUN_KIND_LABEL[k]}`}
                   value={own.model}
                   onChange={(e) => patch(k, { model: e.target.value })}
@@ -465,8 +466,8 @@ function RunModels({ agent, setAgent, inputCls }: SectionProps) {
                     </option>
                   ))}
                   {own.model && !MODEL_OPTIONS.some((o) => o.id === own.model) && <option value={own.model}>{own.model}</option>}
-                </select>
-                <select
+                </Select>
+                <Select
                   aria-label={`Effort for ${RUN_KIND_LABEL[k]}`}
                   value={own.effort}
                   onChange={(e) => patch(k, { effort: e.target.value as AgentEffort })}
@@ -478,7 +479,7 @@ function RunModels({ agent, setAgent, inputCls }: SectionProps) {
                       {EFFORT_LABEL[e]}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             );
           })}

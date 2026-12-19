@@ -383,7 +383,30 @@
   border-color: var(--line-strong);
   border-radius: 1rem;
   background-color: var(--elevated);
-  box-shadow: 0 18px 40px -8px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.2);
+  box-shadow: 0 18px 40px -8px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.2), inset 0 1px 0 var(--soft-light);
+}
+/* Their rows are pills too: the row under the pointer (or the keyboard) is
+   pressed into the layer, the chosen option takes the accent. */
+[data-ui="softui"] :is([role="menu"] [role="menuitem"], [role="listbox"] [role="option"]) {
+  width: calc(100% - 0.75rem);
+  margin-inline: 0.375rem;
+  border-radius: 9999px;
+}
+[data-ui="softui"] :is([role="menu"] [role="menuitem"]:not(:disabled):hover, [role="listbox"] [role="option"][data-active="true"]) {
+  background-color: var(--canvas);
+  box-shadow: var(--soft-inset);
+}
+[data-ui="softui"] [role="listbox"] [role="option"][aria-selected="true"] {
+  color: var(--soft-accent);
+}
+/* Keyboard focus: the accent, not the components' sky ring. */
+[data-ui="softui"] :focus-visible {
+  --tw-ring-color: color-mix(in oklab, var(--soft-accent) 70%, transparent);
+  outline-color: color-mix(in oklab, var(--soft-accent) 70%, transparent);
+}
+[data-ui="softui"] [data-select]:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--soft-accent) 65%, transparent);
+  outline-offset: 1px;
 }
 [data-ui="softui"] ::selection {
   background-color: color-mix(in oklab, var(--soft-accent) 35%, transparent);

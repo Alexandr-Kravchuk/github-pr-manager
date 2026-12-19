@@ -1999,6 +1999,24 @@ test("ui style: the switch takes the listed styles only, persists over its own c
   assert.ok(ui.includes("root.dataset.ui = style"), "ui-style sets the attribute to the style's name");
   assert.ok(ui.includes('if (style === "flat") delete root.dataset.ui'), "flat carries no attribute");
 });
+test("dropdowns: no native <select> in the renderer — its popup is the OS's and ignores every look", () => {
+  const { readFileSync, readdirSync } = require("node:fs");
+  const root = path.join(__dirname, "../src/renderer/src");
+  const files = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(dir, e.name));
+      else if (e.name.endsWith(".tsx")) files.push(path.join(dir, e.name));
+    }
+  };
+  walk(root);
+  for (const f of files) {
+    const src = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(!/<select[\s>]/.test(src), `${path.relative(root, f)} uses a native <select>; use components/Select`);
+  }
+  const select = readFileSync(path.join(root, "components/Select.tsx"), "utf8");
+  assert.ok(select.includes('role="listbox"') && select.includes('role="option"') && select.includes("useAnchoredMenu"));
+});
 test("bento: both card grids are marked, and a wide cell starts only where the grid has two columns", () => {
   const { readFileSync } = require("node:fs");
   const app = readFileSync(path.join(__dirname, "../src/renderer/src/App.tsx"), "utf8");

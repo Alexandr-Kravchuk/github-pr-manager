@@ -10,6 +10,7 @@ import { PrTable } from "./components/PrTable";
 import { PrTile } from "./components/PrTile";
 import { SettingsScreen } from "./components/Settings";
 import { ViewSwitch } from "./components/ViewSwitch";
+import { Select } from "./components/Select";
 import { cn, relativeTime } from "./format";
 import { parseDiagrams } from "./mermaid";
 import { playNotifySound } from "./notify-sound";
@@ -1300,7 +1301,7 @@ export function App() {
                   table owns the ordering (its column headers) and is flat, and a
                   control that vanished would read as a bug, where a disabled one
                   with a title says which thing took it over. */}
-              <select
+              <Select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortKey)}
                 disabled={!usesListSort(viewMode)}
@@ -1317,13 +1318,13 @@ export function App() {
                     Sort: {SORT_LABELS[k]}
                   </option>
                 ))}
-              </select>
+              </Select>
 
               {/* One control for both levels, so a narrow window's header does
                   not wrap: the second level is the menu's "Then by" section,
                   and the closed control names both ("By repo › parent task").
                   A "then:" value only sets the second level. */}
-              <select
+              <Select
                 value={groupBy}
                 onChange={(e) => {
                   const choice = groupSelectChoice(e.target.value);
@@ -1359,7 +1360,7 @@ export function App() {
                       ))}
                   </optgroup>
                 )}
-              </select>
+              </Select>
 
               {groups && groups.length > 0 && (
                 <button

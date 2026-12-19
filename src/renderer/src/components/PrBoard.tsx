@@ -11,6 +11,7 @@ import { inlineParts, shortWhere } from "../../../shared/approval-feedback";
 import type { FindingSeverity, RunAsk, RunFinding } from "../../../shared/agent-result";
 import type { AgentAction, AgentItem, AgentState, MergeMethod, PullRequest } from "../../../shared/types";
 import { cn, relativeTime } from "../format";
+import { Select } from "./Select";
 import { describeSession, sessionsForPr, shownSession } from "../../../shared/claude-sessions";
 import { AgentContext } from "./agent-context";
 import { AgentDiagrams } from "./AgentDiagrams";
@@ -1081,7 +1082,7 @@ function MergeButton({ item, run, big = false }: { item: AgentItem; run: Run; bi
         {busy ? "Merging…" : "Merge"}
       </button>
       {allowed.length > 1 && (
-        <select
+        <Select
           aria-label="Merge method"
           value={method ?? ""}
           onChange={(e) => setMethod(e.target.value as MergeMethod)}
@@ -1093,7 +1094,7 @@ function MergeButton({ item, run, big = false }: { item: AgentItem; run: Run; bi
               {m === item.mergeMethods?.suggested ? " (GitHub's pick)" : ""}
             </option>
           ))}
-        </select>
+        </Select>
       )}
     </span>
   );

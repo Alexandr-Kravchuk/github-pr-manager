@@ -14,6 +14,7 @@ import {
 } from "../../../shared/stale";
 import type { PullRequest } from "../../../shared/types";
 import { cn } from "../format";
+import { Select } from "./Select";
 import { StaleCloseContext } from "./stale-close-context";
 
 const ACTION_LABEL: Record<JiraTaskAction, string> = {
@@ -240,7 +241,7 @@ export function StaleCloseDialog({
             <div className="mt-2 space-y-2 pl-6">
               <label className="block text-xs text-fg-muted">
                 Transition
-                <select
+                <Select
                   value={transitionId}
                   onChange={(e) => chooseTransition(e.target.value)}
                   className="mt-0.5 block w-full rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm text-fg"
@@ -251,7 +252,7 @@ export function StaleCloseDialog({
                       {t.name === t.toStatus ? t.name : `${t.name} → ${t.toStatus}`}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               {info.transitions.length === 0 && (
                 <p className="text-xs text-fg-muted">Jira offers no transitions on this task for your account.</p>
@@ -259,7 +260,7 @@ export function StaleCloseDialog({
               {transition && transition.resolutions.length > 0 && (
                 <label className="block text-xs text-fg-muted">
                   Resolution{transition.resolutionRequired ? "" : " (optional)"}
-                  <select
+                  <Select
                     value={resolutionId}
                     onChange={(e) => setResolutionId(e.target.value)}
                     className="mt-0.5 block w-full rounded-md border border-line-strong bg-canvas px-2 py-1 text-sm text-fg"
@@ -270,7 +271,7 @@ export function StaleCloseDialog({
                         {r.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
               )}
             </div>

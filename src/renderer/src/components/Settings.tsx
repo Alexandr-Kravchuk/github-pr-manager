@@ -41,6 +41,7 @@ import { applyUiStyle } from "../ui-style";
 import { UI_STYLES } from "../../../shared/ui-style";
 import { ThemeToggle } from "./ThemeToggle";
 import { cn } from "../format";
+import { Select } from "./Select";
 import { agentSectionContent } from "./AgentSettings";
 
 /** localStorage key of the last open Settings tab. */
@@ -448,7 +449,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
           <label className="text-sm text-fg-secondary" htmlFor="ui-style">
             Style
           </label>
-          <select
+          <Select
             id="ui-style"
             value={uiStyle}
             onChange={(e) => changeUiStyle(e.target.value as UiStyle)}
@@ -459,7 +460,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                 {s.label}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <p className="mt-1 text-xs text-fg-subtle">
           Flat is the default. Neumorphism raises cards and buttons out of the background with a light and a dark
@@ -1159,7 +1160,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
               <label className={labelCls} htmlFor="claude-terminal">
                 Open in
               </label>
-              <select
+              <Select
                 id="claude-terminal"
                 value={claude.terminal}
                 onChange={(e) =>
@@ -1171,7 +1172,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
                 <option value="iterm">iTerm2</option>
                 <option value="terminal">Terminal</option>
                 <option value="desktop">Claude Desktop (Code tab)</option>
-              </select>
+              </Select>
               {claude.terminal === "desktop" && (
                 <p className="mt-1 text-xs text-fg-faint">
                   The prompt is only filled in — press Enter to send it — and Claude Desktop asks

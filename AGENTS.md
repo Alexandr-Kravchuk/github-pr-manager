@@ -1817,7 +1817,13 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   frameless toolbar buttons with a light-blue hover, segmented controls as
   uppercase tabs with an orange-red underline, underline-only fields. The
   status colours (stripe, pills, the fuchsia "Needs you") stay Tailwind's in
-  every look. The rules sit outside Tailwind's layers so they beat the
+  every look. Dropdowns are `components/Select.tsx`, never a native
+  `<select>` (a test scans for one): a select's popup is the operating
+  system's — on macOS a system menu with a blue highlight — and no look
+  reached it. It takes a select's `value`, `onChange` and `<option>` /
+  `<optgroup>` children, draws a `role="listbox"` through `useAnchoredMenu`
+  like the other menus, and its button is as wide as its widest option.
+  The rules sit outside Tailwind's layers so they beat the
   utilities; a new card or panel that should take part needs `shadow-tile`
   or the `rounded-xl border border-line` panel shape. The switch applies at
   once and persists over `style:set`, like the theme. In the plain-browser
