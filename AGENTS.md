@@ -1764,7 +1764,7 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   rewritten), and the app still pushes and posts the replies itself. Reviews,
   briefs, re-reviews and the after-merge run never run full.
 - **The look** (Settings › Appearance › Style, `Settings.uiStyle`): `flat`
-  (the default), `neumorphism`, `claymorphism`, `neobrutalism`, `bento`,
+  (the default), `neumorphism`, `softui`, `claymorphism`, `neobrutalism`, `bento`,
   `glassmorphism`, `terminal`, `paper` or `creatio` — one list in `shared/ui-style.ts` (`UI_STYLES`, Node-free,
   read by settings validation, the IPC check, the Settings menu and the
   renderer) — a second axis next to
@@ -1773,7 +1773,11 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   also cached in localStorage so a restart does not flash the flat look) and
   `styles.css` keys every rule on it. Neumorphism: canvas and surface one
   colour, cards, panels and framed buttons raised by a light and a dark
-  shadow, fields and segmented wells pressed in. Claymorphism: a pastel
+  shadow, fields and segmented wells pressed in. Soft UI (`softui`): neumorphism made of pills and
+  big-radius slabs with a faintly convex face (a `background-image`, so a
+  hover there changes the shadow, not the fill), a warm grey or deep
+  charcoal canvas, and one orange accent — the chosen segment an orange
+  glowing pill, the focus ring, `accent-color`. Claymorphism: a pastel
   canvas, lighter cards with big radii puffed up by a drop shadow and two
   inner shadows, buttons as small clay pills, the chosen segment a pastel
   accent. Neobrutalism: a loud canvas, thick ink outlines and hard offset

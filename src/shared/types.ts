@@ -101,6 +101,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export type UiStyle =
   | "flat"
   | "neumorphism"
+  | "softui"
   | "claymorphism"
   | "neobrutalism"
   | "bento"
@@ -249,7 +250,8 @@ export interface Settings {
   /**
    * The app's look, on top of the light/dark theme: `flat` (the default — and
    * what an absent value means), `neumorphism` (cards and controls raised out
-   * of a canvas of their own colour by a light and a dark shadow) or
+   * of a canvas of their own colour by a light and a dark shadow), `softui`
+   * (the same idea made of pills and big radii, with one orange accent) or
    * `claymorphism` (puffy pastel cards with big radii and inner shadows) or
    * `neobrutalism` (thick ink outlines, hard offset shadows, loud colours),
    * `bento` (a bento grid: borderless rounded cells, some twice as wide) or

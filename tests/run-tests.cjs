@@ -1961,7 +1961,7 @@ test("validateSettings: the look is flat unless a known style, and reaches the p
   assert.strictEqual(cfg.validateSettings({ hosts: [] }).uiStyle, "flat");
   assert.strictEqual(cfg.validateSettings({ uiStyle: "glass", hosts: [] }).uiStyle, "flat");
   assert.strictEqual(cfg.validateSettings({ uiStyle: true, hosts: [] }).uiStyle, "flat");
-  for (const style of ["neumorphism", "claymorphism", "neobrutalism", "bento", "glassmorphism", "terminal", "paper", "creatio"]) {
+  for (const style of ["neumorphism", "softui", "claymorphism", "neobrutalism", "bento", "glassmorphism", "terminal", "paper", "creatio"]) {
     const s = cfg.validateSettings({ uiStyle: style, hosts: [] });
     assert.strictEqual(s.uiStyle, style);
     assert.strictEqual(cfg.toPublicConfig(s).uiStyle, style);
@@ -1975,6 +1975,7 @@ test("ui style: the switch takes the listed styles only, persists over its own c
   assert.deepStrictEqual(list, [
     "flat",
     "neumorphism",
+    "softui",
     "claymorphism",
     "neobrutalism",
     "bento",

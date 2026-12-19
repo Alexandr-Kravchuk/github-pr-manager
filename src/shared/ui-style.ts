@@ -8,6 +8,7 @@ import type { UiStyle } from "./types";
 export const UI_STYLES: ReadonlyArray<{ value: UiStyle; label: string }> = [
   { value: "flat", label: "Flat" },
   { value: "neumorphism", label: "Neumorphism" },
+  { value: "softui", label: "Soft UI" },
   { value: "claymorphism", label: "Claymorphism" },
   { value: "neobrutalism", label: "Neobrutalism" },
   { value: "bento", label: "Bento grid" },

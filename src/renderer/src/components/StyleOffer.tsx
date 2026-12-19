@@ -9,6 +9,7 @@ import { ThemeToggle } from "./ThemeToggle";
 const STYLE_HINT: Record<UiStyle, string> = {
   flat: "The default: clean, flat cards",
   neumorphism: "Cards raised out of the background by soft light and shadow",
+  softui: "Matte pills and slabs with one glowing orange accent",
   claymorphism: "Soft, rounded, pastel — like clay",
   neobrutalism: "Thick outlines, hard shadows, loud colours",
   bento: "Borderless cells, some twice as wide",

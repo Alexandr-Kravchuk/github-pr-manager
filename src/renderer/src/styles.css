@@ -253,6 +253,128 @@
 }
 
 /*
+ * Soft UI (Settings › Appearance): `data-ui="softui"`. Neumorphism taken to
+ * its "liquid" end: one matte colour for canvas and cards (a warm grey, or a
+ * deep charcoal in the dark theme), every shape a pill or a big-radius slab
+ * with a faintly convex face, and a single orange accent — with its own glow
+ * — for whatever is chosen or focused. Buttons are raised pills, fields and
+ * segmented wells are pressed in.
+ */
+:root[data-ui="softui"] {
+  --canvas: #e4e6e4;
+  --surface: #e4e6e4;
+  --elevated: #d8dbd8;
+  --line: #d2d5d2;
+  --line-strong: #c1c5c1;
+  --soft-dark: rgb(158 164 160 / 0.72);
+  --soft-light: rgb(255 255 255 / 0.95);
+  --soft-accent: #f4571f;
+  --soft-accent-fill: linear-gradient(145deg, #ff9558, #f4571f);
+  --soft-face: linear-gradient(145deg, #eef0ee, #dadddb);
+  --soft-glow: 0 6px 16px -4px rgb(244 87 31 / 0.55);
+  --tile-shadow: 10px 10px 24px var(--soft-dark), -10px -10px 24px var(--soft-light);
+  --soft-raised: 4px 4px 10px var(--soft-dark), -4px -4px 10px var(--soft-light);
+  --soft-inset: inset 3px 3px 7px var(--soft-dark), inset -3px -3px 7px var(--soft-light);
+  accent-color: var(--soft-accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-ui="softui"] {
+    --canvas: #1c1d21;
+    --surface: #1c1d21;
+    --elevated: #27282d;
+    --line: #2a2b30;
+    --line-strong: #383940;
+    --soft-dark: rgb(0 0 0 / 0.68);
+    --soft-light: rgb(255 255 255 / 0.05);
+    --soft-accent: #ff7a45;
+    --soft-face: linear-gradient(145deg, #232429, #18191c);
+  }
+}
+
+/* PR cards and tiles: a convex slab, no outline, only the accent stripe. */
+[data-ui="softui"] .shadow-tile[class*="border-l-"] {
+  border-top-color: transparent;
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+}
+[data-ui="softui"] .shadow-tile {
+  border-radius: 1.5rem;
+  background-image: var(--soft-face);
+}
+[data-ui="softui"] :is(.rounded-xl.border.border-line, section.rounded-lg.border.border-line) {
+  border-color: transparent;
+  border-radius: 1.5rem;
+  background-image: var(--soft-face);
+  box-shadow: var(--tile-shadow);
+}
+[data-ui="softui"] .table-scroll {
+  border-radius: 1.5rem;
+  box-shadow: var(--tile-shadow);
+}
+
+/* Framed buttons and dropdowns: raised pills. */
+[data-ui="softui"] :is(button, select, a).border {
+  border-color: transparent;
+  border-radius: 9999px;
+  box-shadow: var(--soft-raised);
+}
+/* On, or being clicked: pressed in; a plain one's text turns to the accent. */
+[data-ui="softui"] :is(button, a).border:is([aria-pressed="true"], :active) {
+  box-shadow: var(--soft-inset);
+}
+[data-ui="softui"] :is(button, a).border[aria-pressed="true"]:is(.bg-surface, .bg-elevated, .bg-canvas, :not([class*=" bg-"]):not([class^="bg-"])) {
+  color: var(--soft-accent);
+}
+
+/* Text fields: pressed-in pills (a textarea keeps corners it can fill). */
+[data-ui="softui"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea).border {
+  border-color: transparent;
+  border-radius: 9999px;
+  background-color: var(--canvas);
+  box-shadow: var(--soft-inset);
+}
+[data-ui="softui"] textarea.border {
+  border-radius: 1rem;
+}
+[data-ui="softui"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select).border:focus {
+  outline: 2px solid color-mix(in oklab, var(--soft-accent) 65%, transparent);
+  outline-offset: 1px;
+}
+
+/* Segmented controls: a pressed-in track with the chosen segment an orange,
+   glowing pill. Its children inherit the white text, or a count with its own
+   colour class is lost on the orange. */
+[data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border {
+  border-color: transparent;
+  border-radius: 9999px;
+  background-color: var(--canvas);
+  box-shadow: var(--soft-inset);
+}
+[data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border > :is(button, [role="radio"]) {
+  border-radius: 9999px;
+}
+[data-ui="softui"] :is(button[aria-pressed="true"]:not(.border), [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) {
+  border-radius: 9999px;
+  background-image: var(--soft-accent-fill);
+  color: #fff;
+  box-shadow: var(--soft-glow);
+}
+[data-ui="softui"] :is(button[aria-pressed="true"]:not(.border), [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) * {
+  color: inherit;
+}
+
+/* Checkboxes carry their own accent utility; the look's orange replaces it. */
+[data-ui="softui"] input:is([type="checkbox"], [type="radio"], [type="range"]) {
+  accent-color: var(--soft-accent);
+}
+[data-ui="softui"] header.sticky {
+  background-color: color-mix(in oklab, var(--canvas) 85%, transparent);
+}
+[data-ui="softui"] ::selection {
+  background-color: color-mix(in oklab, var(--soft-accent) 35%, transparent);
+}
+
+/*
  * Neobrutalism (Settings › Appearance): `data-ui="neobrutalism"`. A loud
  * canvas, plain cards with a thick ink outline and a hard offset shadow — no
  * blur — small radii, buttons that sit on their shadow and drop onto it when
@@ -603,11 +725,15 @@
   border-radius: 0.875rem;
   box-shadow: var(--clay-raised);
 }
+[data-ui="softui"] [data-split] {
+  border-radius: 9999px;
+  box-shadow: var(--soft-raised);
+}
 [data-ui="neobrutalism"] [data-split] {
   border-radius: 0.375rem;
   box-shadow: var(--brut-raised);
 }
-[data-ui]:is([data-ui="neumorphism"], [data-ui="claymorphism"], [data-ui="neobrutalism"]) [data-split] > button.border {
+[data-ui]:is([data-ui="neumorphism"], [data-ui="claymorphism"], [data-ui="neobrutalism"], [data-ui="softui"]) [data-split] > button.border {
   /* !important: each look's hover lift and press (below) are more specific
      and would raise or shift one half on its own again. */
   box-shadow: none !important;
@@ -1062,13 +1188,16 @@
 [data-ui="glassmorphism"] :is(button, select, a).border:is(.bg-surface, .bg-elevated, .bg-canvas, :not([class*=" bg-"]):not([class^="bg-"])) {
   background-color: var(--surface);
 }
-[data-ui]:is([data-ui="neumorphism"], [data-ui="claymorphism"], [data-ui="neobrutalism"], [data-ui="bento"], [data-ui="glassmorphism"])
+[data-ui]:is([data-ui="neumorphism"], [data-ui="softui"], [data-ui="claymorphism"], [data-ui="neobrutalism"], [data-ui="bento"], [data-ui="glassmorphism"])
   :is(button, a).border:is(.bg-surface, .bg-elevated, .bg-canvas, :not([class*=" bg-"]):not([class^="bg-"])):not(:disabled):not([aria-pressed="true"]):hover {
   background-color: var(--elevated);
   color: var(--fg);
 }
 [data-ui="neumorphism"] :is(button, a).border:not(:disabled):not([aria-pressed="true"]):not(:active):hover {
   box-shadow: 4px 4px 9px var(--neu-dark), -4px -4px 9px var(--neu-light);
+}
+[data-ui="softui"] :is(button, a).border:not(:disabled):not([aria-pressed="true"]):not(:active):hover {
+  box-shadow: 6px 6px 13px var(--soft-dark), -6px -6px 13px var(--soft-light);
 }
 [data-ui="neobrutalism"] :is(button, a).border:not(:disabled):not([aria-pressed="true"]):not(:active):hover {
   transform: translate(-1px, -1px);
@@ -1082,6 +1211,9 @@
 /* Cards and tiles: each style's own lift on hover (flat darkens the frame). */
 [data-ui="neumorphism"] .shadow-tile:hover {
   box-shadow: 9px 9px 20px var(--neu-dark), -9px -9px 20px var(--neu-light);
+}
+[data-ui="softui"] .shadow-tile:hover {
+  box-shadow: 14px 14px 30px var(--soft-dark), -14px -14px 30px var(--soft-light);
 }
 [data-ui="claymorphism"] .shadow-tile:hover {
   transform: translateY(-2px);

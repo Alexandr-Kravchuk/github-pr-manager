@@ -463,7 +463,7 @@ export function SettingsScreen({ onClose }: { onClose: () => void }) {
         </div>
         <p className="mt-1 text-xs text-fg-subtle">
           Flat is the default. Neumorphism raises cards and buttons out of the background with a light and a dark
-          shadow; Claymorphism makes them soft, rounded and pastel; Neobrutalism draws them with thick outlines, hard
+          shadow; Soft UI does the same with pills, big radii and one orange accent; Claymorphism makes them soft, rounded and pastel; Neobrutalism draws them with thick outlines, hard
           shadows and loud colours; Bento grid lays the cards out as borderless cells, some twice as wide;
           Glassmorphism turns them into frosted glass over a colourful backdrop. Each works with either theme and
           applies right away.

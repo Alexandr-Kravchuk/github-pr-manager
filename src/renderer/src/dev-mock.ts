@@ -689,7 +689,7 @@ const snapshot: DashboardResponse = {
   version: "dev",
 };
 
-// `?ui=<style>` (neumorphism, claymorphism, neobrutalism, bento, glassmorphism, terminal, paper, creatio) previews a look (Settings › Appearance).
+// `?ui=<style>` (neumorphism, softui, claymorphism, neobrutalism, bento, glassmorphism, terminal, paper, creatio) previews a look (Settings › Appearance).
 const uiParam = new URLSearchParams(window.location.search).get("ui");
 const styleOfferParam = new URLSearchParams(window.location.search).get("styleOffer") === "1";
 const mockUiStyle = isUiStyle(uiParam) ? uiParam : "flat";
