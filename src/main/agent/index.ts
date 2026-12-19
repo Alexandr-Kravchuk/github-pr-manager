@@ -2664,11 +2664,11 @@ export function createAgent(deps: AgentDeps): Agent {
     // ran out of time or found nothing to post — is a note on its card.
     if (entry.takeOver) {
       item.state = "done";
-      item.headline = "You took it over in your terminal";
+      item.headline = "You took it over in Claude";
       store.data.ledger[item.key].state = "failed";
       if (deps.openResume) {
         await deps.openResume(dir, sessionId).catch((e) => {
-          item.headline = `Could not open your terminal: ${(e as Error).message}`;
+          item.headline = `Could not open the session: ${(e as Error).message}`;
         });
       }
     } else if (entry.offStop) {
@@ -4121,12 +4121,12 @@ export function createAgent(deps: AgentDeps): Agent {
         try {
           await deps.openResume(where, item.sessionId);
         } catch (e) {
-          return { ok: false, error: `Could not open your terminal: ${(e as Error).message}` };
+          return { ok: false, error: `Could not open the session: ${(e as Error).message}` };
         }
         // What you settle in it comes back to this card (`followSessions`).
         if (item.state === "needsYou" && FOLLOWED.has(item.scenario)) {
           item.follow = { since: item.follow?.since ?? stamp(), cwd: where, ...(item.follow?.seen ? { seen: item.follow.seen } : {}) };
-          logRun(item, "following", { sessionId: item.sessionId, detail: "the session you continued in your terminal" });
+          logRun(item, "following", { sessionId: item.sessionId, detail: "the session you continued in Claude" });
           void store.save();
         }
         return { ok: true };

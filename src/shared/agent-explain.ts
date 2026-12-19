@@ -346,7 +346,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
     if (kind === "updateJira" && item) {
       now = "Merged — the agent prepared the Jira update.";
       ask = null;
-      choices = [{ label: "Update Jira…", does: "Opens the dry run's session in your terminal; it asks before every change.", act: { type: "continue", runId } }];
+      choices = [{ label: "Update Jira…", does: "Opens the dry run's session in Claude; it asks before every change.", act: { type: "continue", runId } }];
       next = "Nothing in Jira changes until you say so in the session.";
     } else if (stage.askedAgain) {
       now = "Your review was asked for again — but your approval still stands on this exact commit.";
@@ -386,7 +386,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
       ask = "Run it again — the new run redoes the work and asks you again if it still needs to.";
       choices = [
         { label: "Run again", primary: true, does: "Starts it over with a fresh session on the PR as it is now; its commits and questions come back here.", act: { type: "retry", runId } },
-        ...(it.sessionId && it.worktree ? [{ label: "Open in Claude", does: "Opens the old session in your terminal — its commits and pushes are then yours to make.", act: { type: "continue", runId } } as BoardChoice] : []),
+        ...(it.sessionId && it.worktree ? [{ label: "Open in Claude", does: "Opens the old session in Claude — its commits and pushes are then yours to make.", act: { type: "continue", runId } } as BoardChoice] : []),
         { label: "Discard", does: "Drops it; the agent leaves this commit to you.", act: { type: "skip", runId } },
       ];
       next = "A new run starts; its result comes back here.";
@@ -409,7 +409,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
               does: `Posts ${replies === 1 ? "the reply" : "the replies"} in the reviewers' threads under your name, signed by the agent. Nothing is pushed.`,
               act: { type: "publish", runId },
             },
-            ...(item.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the session in your terminal to change them; what it ends with comes back to this card.", act: { type: "continue", runId } } as BoardChoice] : []),
+            ...(item.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the session in Claude to change them; what it ends with comes back to this card.", act: { type: "continue", runId } } as BoardChoice] : []),
             { label: "Discard", does: "Drops the replies; the agent leaves this commit to you.", act: { type: "skip", runId } },
           ];
           next = "The reviewers read your answers; when they comment again, the agent picks it up.";
@@ -452,7 +452,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
             does: `Posts ${approve ? "an approval" : `the review${n > 0 ? ` with ${plural(n, "comment")}` : ""}${replies > 0 ? ` and ${plural(replies, "reply", "replies")}` : ""}`} on GitHub under your name, signed by the agent.`,
             act: { type: "publish", runId },
           },
-          ...(item?.sessionId && item.worktree ? [{ label: "Edit in Claude", does: "Opens the session in your terminal to change the draft; the new draft comes back here.", act: { type: "continue", runId } } as BoardChoice] : []),
+          ...(item?.sessionId && item.worktree ? [{ label: "Edit in Claude", does: "Opens the session in Claude to change the draft; the new draft comes back here.", act: { type: "continue", runId } } as BoardChoice] : []),
           { label: "Discard", does: "Throws the draft away; the agent leaves this commit to you.", act: { type: "skip", runId } },
         ];
         next = approve
@@ -541,7 +541,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         ask = "Look at the commits, then push them.";
         choices = [
           { label: stage.action?.label ?? "Push", primary: true, does: `Pushes these commits to your branch — a fast-forward, never forced${replies > 0 ? ", then posts the answers" : ""}. CI runs again.`, act: { type: "push", runId } },
-          ...(item?.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the session in your terminal to change them; what it ends with comes back to this card.", act: { type: "continue", runId } } as BoardChoice] : []),
+          ...(item?.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the session in Claude to change them; what it ends with comes back to this card.", act: { type: "continue", runId } } as BoardChoice] : []),
           { label: "Discard", does: "Drops the commits; the agent leaves this commit to you.", act: { type: "skip", runId } },
         ];
         next = "CI runs on them. Green and approved, Merge comes to Your turn.";
@@ -578,7 +578,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         choices = [
           cloneAgain
             ? { label: "Clone and try again", primary: true, does: `${cloned} — then starts it over with a fresh session.`, act: { type: "enqueue", prId, clone: true } }
-            : { label: stage.action?.label ?? "Try again", primary: true, does: inClaude ? "Opens the session in your terminal where it stopped." : "Starts it over with a fresh session.", act: inClaude ? { type: "continue", runId } : { type: "retry", runId } },
+            : { label: stage.action?.label ?? "Try again", primary: true, does: inClaude ? "Opens the session in Claude where it stopped." : "Starts it over with a fresh session.", act: inClaude ? { type: "continue", runId } : { type: "retry", runId } },
           ...(inClaude ? [{ label: "Try again", does: "Starts it over with a fresh session.", act: { type: "retry", runId } } as BoardChoice] : []),
           { label: "Leave it", does: "The agent won't try this commit again.", act: { type: "skip", runId } },
         ];
@@ -736,7 +736,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         does: "Closes the out-of-date run. Its worktree stays while it holds commits that are not on the PR, and a ref keeps them.",
         act: { type: "skip", runId },
       },
-      ...(item.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the old session in your terminal — anything from it is then yours to push or post.", act: { type: "continue", runId } } as BoardChoice] : []),
+      ...(item.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the old session in Claude — anything from it is then yours to push or post.", act: { type: "continue", runId } } as BoardChoice] : []),
     ];
     if (first && !ask) ask = "Nothing to do on its result — discard it.";
   }

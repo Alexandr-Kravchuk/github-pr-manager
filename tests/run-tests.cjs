@@ -16496,7 +16496,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         const item = only(f)[0];
         assert.deepStrictEqual(await f.agent.act({ type: "takeOver", runId: item.runId }), { ok: true });
         await until(() => only(f)[0].state === "done");
-        assert.strictEqual(only(f)[0].headline, "You took it over in your terminal");
+        assert.strictEqual(only(f)[0].headline, "You took it over in Claude");
         assert.deepStrictEqual(opened, [[only(f)[0].worktree, item.sessionId]]);
         assert.ok(!f.gitCalls.some((a) => a[0] === "worktree" && a[1] === "remove"), "your session goes on in its folder");
         assert.ok(f.children[0].args.includes(item.sessionId), "it resumes the very session the run used");
@@ -17652,7 +17652,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     });
 
     test("boardStage: a run that asks nothing is a note on its card, not a decision", () => {
-      for (const headline of ["Stopped by you", "You took it over in your terminal", "Stopped after 30 min", "Review ready — nothing to post"]) {
+      for (const headline of ["Stopped by you", "You took it over in Claude", "Stopped after 30 min", "Review ready — nothing to post"]) {
         const s = stage(rPr(), [sIt({ state: "needsYou", headline })]);
         assert.deepStrictEqual([s.column, s.action.kind, s.ready, s.note], ["you", "review", false, headline], headline);
       }
@@ -21202,7 +21202,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const tmpX = path.resolve("/tmp/x");
       assert.deepStrictEqual(driveM.redirectingKeys(more, "/repo/wt", ["/repo/.git"], ["/home/me/.gitconfig"]), ["remote.origin.pushurl", "credential.helper", "http.proxy", "include.path", `user.name (from ${tmpX})`]);
       // Git for Windows' system file, named by `git var GIT_CONFIG_SYSTEM`, is yours like /etc/gitconfig.
-      assert.deepStrictEqual(driveM.gitVarFiles("C:/Program Files/Git/etc/gitconfig\r\n"), ["C:/Program Files/Git/etc/gitconfig"].filter((f) => path.isAbsolute(f)));
+      const absSys = path.resolve("/opt/git/etc/gitconfig");
+      assert.deepStrictEqual(driveM.gitVarFiles(`${absSys}\r\n`), [absSys], "CRLF is trimmed");
+      if (process.platform === "win32") assert.deepStrictEqual(driveM.gitVarFiles("C:/Program Files/Git/etc/gitconfig\r\n"), ["C:/Program Files/Git/etc/gitconfig"]);
       assert.deepStrictEqual(driveM.gitVarFiles("/home/me/.config/git/config\n/home/me/.gitconfig\n\nrelative\n"), ["/home/me/.config/git/config", "/home/me/.gitconfig"]);
       const sys = path.resolve("/opt/git/etc/gitconfig");
       const sysOut = [`file:${sys}`, "credential.helper", `file:${sys}`, "filter.lfs.clean", ""].join("\0");
@@ -21389,6 +21391,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         return args.includes("--git-dir") ? `${commonDir}/worktrees/w\n` : `${commonDir}\n`;
       }
       if (args[0] === "remote") return "https://github.com/a/b.git\n";
+      if (args[0] === "var") return state.gitVar?.[args[1]] ?? "";
       if (args[0] === "log") return state.commits.map(([oid, subject]) => `${oid}\t${subject}\n`).join("");
       if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+x";
       if (args[0] === "rev-list") return args.includes("--min-parents=2") ? "0\n" : `${state.ahead ?? 0}\n`;
@@ -21442,6 +21445,44 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         f.agent.stop();
         again?.agent.stop();
       }
+    });
+
+    await atest("agent restart: git's own system config (Git for Windows' etc/gitconfig, named by `git var`) doesn't stop the push place from being rebuilt; unnamed, it does", async () => {
+      const A = "a".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const sysDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-git-system-"));
+      const sys = path.join(sysDir, "gitconfig");
+      // The fingerprint reads every config file git loads: the system one is there.
+      nfsA.writeFileSync(sys, "[credential]\n\thelper = manager\n");
+      const recoverWith = async (gitVar) => {
+        const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+        nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+        const state = { commits: [] };
+        const f = agentFixture({ pr: mine, script: askingDrive, captureScript: captureJs, git: worktreeGit(commonDir, A, state), tickMs: 20, openResume: async () => {} });
+        let again;
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          const item = await continueIt(f);
+          f.agent.stop();
+          listWorktree(commonDir, item.worktree);
+          state.commits = fourCommits;
+          state.ahead = 4;
+          state.config = [`file:${sys}`, "credential.helper", `file:${sys}`, "filter.lfs.clean", `file:${commonDir}/config`, "core.bare", ""].join("\0");
+          state.gitVar = gitVar;
+          again = agentFixture({ home: f.dir, pr: mine, script: askingDrive, git: worktreeGit(commonDir, A, state), tickMs: 20 });
+          again.agent.onSnapshot(again.snapshot);
+          await until(() => only(again)[0].localWork !== undefined || only(again)[0].pushTo !== undefined);
+          return only(again)[0];
+        } finally {
+          f.agent.stop();
+          again?.agent.stop();
+        }
+      };
+      const named = await recoverWith({ GIT_CONFIG_SYSTEM: `${sys}\n` });
+      assert.strictEqual(named.pushTo?.recovered, true, "git's own system file is yours");
+      const unnamed = await recoverWith({});
+      assert.strictEqual(unnamed.pushTo, undefined, "a file git doesn't name is still refused");
+      assert.match(unnamed.localWork?.reason ?? "", /credential\.helper/);
     });
 
     await atest("agent restart: a drive the app's closing cut short goes on in its own session and worktree; its push place is rebuilt first and pushed only on your click", async () => {

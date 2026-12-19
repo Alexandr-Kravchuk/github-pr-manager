@@ -1285,7 +1285,7 @@ async function mockAgentAction(action: AgentAction): Promise<{ ok: true } | { ok
         agentState.running = agentState.running.filter((r) => r !== running);
         Object.assign(it, {
           state: "done",
-          headline: action.type === "stop" ? "Stopped by you" : "You took it over in your terminal",
+          headline: action.type === "stop" ? "Stopped by you" : "You took it over in Claude",
           finishedAt: at,
           worktree: "/tmp/x",
         });
