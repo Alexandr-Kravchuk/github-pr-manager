@@ -299,13 +299,16 @@
 }
 [data-ui="softui"] .shadow-tile {
   border-radius: 1.5rem;
-  background-image: var(--soft-face);
 }
 [data-ui="softui"] :is(.rounded-xl.border.border-line, section.rounded-lg.border.border-line) {
   border-color: transparent;
   border-radius: 1.5rem;
-  background-image: var(--soft-face);
   box-shadow: var(--tile-shadow);
+}
+/* The convex face is an opaque image: only over the plain surface fill, or it
+   would hide a tinted panel's own colour (the Board's amber hold banner). */
+[data-ui="softui"] :is(.shadow-tile, .rounded-xl.border.border-line, section.rounded-lg.border.border-line).bg-surface {
+  background-image: var(--soft-face);
 }
 [data-ui="softui"] .table-scroll {
   border-radius: 1.5rem;
@@ -342,7 +345,8 @@
 }
 
 /* Segmented controls: a pressed-in track with the chosen segment an orange,
-   glowing pill. Its children inherit the white text, or a count with its own
+   glowing pill — only inside such a track: a lone toggle that is on (an
+   author's avatar) stays as it is. Its children inherit the white text, or a count with its own
    colour class is lost on the orange. */
 [data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border {
   border-color: transparent;
@@ -353,13 +357,15 @@
 [data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border > :is(button, [role="radio"]) {
   border-radius: 9999px;
 }
-[data-ui="softui"] :is(button[aria-pressed="true"]:not(.border), [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) {
+[data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border
+  > :is(button[aria-pressed="true"], [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) {
   border-radius: 9999px;
   background-image: var(--soft-accent-fill);
   color: #fff;
   box-shadow: var(--soft-glow);
 }
-[data-ui="softui"] :is(button[aria-pressed="true"]:not(.border), [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) * {
+[data-ui="softui"] :is([role="radiogroup"], [role="tablist"], div:has(> button[aria-pressed])).border
+  > :is(button[aria-pressed="true"], [role="radio"][aria-checked="true"], [role="tab"][aria-selected="true"]) * {
   color: inherit;
 }
 
@@ -369,6 +375,15 @@
 }
 [data-ui="softui"] header.sticky {
   background-color: color-mix(in oklab, var(--canvas) 85%, transparent);
+}
+/* Floating layers — menus, the base-PR preview, the agent popover, dialogs:
+   canvas and surface are one colour here, so over a card a menu had no edge
+   in the dark theme. A step lighter, rounder, on a deep shadow. */
+[data-ui="softui"] :is([role="menu"], [role="tooltip"], [role="dialog"], [role="listbox"]) {
+  border-color: var(--line-strong);
+  border-radius: 1rem;
+  background-color: var(--elevated);
+  box-shadow: 0 18px 40px -8px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.2);
 }
 [data-ui="softui"] ::selection {
   background-color: color-mix(in oklab, var(--soft-accent) 35%, transparent);
