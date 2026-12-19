@@ -10460,6 +10460,9 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         cl.claudeDesktopUrl("/Users/me/my repo", "/drive-pr-green https://x/pull/1?a=b&c"),
         "claude://code/new?q=Use%20the%20%2Fdrive-pr-green%20skill%3A%20https%3A%2F%2Fx%2Fpull%2F1%3Fa%3Db%26c&folder=%2FUsers%2Fme%2Fmy%20repo",
       );
+      // "Open in Claude" on an agent run with Claude Desktop chosen: Desktop's resume link, no terminal.
+      const sid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+      assert.strictEqual(launcher.claudeDesktopResumeUrl(sid), `claude://resume?session=${sid}`);
       // Desktop turns a leading "/" of a linked prompt into "/ ", so the command is named in words.
       assert.strictEqual(
         cl.desktopPrompt("/creatio-code-review https://x/pull/1 Run dry."),
@@ -11013,6 +11016,15 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(v.validateInTerminal(true), true);
       assert.strictEqual(v.validateInTerminal(false), false);
       for (const bad of ["true", 1, null, {}]) assert.throws(() => v.validateInTerminal(bad), /boolean/);
+    });
+
+    await atest("agent Open in Claude: with Claude Desktop chosen, Desktop imports the session by its id", async () => {
+      const sid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+      const opened = [];
+      await launcher.resumeClaudeSession("/tmp/wt", sid, "desktop", async (url) => { opened.push(url); });
+      assert.deepStrictEqual(opened, [`claude://resume?session=${sid}`]);
+      await assert.rejects(launcher.resumeClaudeSession("/tmp/wt", "not-a-session-id-not-a-session-id-x", "desktop", async (url) => { opened.push(url); }));
+      assert.strictEqual(opened.length, 1, "a malformed id opens nothing");
     });
 
     await atest("claude menu: in terminal opens the default terminal although Settings pick Claude Desktop", async () => {
@@ -21189,6 +21201,13 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       // The label names the file as the platform resolves it (C:\tmp\x on Windows).
       const tmpX = path.resolve("/tmp/x");
       assert.deepStrictEqual(driveM.redirectingKeys(more, "/repo/wt", ["/repo/.git"], ["/home/me/.gitconfig"]), ["remote.origin.pushurl", "credential.helper", "http.proxy", "include.path", `user.name (from ${tmpX})`]);
+      // Git for Windows' system file, named by `git var GIT_CONFIG_SYSTEM`, is yours like /etc/gitconfig.
+      assert.deepStrictEqual(driveM.gitVarFiles("C:/Program Files/Git/etc/gitconfig\r\n"), ["C:/Program Files/Git/etc/gitconfig"].filter((f) => path.isAbsolute(f)));
+      assert.deepStrictEqual(driveM.gitVarFiles("/home/me/.config/git/config\n/home/me/.gitconfig\n\nrelative\n"), ["/home/me/.config/git/config", "/home/me/.gitconfig"]);
+      const sys = path.resolve("/opt/git/etc/gitconfig");
+      const sysOut = [`file:${sys}`, "credential.helper", `file:${sys}`, "filter.lfs.clean", ""].join("\0");
+      assert.deepStrictEqual(driveM.redirectingKeys(sysOut, "/repo/wt", ["/repo/.git"], driveM.gitVarFiles(`${sys}\n`)), []);
+      assert.deepStrictEqual(driveM.redirectingKeys(sysOut, "/repo/wt", ["/repo/.git"], []), [`credential.helper (from ${sys})`, `filter.lfs.clean (from ${sys})`], "unnamed, it is still refused");
       // The agent's clone: its own gh helpers are allowed by name and file, nothing else is.
       const allowed = (key, file) => key === "credential.helper" && file === path.resolve("/repo/.git/config");
       assert.deepStrictEqual(driveM.redirectingKeys(more, "/repo/wt", ["/repo/.git"], ["/home/me/.gitconfig"], allowed), ["remote.origin.pushurl", "http.proxy", "include.path", `user.name (from ${tmpX})`]);

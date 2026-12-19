@@ -84,7 +84,7 @@ import {
 import { execFileSync } from "node:child_process";
 
 import { launcherEnv } from "../../shared/claude-launch";
-import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
+import { collectDrive, gitBuiltinConfig, gitFingerprint, gitVarFiles, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
 import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type RunSpec, type Spawner } from "./runner";
 import { attachDetached, discardRunEnv, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
@@ -3022,7 +3022,14 @@ export function createAgent(deps: AgentDeps): Agent {
     const builtin = await git(["--exec-path"], checkout)
       .then((o) => (o.trim() ? [gitBuiltinConfig(o.trim())] : []))
       .catch(() => []);
+    // The system and global files this git reads, by its own word: Git for
+    // Windows' is `C:\Program Files\Git\etc\gitconfig` (credential.helper,
+    // filter.lfs.* …), which none of the fixed paths below names.
+    const named = await Promise.all(
+      ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"].map((v) => git(["var", v], checkout).then(gitVarFiles).catch(() => [] as string[])),
+    );
     const redirects = redirectingKeys(origins, dir, [commonDir, worktreeGitDir, dir], [
+      ...named.flat(),
       ...builtin,
       path.join(home, ".gitconfig"),
       path.join(xdg, "git", "config"),
