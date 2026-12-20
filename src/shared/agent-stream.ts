@@ -342,6 +342,18 @@ export interface WorkflowStop {
  */
 export const PARTIAL_REVIEW_WHY = "The review couldn't read the whole change";
 
+/**
+ * A `coverageError` that names what its reviewers left unread — what the PR's
+ * size causes, so another run stops the same way. The workflow's own fillers
+ * for a slip (`coverage incomplete`, a missing diff end token) are no such
+ * list: a run like that may get through the next time.
+ */
+function namesUnread(coverageError: string): boolean {
+  const slips = /^(?:\[slice \d+\] )?(?:coverage incomplete|the pass did not return the diff\.patch end token)$/;
+  const parts = coverageError.split(" | ").map((p) => p.trim()).filter(Boolean);
+  return parts.some((p) => !slips.test(p));
+}
+
 export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
   if (status !== "completed") return { text: `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`, atPreflight: false };
   if (outputText === null) return null;
@@ -359,7 +371,7 @@ export function workflowAbort(status: string, outputText: string | null): Workfl
     text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`,
     atPreflight: str(res.reason).startsWith("preflight"),
     ...(str(res.reason) ? { reason: str(res.reason) } : {}),
-    ...(str(res.reason) === "review-failed" && str(res.coverageError) ? { unread: shorten(str(res.coverageError), 300) } : {}),
+    ...(str(res.reason) === "review-failed" && namesUnread(str(res.coverageError)) ? { unread: shorten(str(res.coverageError), 300) } : {}),
   };
 }
 

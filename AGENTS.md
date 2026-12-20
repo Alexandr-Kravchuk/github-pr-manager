@@ -1476,7 +1476,14 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   (`RunProgress.workflowEnd`), main reads the result there, in the session's
   own `tasks` folder only (`reviewWorkflowStop`), and a review whose workflow
   aborted or failed (`workflowAbort`) ends as "The review didn't run" — a
-  failure with its one try again, no diagrams and no Approve.
+  failure with its one try again, no diagrams and no Approve. One stop gets
+  no try again: `review-failed` whose `coverageError` names what its
+  reviewers left unread (`unread`; the workflow's own fillers for a slip,
+  "coverage incomplete" or a missing diff end token, don't count). Another
+  run on that head stops the same way — creatio-ai-app-development-toolkit
+  #380 did seven times, ~20 min each — so it fails as `PARTIAL_REVIEW_WHY`,
+  names the unread parts and passes `noRetry` to `failRun`. A push is a new
+  head and gets a review again.
 - **A refused call is a wasted step, so the rules say what works first and a
   refusal says what to do instead.** Each refusal costs a step that re-reads
   the whole context (2026-11-25: 469 refused calls in 68 runs, ~16% of the
