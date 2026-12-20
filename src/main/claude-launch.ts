@@ -266,16 +266,32 @@ async function openTerminal(
   );
 }
 
+/** Claude Desktop's link that imports and opens an existing CLI session. */
+export function claudeDesktopResumeUrl(sessionId: string): string {
+  return `claude://resume?session=${encodeURIComponent(sessionId)}`;
+}
+
 /**
  * Opens a terminal in `dir` continuing an existing Claude Code session —
  * `claude --resume <id>` — for the PR agent's "Continue in session" and "Take
- * over". Always a terminal: Claude Desktop's link starts new sessions only.
+ * over". With Claude Desktop chosen it opens `claude://resume?session=<id>`
+ * instead: Desktop imports the CLI session by its id (`importCliSession`,
+ * checked in Desktop 1.39161) and asks once before it runs it.
  * `sessionId` is a UUID the agent minted, so it needs no quoting beyond the
  * POSIX helper's.
  */
-export async function resumeClaudeSession(dir: string, sessionId: string, terminal: ClaudeTerminal): Promise<void> {
-  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) throw new Error("Not a session id.");
-  const term: Exclude<ClaudeTerminal, "desktop"> = terminal === "desktop" ? "auto" : terminal;
+export async function resumeClaudeSession(
+  dir: string,
+  sessionId: string,
+  terminal: ClaudeTerminal,
+  openUrl: (url: string) => Promise<void>,
+): Promise<void> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) throw new Error("Not a session id.");
+  if (terminal === "desktop") {
+    await openUrl(claudeDesktopResumeUrl(sessionId));
+    return;
+  }
+  const term = terminal;
   await openTerminalWith(
     {
       posix: posixLaunchCommand(dir, "").replace(/ ''$/, ` --resume ${sessionId}`),

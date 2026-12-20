@@ -1454,7 +1454,7 @@ function startApp(): void {
       // Behind each review's publish wrapper: records what the review would post.
       captureScript: unpackedScript("capture.js"),
       execPath: process.execPath,
-      openResume: (dir, sessionId) => resumeClaudeSession(dir, sessionId, loadSettings().claude.terminal),
+      openResume: (dir, sessionId) => resumeClaudeSession(dir, sessionId, loadSettings().claude.terminal, (url) => shell.openExternal(url)),
       fetchPr: async (pr) => {
         const host = toHostConfigs(loadSettings()).find((h) => h.label === pr.hostLabel);
         return host ? fetchPullRequest(host, pr.id, pr.roles) : null;

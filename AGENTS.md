@@ -623,7 +623,13 @@ already has keeps the ledger's reason
   push URL that is the PR's repository, and refused while the
   repository's config could redirect a push or run a program for it
   (`redirectingKeys`: insteadOf, pushurl, credential/http/protocol keys,
-  sshCommand, askPass, any include) — mark it `recovered` (pushed only on
+  sshCommand, askPass, any include; a key from a file outside the
+  repository counts unless the file is yours — the ones git itself names
+  through `git var GIT_CONFIG_SYSTEM`/`GIT_CONFIG_GLOBAL`, Git for Windows'
+  `C:\Program Files\Git\etc\gitconfig` among them, plus fixed paths like
+  `~/.gitconfig` and `/etc/gitconfig`; unnamed, Git for Windows'
+  `credential.helper` and `filter.lfs.*` refused every recovered drive) —
+  mark it `recovered` (pushed only on
   your click) and
   read the commits again, those your session made since included. What
   still can't be read becomes `localWork` (the folder and `rev-list`'s
@@ -650,7 +656,11 @@ already has keeps the ledger's reason
   taken before the session. A drive's replies are held once when they cite a commit id the
   PR doesn't have (`shasNotOnPr`), and a PR head that moved only by the
   run's own commits (the run's head under it, it under the worktree's
-  HEAD) doesn't stop them. "Open in Claude" (`continue`)
+  HEAD) doesn't stop them. "Open in Claude" (`continue`) — `claude
+  --resume <id>` in a terminal, or, with Claude Desktop chosen,
+  `claude://resume?session=<id>`, which Desktop imports by the CLI session's
+  id and asks once before running (not yet checked that Desktop's turns land
+  in the same transcript the card follows) —
   does not leave the card behind: a drive's or a review's card follows the
   session it resumed (`item.follow` in `state.json`, so a restart goes on
   following it) on the agent's own timer — a stat per tick, the transcript's

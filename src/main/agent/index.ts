@@ -84,7 +84,7 @@ import {
 import { execFileSync } from "node:child_process";
 
 import { launcherEnv } from "../../shared/claude-launch";
-import { collectDrive, gitBuiltinConfig, gitFingerprint, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
+import { collectDrive, gitBuiltinConfig, gitFingerprint, gitVarFiles, isPlainBranch, pushArgs, redirectingKeys, safeGit, snapshotSsh, withNoHooks, withSshSnapshot, type GitPlace } from "./drive";
 import { claudeSessionRoots, cutShort, preflightFor, runTempEnv, freshHooksDir, hookCommand, sessionFolders, sessionGitEnv, spawnClaude, startRun, writeGuardFile, writeRunSettings, type RunHandle, type RunSpec, type Spawner } from "./runner";
 import { attachDetached, discardRunEnv, endOrphanedClaude, hasDetachedRun, launchDetached, PROC_DIR, requestRun, type DetachedOptions } from "./detached";
 import { drawDiagrams, existingDiagramUrl, type MermaidChecker } from "./diagrams";
@@ -2679,11 +2679,11 @@ export function createAgent(deps: AgentDeps): Agent {
     // ran out of time or found nothing to post — is a note on its card.
     if (entry.takeOver) {
       item.state = "done";
-      item.headline = "You took it over in your terminal";
+      item.headline = "You took it over in Claude";
       store.data.ledger[item.key].state = "failed";
       if (deps.openResume) {
         await deps.openResume(dir, sessionId).catch((e) => {
-          item.headline = `Could not open your terminal: ${(e as Error).message}`;
+          item.headline = `Could not open the session: ${(e as Error).message}`;
         });
       }
     } else if (entry.offStop) {
@@ -3040,7 +3040,14 @@ export function createAgent(deps: AgentDeps): Agent {
     const builtin = await git(["--exec-path"], checkout)
       .then((o) => (o.trim() ? [gitBuiltinConfig(o.trim())] : []))
       .catch(() => []);
+    // The system and global files this git reads, by its own word: Git for
+    // Windows' is `C:\Program Files\Git\etc\gitconfig` (credential.helper,
+    // filter.lfs.* …), which none of the fixed paths below names.
+    const named = await Promise.all(
+      ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"].map((v) => git(["var", v], checkout).then(gitVarFiles).catch(() => [] as string[])),
+    );
     const redirects = redirectingKeys(origins, dir, [commonDir, worktreeGitDir, dir], [
+      ...named.flat(),
       ...builtin,
       path.join(home, ".gitconfig"),
       path.join(xdg, "git", "config"),
@@ -4132,12 +4139,12 @@ export function createAgent(deps: AgentDeps): Agent {
         try {
           await deps.openResume(where, item.sessionId);
         } catch (e) {
-          return { ok: false, error: `Could not open your terminal: ${(e as Error).message}` };
+          return { ok: false, error: `Could not open the session: ${(e as Error).message}` };
         }
         // What you settle in it comes back to this card (`followSessions`).
         if (item.state === "needsYou" && FOLLOWED.has(item.scenario)) {
           item.follow = { since: item.follow?.since ?? stamp(), cwd: where, ...(item.follow?.seen ? { seen: item.follow.seen } : {}) };
-          logRun(item, "following", { sessionId: item.sessionId, detail: "the session you continued in your terminal" });
+          logRun(item, "following", { sessionId: item.sessionId, detail: "the session you continued in Claude" });
           void store.save();
         }
         return { ok: true };

@@ -284,6 +284,18 @@ export function gitBuiltinConfig(execPath: string): string {
 }
 
 /**
+ * The files `git var GIT_CONFIG_SYSTEM` / `GIT_CONFIG_GLOBAL` print, one per
+ * line (the global one may name two: XDG's and ~/.gitconfig). Only absolute
+ * paths: they are compared with the origins git lists.
+ */
+export function gitVarFiles(out: string): string[] {
+  return out
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && path.isAbsolute(l));
+}
+
+/**
  * Settings in the repository's own config that would send a push somewhere
  * else or start a program for it — `url.<x>.insteadOf`/`pushInsteadOf`
  * rewrite even a URL given outright, `core.sshCommand`/`core.gitProxy` run
