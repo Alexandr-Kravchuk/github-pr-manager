@@ -12969,6 +12969,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
       }
       assert.deepStrictEqual(stream.workflowAbort("failed", null), { text: "the review workflow failed", atPreflight: false });
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: "[slice 1] core.mjs not read" } })), { text: "the review workflow stopped at review-failed", atPreflight: false, reason: "review-failed", unread: "[slice 1] core.mjs not read" });
+      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", coverageError: "x" } })).unread, undefined);
       assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
     });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));

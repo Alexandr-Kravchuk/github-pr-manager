@@ -331,7 +331,16 @@ export interface WorkflowStop {
   atPreflight: boolean;
   /** The workflow's own reason code ("publish-failed", "preflight-…"), when it gave one. */
   reason?: string;
+  /** Its reviewers left part of the change unread (`review-failed` with a `coverageError`): what they named. */
+  unread?: string;
 }
+
+/**
+ * The headline of a review whose reviewers could not read the whole change.
+ * Another run reads no more of it — the PR is too big for the agent — so such
+ * a failure is not tried again by itself.
+ */
+export const PARTIAL_REVIEW_WHY = "The review couldn't read the whole change";
 
 export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
   if (status !== "completed") return { text: `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`, atPreflight: false };
@@ -350,6 +359,7 @@ export function workflowAbort(status: string, outputText: string | null): Workfl
     text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`,
     atPreflight: str(res.reason).startsWith("preflight"),
     ...(str(res.reason) ? { reason: str(res.reason) } : {}),
+    ...(str(res.reason) === "review-failed" && str(res.coverageError) ? { unread: shorten(str(res.coverageError), 300) } : {}),
   };
 }
 
