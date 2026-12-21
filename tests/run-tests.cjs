@@ -22465,6 +22465,52 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent Start now: after a usage wait you let go of, it claims the first run; a first run that ended before Claude answered holds no Start now while paused", async () => {
+      const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+      let spawned = 0;
+      const f = agentFixture({
+        agent: { limits: { parallel: 3 } },
+        git: (args) => {
+          const at = args.indexOf("add");
+          if (at > 0 && args[at - 1] === "worktree") nfsA.mkdirSync(args[at + 3], { recursive: true });
+          return "";
+        },
+        script: (c) => {
+          spawned += 1;
+          emit(c, { type: "system", subtype: "init", session_id: `s${spawned}` });
+          if (spawned === 1) {
+            emit(c, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt } });
+            emit(c, { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit · resets 9:50pm" });
+            setImmediate(() => c.emit("exit", 1));
+          }
+        },
+      });
+      const byPr = (id) => only(f).find((i) => i.prId === id);
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().heldUntil !== null && byPr("PR_R")?.state === "queued");
+        f.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }), reviewPr({ id: "PR_C", number: 9 }));
+        f.agent.onSnapshot(f.snapshot);
+        await f.agent.act({ type: "pauseAgent" });
+        assert.deepStrictEqual(await f.agent.act({ type: "tryNow" }), { ok: true });
+        // The first run since the wait was let go: yours.
+        assert.deepStrictEqual(await f.agent.act({ type: "startNow", runId: byPr("PR_B").runId }), { ok: true });
+        const next = await f.agent.act({ type: "startNow", runId: byPr("PR_C").runId });
+        assert.strictEqual(next.ok, false);
+        assert.match(next.error, /must get through Claude's limit first/);
+        // That run ends before Claude said anything: it no longer holds the next Start now, paused or not.
+        await until(() => f.children.length === 2);
+        emit(f.children[1], { type: "result", subtype: "success", is_error: true, result: "boom" });
+        setImmediate(() => f.children[1].emit("exit", 1));
+        await until(() => byPr("PR_B").state !== "working");
+        assert.strictEqual(f.agent.getState().paused, true);
+        assert.deepStrictEqual(await f.agent.act({ type: "startNow", runId: byPr("PR_C").runId }), { ok: true });
+        await until(() => f.children.length === 3);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     await atest("agent Start now: the budget, a host that is down, your own session on the PR and a usage hold each refuse with the reason", async () => {
       // Budget: the day's runs spent it; the queued PR waits, and Start now says so.
       const budget = agentFixture({

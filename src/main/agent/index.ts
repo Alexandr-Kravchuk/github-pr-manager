@@ -966,6 +966,26 @@ export function createAgent(deps: AgentDeps): Agent {
     store.data.usageHold = { until, why: hold.why, ...(hold.usage !== undefined ? { usage: hold.usage } : {}), ...(hold.signIn ? { signIn: true as const } : {}) };
     void store.save();
   }
+  /**
+   * Claude's usage as it holds a start now — tick's and Start now's one gate.
+   * A hold that has ended is put away here: a sign-in hold ends on a guess, not
+   * a reset Claude named, so one run (the next to start) finds out whether you
+   * signed in. A first run after a released hold that ended before Claude said
+   * anything (its checkout failed, say) no longer holds the rest: the next one
+   * finds out.
+   */
+  function usageGate(cap: number): UsageHold | null {
+    const usage = usageHoldNow(cap);
+    if (usage) return usage;
+    if (store.data.usageHold) {
+      if (store.data.usageHold.signIn && !usageProbe) usageProbe = { runId: null };
+      delete store.data.usageHold;
+      void store.save();
+      changed();
+    }
+    if (usageProbe?.runId && !store.data.items.some((i) => i.runId === usageProbe!.runId && (i.state === "working" || starting.has(i.runId)))) usageProbe.runId = null;
+    return null;
+  }
   /** What a run's end cost counts toward the day's budget. */
   function spend(costUsd: unknown): void {
     if (typeof costUsd === "number" && Number.isFinite(costUsd) && costUsd > 0) store.data.costToday = (store.data.costToday ?? 0) + costUsd;
@@ -3871,17 +3891,8 @@ export function createAgent(deps: AgentDeps): Agent {
     // Paused: nothing starts, whoever asked.
     if (store.data.paused) return noteHold(queued.length > 0 ? "paused" : null);
     // Claude's limit, or the agent's cap on it: nothing starts, whoever asked.
-    const usage = usageHoldNow(s.limits.usageCap);
+    const usage = usageGate(s.limits.usageCap);
     if (usage) return noteHold(queued.length > 0 ? `${usage.why} until ${new Date(usage.until).toISOString()}` : null);
-    if (store.data.usageHold) {
-      // A sign-in hold ends on a guess, not a reset Claude named: one run finds out whether you signed in.
-      if (store.data.usageHold.signIn && !usageProbe) usageProbe = { runId: null };
-      delete store.data.usageHold;
-      void store.save();
-      changed();
-    }
-    // The first run after a released hold ended before Claude said anything (its checkout failed, say): the next one finds out.
-    if (usageProbe?.runId && !store.data.items.some((i) => i.runId === usageProbe!.runId && i.state === "working")) usageProbe.runId = null;
     const snapshot = deps.getSnapshot();
     const byId = new Map((snapshot?.pullRequests ?? []).map((p) => [p.id, p]));
     /** Why queued runs wait this tick — a full house of parallel runs is the queue working, not a hold. */
@@ -3951,7 +3962,7 @@ export function createAgent(deps: AgentDeps): Agent {
     if (store.data.items.some((i) => i.state === "needsYou" && i.interrupted)) {
       return { ok: false, error: "The agent is still sorting out the runs the app's closing cut short — try again in a moment." };
     }
-    const usage = usageHoldNow(s.limits.usageCap);
+    const usage = usageGate(s.limits.usageCap);
     if (usage) return { ok: false, error: `Held: ${usage.why} until ${clockTime(new Date(usage.until).toISOString())}.` };
     if (usageProbe?.runId) return { ok: false, error: "Held: the first run since the usage wait was let go must get through Claude's limit first." };
     if (store.data.runsToday >= s.limits.perDay) return { ok: false, error: `Held: the daily limit of ${s.limits.perDay} runs is reached.` };
