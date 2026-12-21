@@ -942,6 +942,13 @@ function StatusRow({ e, state, first, run, onOpen, compact = false }: { e: Board
   // The row's own extras: watch a run, move one up the line.
   const extra: BoardChoice[] = [];
   if (item?.state === "working" && state.headerChip) extra.push({ label: "Watch", does: "The plan, the log, and a note to the agent.", act: undefined });
+  // While paused, too: this one run only — the agent stays paused, and what the run would send waits for you.
+  if (item?.state === "queued")
+    extra.push({
+      label: "Start now",
+      does: state.paused ? "Runs this one now; the agent stays paused and its result waits for you." : "Runs this one now, ahead of the line.",
+      act: { type: "startNow", runId: item.runId },
+    });
   if (item?.state === "queued" && first && first !== item.runId) extra.push({ label: "Run it next", does: "Puts it at the front of the line.", act: { type: "moveQueued", runId: item.runId, before: first } });
   const choices = [...extra, ...e.choices];
   const title = (

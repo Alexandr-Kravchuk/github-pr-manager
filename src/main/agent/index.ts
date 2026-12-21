@@ -748,7 +748,7 @@ interface Running {
 }
 
 /** What starts a session — refused while the agent is off; everything else is your own click and works. */
-const STARTS_A_RUN: ReadonlySet<AgentAction["type"]> = new Set(["enqueue", "retry", "reviewAnyway", "answer", "tryNow"]);
+const STARTS_A_RUN: ReadonlySet<AgentAction["type"]> = new Set(["enqueue", "retry", "reviewAnyway", "answer", "tryNow", "startNow"]);
 
 export function createAgent(deps: AgentDeps): Agent {
   const now = deps.now ?? (() => new Date());
@@ -811,6 +811,26 @@ export function createAgent(deps: AgentDeps): Agent {
    * a run per parallel slot, and its reading brings the hold back.
    */
   let usageProbe: { runId: string | null } | null = null;
+  /** Runs you started yourself with Start now: a paused agent doesn't pause them as they start. */
+  const startedNow = new Set<string>();
+  /**
+   * Runs whose `run()` has begun, by tick or Start now. A resume stays "queued"
+   * while it ends an orphaned session and rebuilds a drive's push place, so the
+   * item's state alone can't keep the other starter off it: neither starts a run
+   * in this set again, and both count it toward the parallel cap.
+   */
+  const starting = new Set<string>();
+  /** Starts a run and marks it starting until `run()` returns. */
+  function beginRun(item: AgentItemRecord, pr: PullRequest | null, all: Settings): Promise<void> {
+    starting.add(item.runId);
+    return run(item, pr, all)
+      .catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`))
+      .finally(() => starting.delete(item.runId));
+  }
+  /** Runs that hold a slot: working, or started and still getting there. */
+  function busyRuns(): number {
+    return store.data.items.filter((i) => i.state === "working" || (i.state === "queued" && starting.has(i.runId))).length;
+  }
   /** When the last plan's first PR waiting to settle has (`PlanResult.wakeAt`): the tick plans again then. */
   let replanAt: number | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -945,6 +965,26 @@ export function createAgent(deps: AgentDeps): Agent {
     if (was && was.until === until && was.why === hold.why && was.usage === hold.usage && was.signIn === hold.signIn) return;
     store.data.usageHold = { until, why: hold.why, ...(hold.usage !== undefined ? { usage: hold.usage } : {}), ...(hold.signIn ? { signIn: true as const } : {}) };
     void store.save();
+  }
+  /**
+   * Claude's usage as it holds a start now — tick's and Start now's one gate.
+   * A hold that has ended is put away here: a sign-in hold ends on a guess, not
+   * a reset Claude named, so one run (the next to start) finds out whether you
+   * signed in. A first run after a released hold that ended before Claude said
+   * anything (its checkout failed, say) no longer holds the rest: the next one
+   * finds out.
+   */
+  function usageGate(cap: number): UsageHold | null {
+    const usage = usageHoldNow(cap);
+    if (usage) return usage;
+    if (store.data.usageHold) {
+      if (store.data.usageHold.signIn && !usageProbe) usageProbe = { runId: null };
+      delete store.data.usageHold;
+      void store.save();
+      changed();
+    }
+    if (usageProbe?.runId && !store.data.items.some((i) => i.runId === usageProbe!.runId && (i.state === "working" || starting.has(i.runId)))) usageProbe.runId = null;
+    return null;
   }
   /** What a run's end cost counts toward the day's budget. */
   function spend(costUsd: unknown): void {
@@ -2420,8 +2460,8 @@ export function createAgent(deps: AgentDeps): Agent {
     entry.handle = handle;
     entry.progress = handle.progress();
     running.set(item.runId, entry);
-    // Paused while it was getting ready: it starts paused too.
-    if (store.data.paused) pauseRun(item, entry, "agent");
+    // Paused while it was getting ready: it starts paused too — unless you started it yourself (Start now).
+    if (store.data.paused && !startedNow.has(item.runId)) pauseRun(item, entry, "agent");
     void store.save();
     changed();
     await finishRun(item, entry, { pr, all, folder, dir, sessionId });
@@ -3851,17 +3891,8 @@ export function createAgent(deps: AgentDeps): Agent {
     // Paused: nothing starts, whoever asked.
     if (store.data.paused) return noteHold(queued.length > 0 ? "paused" : null);
     // Claude's limit, or the agent's cap on it: nothing starts, whoever asked.
-    const usage = usageHoldNow(s.limits.usageCap);
+    const usage = usageGate(s.limits.usageCap);
     if (usage) return noteHold(queued.length > 0 ? `${usage.why} until ${new Date(usage.until).toISOString()}` : null);
-    if (store.data.usageHold) {
-      // A sign-in hold ends on a guess, not a reset Claude named: one run finds out whether you signed in.
-      if (store.data.usageHold.signIn && !usageProbe) usageProbe = { runId: null };
-      delete store.data.usageHold;
-      void store.save();
-      changed();
-    }
-    // The first run after a released hold ended before Claude said anything (its checkout failed, say): the next one finds out.
-    if (usageProbe?.runId && !store.data.items.some((i) => i.runId === usageProbe!.runId && i.state === "working")) usageProbe.runId = null;
     const snapshot = deps.getSnapshot();
     const byId = new Map((snapshot?.pullRequests ?? []).map((p) => [p.id, p]));
     /** Why queued runs wait this tick — a full house of parallel runs is the queue working, not a hold. */
@@ -3869,8 +3900,10 @@ export function createAgent(deps: AgentDeps): Agent {
     for (const item of queued) {
       // Counted by state, not by `running`: a run is "working" from its first
       // synchronous step, before its worktree exists and its process starts.
-      const busy = store.data.items.filter((i) => i.state === "working").length;
+      const busy = busyRuns();
       if (busy >= s.limits.parallel) break;
+      // Started already (Start now, or an earlier tick) and still getting to "working".
+      if (starting.has(item.runId)) continue;
       if (store.data.runsToday >= s.limits.perDay) {
         holds.add(`daily limit of ${s.limits.perDay} runs reached`);
         break;
@@ -3894,7 +3927,7 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       // One run per PR at a time.
-      if (store.data.items.some((i) => i.prId === item.prId && i.state === "working")) continue;
+      if (store.data.items.some((i) => i.prId === item.prId && (i.state === "working" || starting.has(i.runId)))) continue;
       // A session of yours opened on it while this waited in the queue: it waits for that session to end.
       const live = pr ? yourSessionOn(pr) : null;
       if (live) {
@@ -3908,9 +3941,46 @@ export function createAgent(deps: AgentDeps): Agent {
         break;
       }
       if (usageProbe) usageProbe.runId = item.runId;
-      void run(item, pr, all).catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`));
+      void beginRun(item, pr, all);
     }
     noteHold(holds.size > 0 ? [...holds].sort().join("; ") : null);
+  }
+
+  /**
+   * Starts one queued run now, on your word: while the agent is paused too,
+   * and in quiet hours. Only this one: the agent stays paused and picks no
+   * other row. It counts against the daily runs, the budget and Claude's
+   * usage like any run, and what it would send by itself still waits for your
+   * Publish or Push while the agent is paused (`finishRun`). A limit that
+   * holds it is told, never passed over in silence.
+   */
+  function startNow(item: AgentItemRecord, all: Settings): AgentActionResult {
+    const s = all.agent;
+    if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be started — this one has started or finished." };
+    // A second click before the first start reached "working" must not start the same run twice.
+    if (starting.has(item.runId)) return { ok: false, error: "It is already starting." };
+    if (store.data.items.some((i) => i.state === "needsYou" && i.interrupted)) {
+      return { ok: false, error: "The agent is still sorting out the runs the app's closing cut short — try again in a moment." };
+    }
+    const usage = usageGate(s.limits.usageCap);
+    if (usage) return { ok: false, error: `Held: ${usage.why} until ${clockTime(new Date(usage.until).toISOString())}.` };
+    if (usageProbe?.runId) return { ok: false, error: "Held: the first run since the usage wait was let go must get through Claude's limit first." };
+    if (store.data.runsToday >= s.limits.perDay) return { ok: false, error: `Held: the daily limit of ${s.limits.perDay} runs is reached.` };
+    if (budgetSpent(store.data.costToday ?? 0, s.limits.costPerDay)) return { ok: false, error: `Held: the daily budget of $${s.limits.costPerDay} is spent.` };
+    const busy = busyRuns();
+    if (busy >= s.limits.parallel) return { ok: false, error: `Held: ${busy} run${busy === 1 ? " is" : "s are"} going, the most at once (Settings › Agent).` };
+    const snapshot = deps.getSnapshot();
+    const pr = snapshot?.pullRequests.find((p) => p.id === item.prId) ?? null;
+    if (!pr && item.scenario !== "afterMerge") return { ok: false, error: NOT_ON_DASHBOARD };
+    const held = hostHeld(snapshot, item.hostLabel);
+    if (held) return { ok: false, error: `Held: ${item.hostLabel} — ${held}.` };
+    if (store.data.items.some((i) => i.prId === item.prId && (i.state === "working" || starting.has(i.runId)))) return { ok: false, error: "The agent is already on this PR." };
+    const live = pr ? yourSessionOn(pr) : null;
+    if (live) return { ok: false, error: sessionOnItError(live) };
+    if (usageProbe) usageProbe.runId = item.runId;
+    startedNow.add(item.runId);
+    void beginRun(item, pr, all).finally(() => startedNow.delete(item.runId));
+    return { ok: true };
   }
 
   /** Puts a PR in the queue on your say-so; its key is its own, so the ledger of the automatic one doesn't stop it. */
@@ -4187,6 +4257,8 @@ export function createAgent(deps: AgentDeps): Agent {
         if (merging.has(item.runId)) return { ok: false, error: "It is being merged already." };
         return mergeItem(item, all, action.method);
       }
+      case "startNow":
+        return startNow(item, all);
       case "moveQueued": {
         if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be moved — this one has started or finished." };
         if (action.before === item.runId) return { ok: true };

@@ -1276,6 +1276,19 @@ async function mockAgentAction(action: AgentAction): Promise<{ ok: true } | { ok
       case "reviewAnyway":
         Object.assign(it, { state: "queued", scenario: "review", headline: "Queued: review (asked by you)", queuedAt: at, output: undefined });
         break;
+      case "startNow": {
+        // Main's own checks, in short: a queued run only, the run limit, one run per PR. The agent stays paused.
+        if (it.state !== "queued") return { ok: false, error: "Only a queued PR can be started — this one has started or finished." };
+        if (items.some((i) => i.prId === it.prId && i.state === "working")) return { ok: false, error: "The agent is already on this PR." };
+        Object.assign(it, { state: "working", startedAt: at, headline: "Reviewing" });
+        agentState.running = [...agentState.running, {
+          runId: it.runId,
+          paused: false,
+          recent: [],
+          progress: { sessionId: null, steps: [], pendingCreates: [], activity: null, lastText: null, toolCalls: 0, rateLimit: { status: "allowed", resetsAt: null }, backgroundTasks: 0, result: null },
+        }];
+        break;
+      }
       case "pause":
       case "resume":
         if (running) running.paused = action.type === "pause";
