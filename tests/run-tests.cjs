@@ -22423,6 +22423,48 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent Start now: unpaused, it and the tick never both start a resumed run that is still getting ready", async () => {
+      // A run Claude's limit refused goes back in line to resume its session; the hold ends a moment later.
+      const resetsAt = Math.ceil(Date.now() / 1000) + 1;
+      let spawned = 0;
+      const f = agentFixture({
+        agent: { limits: { parallel: 3 } },
+        git: (args) => {
+          const at = args.indexOf("add");
+          if (at > 0 && args[at - 1] === "worktree") nfsA.mkdirSync(args[at + 3], { recursive: true });
+          return "";
+        },
+        script: (c) => {
+          spawned += 1;
+          emit(c, { type: "system", subtype: "init", session_id: `s${spawned}` });
+          if (spawned === 1) {
+            emit(c, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt } });
+            emit(c, { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit · resets 9:50pm" });
+            setImmediate(() => c.emit("exit", 1));
+          }
+        },
+      });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => only(f)[0]?.state === "queued" && only(f)[0].resumeSession === true);
+        const runId = only(f)[0].runId;
+        await until(() => Date.now() > resetsAt * 1000 + 50, 5000);
+        // The resume ends an orphaned session first, still "queued": Start now and a tick land in that window.
+        const asked = f.agent.act({ type: "startNow", runId });
+        f.agent.onSnapshot(f.snapshot);
+        const second = await f.agent.act({ type: "startNow", runId });
+        await asked;
+        assert.strictEqual(second.ok, false, "a run already starting is not started again");
+        await until(() => f.children.length >= 2);
+        await new Promise((r) => setTimeout(r, 50));
+        await tickOnce();
+        assert.strictEqual(f.children.length, 2, "the refused run, then one resume — not two");
+        assert.strictEqual(f.agent.getState().runsToday, 2);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     await atest("agent Start now: the budget, a host that is down, your own session on the PR and a usage hold each refuse with the reason", async () => {
       // Budget: the day's runs spent it; the queued PR waits, and Start now says so.
       const budget = agentFixture({

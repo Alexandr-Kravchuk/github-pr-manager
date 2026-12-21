@@ -813,6 +813,24 @@ export function createAgent(deps: AgentDeps): Agent {
   let usageProbe: { runId: string | null } | null = null;
   /** Runs you started yourself with Start now: a paused agent doesn't pause them as they start. */
   const startedNow = new Set<string>();
+  /**
+   * Runs whose `run()` has begun, by tick or Start now. A resume stays "queued"
+   * while it ends an orphaned session and rebuilds a drive's push place, so the
+   * item's state alone can't keep the other starter off it: neither starts a run
+   * in this set again, and both count it toward the parallel cap.
+   */
+  const starting = new Set<string>();
+  /** Starts a run and marks it starting until `run()` returns. */
+  function beginRun(item: AgentItemRecord, pr: PullRequest | null, all: Settings): Promise<void> {
+    starting.add(item.runId);
+    return run(item, pr, all)
+      .catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`))
+      .finally(() => starting.delete(item.runId));
+  }
+  /** Runs that hold a slot: working, or started and still getting there. */
+  function busyRuns(): number {
+    return store.data.items.filter((i) => i.state === "working" || (i.state === "queued" && starting.has(i.runId))).length;
+  }
   /** When the last plan's first PR waiting to settle has (`PlanResult.wakeAt`): the tick plans again then. */
   let replanAt: number | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -3871,8 +3889,10 @@ export function createAgent(deps: AgentDeps): Agent {
     for (const item of queued) {
       // Counted by state, not by `running`: a run is "working" from its first
       // synchronous step, before its worktree exists and its process starts.
-      const busy = store.data.items.filter((i) => i.state === "working").length;
+      const busy = busyRuns();
       if (busy >= s.limits.parallel) break;
+      // Started already (Start now, or an earlier tick) and still getting to "working".
+      if (starting.has(item.runId)) continue;
       if (store.data.runsToday >= s.limits.perDay) {
         holds.add(`daily limit of ${s.limits.perDay} runs reached`);
         break;
@@ -3896,7 +3916,7 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       // One run per PR at a time.
-      if (store.data.items.some((i) => i.prId === item.prId && i.state === "working")) continue;
+      if (store.data.items.some((i) => i.prId === item.prId && (i.state === "working" || starting.has(i.runId)))) continue;
       // A session of yours opened on it while this waited in the queue: it waits for that session to end.
       const live = pr ? yourSessionOn(pr) : null;
       if (live) {
@@ -3910,7 +3930,7 @@ export function createAgent(deps: AgentDeps): Agent {
         break;
       }
       if (usageProbe) usageProbe.runId = item.runId;
-      void run(item, pr, all).catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`));
+      void beginRun(item, pr, all);
     }
     noteHold(holds.size > 0 ? [...holds].sort().join("; ") : null);
   }
@@ -3927,7 +3947,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const s = all.agent;
     if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be started — this one has started or finished." };
     // A second click before the first start reached "working" must not start the same run twice.
-    if (startedNow.has(item.runId)) return { ok: false, error: "It is already starting." };
+    if (starting.has(item.runId)) return { ok: false, error: "It is already starting." };
     if (store.data.items.some((i) => i.state === "needsYou" && i.interrupted)) {
       return { ok: false, error: "The agent is still sorting out the runs the app's closing cut short — try again in a moment." };
     }
@@ -3936,21 +3956,19 @@ export function createAgent(deps: AgentDeps): Agent {
     if (usageProbe?.runId) return { ok: false, error: "Held: the first run since the usage wait was let go must get through Claude's limit first." };
     if (store.data.runsToday >= s.limits.perDay) return { ok: false, error: `Held: the daily limit of ${s.limits.perDay} runs is reached.` };
     if (budgetSpent(store.data.costToday ?? 0, s.limits.costPerDay)) return { ok: false, error: `Held: the daily budget of $${s.limits.costPerDay} is spent.` };
-    const busy = store.data.items.filter((i) => i.state === "working").length;
+    const busy = busyRuns();
     if (busy >= s.limits.parallel) return { ok: false, error: `Held: ${busy} run${busy === 1 ? " is" : "s are"} going, the most at once (Settings › Agent).` };
     const snapshot = deps.getSnapshot();
     const pr = snapshot?.pullRequests.find((p) => p.id === item.prId) ?? null;
     if (!pr && item.scenario !== "afterMerge") return { ok: false, error: NOT_ON_DASHBOARD };
     const held = hostHeld(snapshot, item.hostLabel);
     if (held) return { ok: false, error: `Held: ${item.hostLabel} — ${held}.` };
-    if (store.data.items.some((i) => i.prId === item.prId && i.state === "working")) return { ok: false, error: "The agent is already on this PR." };
+    if (store.data.items.some((i) => i.prId === item.prId && (i.state === "working" || starting.has(i.runId)))) return { ok: false, error: "The agent is already on this PR." };
     const live = pr ? yourSessionOn(pr) : null;
     if (live) return { ok: false, error: sessionOnItError(live) };
     if (usageProbe) usageProbe.runId = item.runId;
     startedNow.add(item.runId);
-    void run(item, pr, all)
-      .catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`))
-      .finally(() => startedNow.delete(item.runId));
+    void beginRun(item, pr, all).finally(() => startedNow.delete(item.runId));
     return { ok: true };
   }
 
