@@ -1578,7 +1578,13 @@ export type AgentAction =
   /** Sets a Your-turn card aside until something on its PR changes; `bringBack` puts it back now. */
   | { type: "notNow"; prId: string }
   | { type: "bringBack"; prId: string }
-  | { type: "moveQueued"; runId: string; before: string | null };
+  | { type: "moveQueued"; runId: string; before: string | null }
+  /**
+   * Starts this queued run now, while the agent is paused too: this one only,
+   * past quiet hours, within the run, budget and usage limits; what it would
+   * send by itself still waits for your Publish or Push while paused.
+   */
+  | { type: "startNow"; runId: string };
 
 export type AgentActionResult = { ok: true } | { ok: false; error: string };
 

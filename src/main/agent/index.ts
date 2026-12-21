@@ -748,7 +748,7 @@ interface Running {
 }
 
 /** What starts a session — refused while the agent is off; everything else is your own click and works. */
-const STARTS_A_RUN: ReadonlySet<AgentAction["type"]> = new Set(["enqueue", "retry", "reviewAnyway", "answer", "tryNow"]);
+const STARTS_A_RUN: ReadonlySet<AgentAction["type"]> = new Set(["enqueue", "retry", "reviewAnyway", "answer", "tryNow", "startNow"]);
 
 export function createAgent(deps: AgentDeps): Agent {
   const now = deps.now ?? (() => new Date());
@@ -811,6 +811,8 @@ export function createAgent(deps: AgentDeps): Agent {
    * a run per parallel slot, and its reading brings the hold back.
    */
   let usageProbe: { runId: string | null } | null = null;
+  /** Runs you started yourself with Start now: a paused agent doesn't pause them as they start. */
+  const startedNow = new Set<string>();
   /** When the last plan's first PR waiting to settle has (`PlanResult.wakeAt`): the tick plans again then. */
   let replanAt: number | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -2420,8 +2422,8 @@ export function createAgent(deps: AgentDeps): Agent {
     entry.handle = handle;
     entry.progress = handle.progress();
     running.set(item.runId, entry);
-    // Paused while it was getting ready: it starts paused too.
-    if (store.data.paused) pauseRun(item, entry, "agent");
+    // Paused while it was getting ready: it starts paused too — unless you started it yourself (Start now).
+    if (store.data.paused && !startedNow.has(item.runId)) pauseRun(item, entry, "agent");
     void store.save();
     changed();
     await finishRun(item, entry, { pr, all, folder, dir, sessionId });
@@ -3913,6 +3915,43 @@ export function createAgent(deps: AgentDeps): Agent {
     noteHold(holds.size > 0 ? [...holds].sort().join("; ") : null);
   }
 
+  /**
+   * Starts one queued run now, on your word: while the agent is paused too,
+   * and in quiet hours. Only this one: the agent stays paused and picks no
+   * other row. It counts against the daily runs, the budget and Claude's
+   * usage like any run, and what it would send by itself still waits for your
+   * Publish or Push while the agent is paused (`finishRun`). A limit that
+   * holds it is told, never passed over in silence.
+   */
+  function startNow(item: AgentItemRecord, all: Settings): AgentActionResult {
+    const s = all.agent;
+    if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be started — this one has started or finished." };
+    if (store.data.items.some((i) => i.state === "needsYou" && i.interrupted)) {
+      return { ok: false, error: "The agent is still sorting out the runs the app's closing cut short — try again in a moment." };
+    }
+    const usage = usageHoldNow(s.limits.usageCap);
+    if (usage) return { ok: false, error: `Held: ${usage.why} until ${clockTime(new Date(usage.until).toISOString())}.` };
+    if (usageProbe?.runId) return { ok: false, error: "Held: the first run since the usage wait was let go must get through Claude's limit first." };
+    if (store.data.runsToday >= s.limits.perDay) return { ok: false, error: `Held: the daily limit of ${s.limits.perDay} runs is reached.` };
+    if (budgetSpent(store.data.costToday ?? 0, s.limits.costPerDay)) return { ok: false, error: `Held: the daily budget of $${s.limits.costPerDay} is spent.` };
+    const busy = store.data.items.filter((i) => i.state === "working").length;
+    if (busy >= s.limits.parallel) return { ok: false, error: `Held: ${busy} run${busy === 1 ? " is" : "s are"} going, the most at once (Settings › Agent).` };
+    const snapshot = deps.getSnapshot();
+    const pr = snapshot?.pullRequests.find((p) => p.id === item.prId) ?? null;
+    if (!pr && item.scenario !== "afterMerge") return { ok: false, error: NOT_ON_DASHBOARD };
+    const held = hostHeld(snapshot, item.hostLabel);
+    if (held) return { ok: false, error: `Held: ${item.hostLabel} — ${held}.` };
+    if (store.data.items.some((i) => i.prId === item.prId && i.state === "working")) return { ok: false, error: "The agent is already on this PR." };
+    const live = pr ? yourSessionOn(pr) : null;
+    if (live) return { ok: false, error: sessionOnItError(live) };
+    if (usageProbe) usageProbe.runId = item.runId;
+    startedNow.add(item.runId);
+    void run(item, pr, all)
+      .catch((e) => console.warn(`[agent] run failed: ${(e as Error).message}`))
+      .finally(() => startedNow.delete(item.runId));
+    return { ok: true };
+  }
+
   /** Puts a PR in the queue on your say-so; its key is its own, so the ledger of the automatic one doesn't stop it. */
   function enqueueAsked(
     pr: PullRequest,
@@ -4187,6 +4226,8 @@ export function createAgent(deps: AgentDeps): Agent {
         if (merging.has(item.runId)) return { ok: false, error: "It is being merged already." };
         return mergeItem(item, all, action.method);
       }
+      case "startNow":
+        return startNow(item, all);
       case "moveQueued": {
         if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be moved — this one has started or finished." };
         if (action.before === item.runId) return { ok: true };

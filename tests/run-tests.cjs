@@ -22342,6 +22342,76 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    test("ipc: Start now names a run and nothing else", () => {
+      const runId = "11111111-1111-4111-8111-111111111111";
+      assert.deepStrictEqual(ipcAgent.validateAgentAction({ type: "startNow", runId, path: "/etc" }), { type: "startNow", runId });
+      assert.throws(() => ipcAgent.validateAgentAction({ type: "startNow", runId: "../x" }));
+    });
+
+    await atest("agent Start now: while paused it starts only that queued run, unpaused; the agent stays paused and its result waits for your Publish", async () => {
+      const posted = [];
+      const f = agentFixture({
+        agent: { scenarios: { review: { mode: "on" } }, limits: { parallel: 3 } },
+        script: (c) => {
+          emit(c, { type: "system", subtype: "init", session_id: "s" });
+          c.finish = () => reviewWithPlan("REQUEST_CHANGES")(c);
+        },
+        captureScript: captureJs,
+        fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
+        gh: async (args, opts) => String(args[1]).includes("/files?") ? { code: 1, stdout: "", stderr: "" } : (posted.push(JSON.parse(opts.input)), { code: 0, stdout: "{}", stderr: "" }),
+      });
+      try {
+        await f.agent.act({ type: "pauseAgent" });
+        f.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        f.agent.onSnapshot(f.snapshot);
+        await tickOnce();
+        const byPr = (id) => only(f).find((i) => i.prId === id);
+        assert.deepStrictEqual([byPr("PR_R").state, byPr("PR_B").state], ["queued", "queued"]);
+        assert.deepStrictEqual(await f.agent.act({ type: "startNow", runId: byPr("PR_B").runId }), { ok: true });
+        await until(() => f.agent.getState().running.length === 1);
+        await until(() => typeof f.children[0]?.finish === "function");
+        await tickOnce();
+        assert.strictEqual(byPr("PR_B").state, "working");
+        assert.strictEqual(f.agent.getState().running[0].paused, false, "the agent's pause doesn't pause a run you started");
+        assert.doesNotMatch(f.children[0].written ?? "", /"subtype":"interrupt"/);
+        assert.strictEqual(byPr("PR_R").state, "queued", "only that one starts");
+        assert.strictEqual(f.agent.getState().paused, true, "the agent stays paused");
+        assert.strictEqual(f.agent.getState().runsToday, 1, "it counts toward the daily limit");
+        f.children[0].finish();
+        await until(() => byPr("PR_B").state === "needsYou");
+        await tickOnce();
+        assert.strictEqual(posted.length, 0, "paused, nothing goes out on its own");
+        assert.match(byPr("PR_B").headline, /held: the agent is paused$/);
+        assert.strictEqual(byPr("PR_R").state, "queued", "the agent doesn't go on with the next row");
+        assert.strictEqual(f.children.length, 1);
+        assert.strictEqual((await f.agent.act({ type: "startNow", runId: byPr("PR_B").runId })).ok, false, "a finished run is not in line");
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent Start now: a limit that holds the run says why; quiet hours don't hold it", async () => {
+      const hm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      const night = { enabled: true, from: hm(new Date(Date.now() - 3600e3)), to: hm(new Date(Date.now() + 3600e3)) };
+      const f = agentFixture({ script: keepWorking, agent: { limits: { perDay: 1, quietHours: night } } });
+      try {
+        await f.agent.act({ type: "pauseAgent" });
+        f.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        f.agent.onSnapshot(f.snapshot);
+        await tickOnce();
+        const byPr = (id) => only(f).find((i) => i.prId === id);
+        assert.deepStrictEqual(await f.agent.act({ type: "startNow", runId: byPr("PR_R").runId }), { ok: true }, "quiet hours don't hold what you start");
+        await until(() => f.agent.getState().running.length === 1);
+        const held = await f.agent.act({ type: "startNow", runId: byPr("PR_B").runId });
+        assert.strictEqual(held.ok, false);
+        assert.match(held.error, /daily limit of 1 runs/);
+        assert.strictEqual(byPr("PR_B").state, "queued");
+        assert.strictEqual(f.children.length, 1);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     await atest("agent pause: an On review that finishes while the agent is paused waits for your Publish", async () => {
       const posted = [];
       const f = agentFixture({
