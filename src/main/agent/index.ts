@@ -18,7 +18,7 @@ import {
   type AgentScenario,
 } from "../../shared/agent-policy";
 import { describePlan, disputeSteps, gitBashPath, readPlanLines, RESULT_HELD_WHY, shasNotOnPr, summarizePlan, type PublishStep, type PublishSummary } from "../../shared/agent-publish";
-import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, signedOutFromText, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
+import { describeToolUse, limitResetFromText, MAX_USAGE_HOLD_MS, PARTIAL_REVIEW_WHY, signedOutFromText, usageHold, workflowAbort, type RunProgress, type UsageHold, type WorkflowStop } from "../../shared/agent-stream";
 import { goneItems, nothingForYou, supersededBy } from "../../shared/agent-reconcile";
 import { FOLLOWED, followedOutcome, isNewTurn, resultOfTurn, unreadHeadline, type UnreadWork } from "../../shared/agent-followup";
 import { answerMessage, parseRunResult, resultRuleFor } from "../../shared/agent-result";
@@ -2080,7 +2080,7 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   /** A run that ended in a failure: said on its card, logged, tried again later when that may help. */
-  function failRun(item: AgentItemRecord, headline: string, error: string | undefined, endStats: Record<string, unknown> | undefined): void {
+  function failRun(item: AgentItemRecord, headline: string, error: string | undefined, endStats: Record<string, unknown> | undefined, noRetry = false): void {
     item.state = "error";
     item.headline = headline;
     item.error = error;
@@ -2088,8 +2088,9 @@ export function createAgent(deps: AgentDeps): Agent {
     // Tried once more by itself a while later — most failures are the network
     // or a clone busy for a moment. Not your own ask (yours to repeat), not a
     // run that is a try again already, not one cut short again and again, and
-    // not one with no checkout: the plan holds such a PR back, so the try would never come.
-    if (RETRIED.has(item.scenario) && !item.key.endsWith("|asked") && !item.retryOf && !headline.startsWith("Cut short") && !headline.startsWith(NO_CHECKOUT_WHY)) {
+    // not one with no checkout: the plan holds such a PR back, so the try would never come —
+    // and not one the caller knows would stop the same way (`noRetry`: a review the workflow stopped as too big).
+    if (!noRetry && RETRIED.has(item.scenario) && !item.key.endsWith("|asked") && !item.retryOf && !headline.startsWith("Cut short") && !headline.startsWith(NO_CHECKOUT_WHY)) {
       item.retryAt = new Date(now().getTime() + RETRY_AFTER_MS).toISOString();
     }
     // Recorded even when the run never started, or every tick would queue the
@@ -2109,7 +2110,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const s = all.agent;
     /** How the session went, once it has ended — on the run's end line, failed or not. */
     let endStats: Record<string, unknown> | undefined;
-    const fail = (headline: string, error?: string) => failRun(item, headline, error, endStats);
+    const fail = (headline: string, error?: string, noRetry?: boolean) => failRun(item, headline, error, endStats, noRetry);
     const kind = runKindOf(item.scenario);
     const runDir = path.join(deps.dir, "runs", item.runId);
 
@@ -2583,7 +2584,7 @@ export function createAgent(deps: AgentDeps): Agent {
     let { pr, all } = ctx;
     /** How the session went, once it has ended — on the run's end line, failed or not. */
     let endStats: Record<string, unknown> | undefined;
-    const fail = (headline: string, error?: string) => failRun(item, headline, error, endStats);
+    const fail = (headline: string, error?: string, noRetry?: boolean) => failRun(item, headline, error, endStats, noRetry);
     const outcome = await entry.handle.done;
     running.delete(item.runId);
     // Its supervisor is gone with no word: its claude may live on, and nothing reads inbox/kill any more.
@@ -2719,8 +2720,9 @@ export function createAgent(deps: AgentDeps): Agent {
       item.usageRefused = limit.signIn ? "signIn" : true;
     } else if (workflowStopped) {
       // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
-      const { text, atPreflight } = workflowStopped;
-      fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
+      const { text, atPreflight, unread } = workflowStopped;
+      if (unread) fail(PARTIAL_REVIEW_WHY, `The PR is too big for the agent's review: the review workflow stopped before reading it, so nothing was posted. It isn't tried again by itself on this commit — another run would stop the same way. Review it yourself or in your own Claude session. Its review stopped: ${unread}`, true);
+      else fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
     } else if (result && !result.isError && result.subtype === "success") {
       item.state = "needsYou";
       // The card's summary, questions and findings; the rest is the full report.

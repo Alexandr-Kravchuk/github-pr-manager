@@ -13013,6 +13013,14 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
       }
       assert.deepStrictEqual(stream.workflowAbort("failed", null), { text: "the review workflow failed", atPreflight: false });
+      const BIG = "whole-diff Blocker hunt too large: about 60000 changed lines to assess (300 files to read, 40 to skim) exceed 8 slices of about 6000 lines; split the PR or review it by directory";
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: BIG } })), { text: "the review workflow stopped at review-failed", atPreflight: false, reason: "review-failed", unread: BIG });
+      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", coverageError: "x" } })).unread, undefined);
+      // Only the workflow's own size stop counts: a hunt agent's free text (a refused command, a gh error) keeps its retry.
+      for (const slip of ["coverage incomplete", "[slice 1] coverage incomplete | [slice 2] the pass did not return the diff.patch end token", "[slice 2] gh api returned 502 for src/x.ts", "[slice 1] I did not read the full content of most of the 43 READ files. The shell guard blocked piped commands", "[slice 1] tests/a.py not read"]) {
+        assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: slip } })).unread, undefined, slip);
+      }
+      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: `[slice 1] tests/a.py not read | ${BIG}` } })).unread, undefined, "a size phrase inside an agent's text is not the workflow's stop");
       assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
     });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
@@ -16379,6 +16387,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       nfsA.writeFileSync(elsewhere, nfsA.readFileSync(out));
       const later = path.join(tasks, "w2.output");
       nfsA.writeFileSync(later, JSON.stringify({ summary: "review", result: { mode: "pr", posted: false } }));
+      const partial = path.join(tasks, "w4.output");
+      nfsA.writeFileSync(partial, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "review-failed", coverageError: "whole-diff Blocker hunt too large: about 60000 changed lines to assess (300 files to read, 40 to skim) exceed 8 slices of about 6000 lines; split the PR or review it by directory" } }));
+      const slipped = path.join(tasks, "w5.output");
+      nfsA.writeFileSync(slipped, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "review-failed", coverageError: "coverage incomplete" } }));
       const pastPreflight = path.join(tasks, "w3.output");
       nfsA.writeFileSync(pastPreflight, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "publish-failed", message: "GitHub refused the review" } }));
       // In the session's folder but not in its tasks folder.
@@ -16400,6 +16412,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["aborted past the preflight", run(pastPreflight), "The review didn't finish"],
         ["notification before init", run(out, "completed", { beforeInit: true }), "The review didn't run"],
         ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't finish"],
+        ["too big to review", run(partial), "The PR is too big for the agent's review"],
+        ["a coverage slip", run(slipped), "The review didn't finish"],
         ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
         ["a file outside the tasks folder", run(notTasks), "Reviewed — nothing to post"],
         ["an aborted workflow, then one that ran through", run(out, "completed", { then: later }), "Reviewed — nothing to post"],
@@ -16411,9 +16425,12 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           const [item] = only(f);
           assert.strictEqual(item.headline, headline, what);
           if (pr) assert.strictEqual(item.scenario, "rereview", what);
-          if (!headline.startsWith("The review didn't")) continue;
+          if (!headline.startsWith("The review didn't") && !headline.startsWith("The review couldn't")) continue;
           assert.strictEqual(item.state, "error", what);
-          assert.ok(item.retryAt, `${what}: tried once more by itself`);
+          if (what === "part of the change unread") {
+            assert.strictEqual(item.retryAt, undefined, `${what}: another run would stop the same way`);
+            assert.match(item.error, /Its review stopped: whole-diff Blocker hunt too large: .*split the PR or review it by directory$/);
+          } else assert.ok(item.retryAt, `${what}: tried once more by itself`);
           if (what === "aborted past the preflight") assert.match(item.error, /^The review workflow stopped at publish-failed: GitHub refused the review — nothing was posted\.$/);
           if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
           if (what === "failed") assert.match(item.error, /^The review workflow failed — nothing was posted\.$/, "past the preflight its reviewers may have run");
@@ -20916,13 +20933,21 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const d = await fp();
       assert.notStrictEqual(d, c, "a new hook shows");
       nfsA.appendFileSync(path.join(wtDir, ".git"), "\n");
-      assert.notStrictEqual(await fp(), d, "a rewritten .git link shows");
+      const e = await fp();
+      assert.notStrictEqual(e, d, "a rewritten .git link shows");
+      // Another session's `git push -u` in the shared clone: tracking only, which a push never reads.
+      g(repo, "config", "branch.other.remote", "origin");
+      g(repo, "config", "branch.other.merge", "refs/heads/other");
+      assert.strictEqual(await fp(), e, "branch tracking written meanwhile doesn't show");
+      g(repo, "config", "branch.other.pushRemote", "evil");
+      assert.notStrictEqual(await fp(), e, "a branch's pushRemote still shows");
     });
 
-    test("drive: config origins are read NUL-separated, unquoted; an SSH push reads only a snapshot of your SSH settings", () => {
+    test("drive: config entries are read NUL-separated, unquoted, branch tracking left out; an SSH push reads only a snapshot of your SSH settings", () => {
       const cwd = path.resolve("/w");
-      const out = ["file:C:/Program Files/Git/etc/gitconfig", "core.symlinks", "file:.git/config", "core.bare", "command line:", "core.pager", "file:/odd \"name\"\tx", "user.name", ""].join("\0");
-      assert.deepStrictEqual(driveMod.parseConfigOrigins(out, cwd), [path.resolve(cwd, ".git/config"), path.resolve(cwd, "/odd \"name\"\tx"), path.resolve(cwd, "C:/Program Files/Git/etc/gitconfig")].sort());
+      const out2 = ["file:.git/config", "core.bare\nfalse", "file:.git/config", "branch.x.merge\nrefs/heads/x", "file:.git/config", "branch.x.pushremote\nevil", "command line:", "core.pager", ""].join("\0");
+      assert.deepStrictEqual(driveMod.parseConfigEntries(out2, cwd), [`file:${path.resolve(cwd, ".git/config")}\0core.bare\nfalse`, `file:${path.resolve(cwd, ".git/config")}\0branch.x.pushremote\nevil`]);
+      assert.ok(driveMod.isTrackingKey("branch.a.b/c.merge") && driveMod.isTrackingKey("branch.x.remote") && !driveMod.isTrackingKey("branch.x.pushremote") && !driveMod.isTrackingKey("remote.origin.url"));
       // An SSH push reads only the app's snapshot of your SSH settings, resolved by ssh before the session.
       assert.deepStrictEqual(driveMod.sshTarget("git@github.com:a/b.git"), { user: "git", host: "github.com" });
       assert.deepStrictEqual(driveMod.sshTarget("ssh://git@h.example:2222/a/b.git"), { host: "h.example", user: "git", port: "2222" });
@@ -20992,7 +21017,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "rev-parse") return args.includes("HEAD") ? `${"a".repeat(40)}\n` : `${commonDir}\n`;
           if (args[0] === "remote") return "https://github.com/a/b.git\n";
           return "";
@@ -21033,7 +21058,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           // Newest first, as git log prints it.
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tfix: the failing test\n1111111111111111111111111111111111111111\ttest: cover it\n";
           if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
@@ -21147,7 +21172,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "rev-parse") return `${commonDir}\n`;
           if (args[0] === "remote") return "https://github.com/a/b.git\n";
           if (args[0] === "log" || args[0] === "diff") reads.push(args[0]);
@@ -21187,7 +21212,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         else break;
       }
       const args = all.slice(i);
-      if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+      if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
       if (args[0] === "rev-parse") return args.includes("HEAD") ? `${head}\n` : `${commonDir}\n`;
       if (args[0] === "remote") return "https://github.com/a/b.git\n";
       // `git log base..HEAD`: nothing on top of the head.
@@ -21497,7 +21522,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         else break;
       }
       const args = all.slice(i);
-      if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+      if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
       if (args[0] === "rev-parse") return args.includes("HEAD") ? `${state.commits.length ? state.commits[0][0] : head}\n` : `${commonDir}\n`;
       if (args[0] === "remote") return "https://github.com/a/b.git\n";
       if (args[0] === "log") return state.commits.map(([oid, subject]) => `${oid}\t${subject}\n`).join("");
@@ -23623,7 +23648,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tfix: the failing test\n";
           if (args[0] === "rev-list") return `${merges}\n`;
           if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
@@ -23667,7 +23692,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tMerge branch 'layer-1'\n";
           if (args[0] === "rev-list") return "1\n";
           if (args[0] === "rev-parse") return args.includes("HEAD") ? "2222222222222222222222222222222222222222\n" : `${commonDir}\n`;

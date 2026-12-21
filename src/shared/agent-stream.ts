@@ -331,6 +331,28 @@ export interface WorkflowStop {
   atPreflight: boolean;
   /** The workflow's own reason code ("publish-failed", "preflight-…"), when it gave one. */
   reason?: string;
+  /** The workflow stopped because the PR is too big to review (`review-failed`, `tooBigToReview`): its words. */
+  unread?: string;
+}
+
+/**
+ * The headline of a review the workflow stopped as too big to review
+ * (`tooBigToReview`). Another run on that head stops the same way, so such a
+ * failure is not tried again by itself.
+ */
+export const PARTIAL_REVIEW_WHY = "The PR is too big for the agent's review";
+
+/**
+ * A `coverageError` that says the PR is too big for the review — the
+ * workflow's own deterministic stop before any hunt agent runs ("whole-diff
+ * Blocker hunt too large: …; split the PR or review it by directory"), so
+ * another run on that head stops the same way. Only that wording counts: a
+ * hunt agent's own `coverageError` is free text (a refused command, a gh
+ * error, turns run out) and may get through the next time, so it keeps its
+ * retry.
+ */
+function tooBigToReview(coverageError: string): boolean {
+  return /^(?:\[slice \d+\] )?whole-diff Blocker hunt too large: .*split the PR/.test(coverageError.trim());
 }
 
 export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
@@ -350,6 +372,7 @@ export function workflowAbort(status: string, outputText: string | null): Workfl
     text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`,
     atPreflight: str(res.reason).startsWith("preflight"),
     ...(str(res.reason) ? { reason: str(res.reason) } : {}),
+    ...(str(res.reason) === "review-failed" && tooBigToReview(str(res.coverageError)) ? { unread: shorten(str(res.coverageError), 300) } : {}),
   };
 }
 

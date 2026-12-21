@@ -1501,7 +1501,16 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   (`RunProgress.workflowEnd`), main reads the result there, in the session's
   own `tasks` folder only (`reviewWorkflowStop`), and a review whose workflow
   aborted or failed (`workflowAbort`) ends as "The review didn't run" — a
-  failure with its one try again, no diagrams and no Approve.
+  failure with its one try again, no diagrams and no Approve. One stop gets
+  no try again: `review-failed` whose `coverageError` is the workflow's own
+  size stop, "whole-diff Blocker hunt too large: …; split the PR"
+  (`tooBigToReview`, kept as `unread`). Another run on that head stops the
+  same way, so it fails as `PARTIAL_REVIEW_WHY`, quotes the stop and passes
+  `noRetry` to `failRun`. A hunt agent's own `coverageError` is free text —
+  on creatio-ai-app-development-toolkit#380 it was mostly a refused shell or
+  git call, and a gh error or turns run out read the same — so it keeps its
+  one try again. A push is a new
+  head and gets a review again.
 - **A refused call is a wasted step, so the rules say what works first and a
   refusal says what to do instead.** Each refusal costs a step that re-reads
   the whole context (2026-11-25: 469 refused calls in 68 runs, ~16% of the
