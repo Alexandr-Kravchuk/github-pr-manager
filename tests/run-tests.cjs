@@ -22511,6 +22511,22 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent Start now: the agent switched off refuses it and starts nothing", async () => {
+      const f = agentFixture({ script: keepWorking });
+      try {
+        await f.agent.act({ type: "pauseAgent" });
+        f.agent.onSnapshot(f.snapshot);
+        const runId = only(f).find((i) => i.prId === "PR_R").runId;
+        f.setAgent({ enabled: false });
+        const off = await f.agent.act({ type: "startNow", runId });
+        assert.strictEqual(off.ok, false);
+        await tickOnce();
+        assert.strictEqual(f.children.length, 0);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     await atest("agent Start now: the budget, a host that is down, your own session on the PR and a usage hold each refuse with the reason", async () => {
       // Budget: the day's runs spent it; the queued PR waits, and Start now says so.
       const budget = agentFixture({
