@@ -12969,13 +12969,14 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.strictEqual(stream.workflowAbort("completed", text), null, String(text));
       }
       assert.deepStrictEqual(stream.workflowAbort("failed", null), { text: "the review workflow failed", atPreflight: false });
-      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: "[slice 1] core.mjs not read" } })), { text: "the review workflow stopped at review-failed", atPreflight: false, reason: "review-failed", unread: "[slice 1] core.mjs not read" });
+      const BIG = "whole-diff Blocker hunt too large: about 60000 changed lines to assess (300 files to read, 40 to skim) exceed 8 slices of about 6000 lines; split the PR or review it by directory";
+      assert.deepStrictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: BIG } })), { text: "the review workflow stopped at review-failed", atPreflight: false, reason: "review-failed", unread: BIG });
       assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "publish-failed", coverageError: "x" } })).unread, undefined);
-      // The workflow's own fillers for a slip are no list of what went unread: such a run keeps its retry.
-      for (const slip of ["coverage incomplete", "[slice 1] coverage incomplete | [slice 2] the pass did not return the diff.patch end token"]) {
+      // Only the workflow's own size stop counts: a hunt agent's free text (a refused command, a gh error) keeps its retry.
+      for (const slip of ["coverage incomplete", "[slice 1] coverage incomplete | [slice 2] the pass did not return the diff.patch end token", "[slice 2] gh api returned 502 for src/x.ts", "[slice 1] I did not read the full content of most of the 43 READ files. The shell guard blocked piped commands", "[slice 1] tests/a.py not read"]) {
         assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: slip } })).unread, undefined, slip);
       }
-      assert.ok(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: "[slice 1] coverage incomplete | [slice 2] tests/a.py not read" } })).unread);
+      assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: `[slice 1] tests/a.py not read | ${BIG}` } })).unread, undefined, "a size phrase inside an agent's text is not the workflow's stop");
       assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
     });
     const ad = require(path.join(__dirname, "../dist/main/shared/agent-defaults.js"));
@@ -16209,7 +16210,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const later = path.join(tasks, "w2.output");
       nfsA.writeFileSync(later, JSON.stringify({ summary: "review", result: { mode: "pr", posted: false } }));
       const partial = path.join(tasks, "w4.output");
-      nfsA.writeFileSync(partial, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "review-failed", coverageError: "[slice 1] tests/a.py not read" } }));
+      nfsA.writeFileSync(partial, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "review-failed", coverageError: "whole-diff Blocker hunt too large: about 60000 changed lines to assess (300 files to read, 40 to skim) exceed 8 slices of about 6000 lines; split the PR or review it by directory" } }));
       const slipped = path.join(tasks, "w5.output");
       nfsA.writeFileSync(slipped, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, reason: "review-failed", coverageError: "coverage incomplete" } }));
       const pastPreflight = path.join(tasks, "w3.output");
@@ -16233,7 +16234,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["aborted past the preflight", run(pastPreflight), "The review didn't finish"],
         ["notification before init", run(out, "completed", { beforeInit: true }), "The review didn't run"],
         ["failed", run(path.join(tasks, "missing.output"), "failed"), "The review didn't finish"],
-        ["part of the change unread", run(partial), "The review couldn't read the whole change"],
+        ["too big to review", run(partial), "The PR is too big for the agent's review"],
         ["a coverage slip", run(slipped), "The review didn't finish"],
         ["another session's file", run(elsewhere), "Reviewed — nothing to post"],
         ["a file outside the tasks folder", run(notTasks), "Reviewed — nothing to post"],
@@ -16250,7 +16251,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           assert.strictEqual(item.state, "error", what);
           if (what === "part of the change unread") {
             assert.strictEqual(item.retryAt, undefined, `${what}: another run would stop the same way`);
-            assert.match(item.error, /Unread: \[slice 1\] tests\/a\.py not read$/);
+            assert.match(item.error, /Its review stopped: whole-diff Blocker hunt too large: .*split the PR or review it by directory$/);
           } else assert.ok(item.retryAt, `${what}: tried once more by itself`);
           if (what === "aborted past the preflight") assert.match(item.error, /^The review workflow stopped at publish-failed: GitHub refused the review — nothing was posted\.$/);
           if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
