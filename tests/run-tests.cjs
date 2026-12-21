@@ -22390,6 +22390,39 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent Start now: a run that is already going or starting holds the next one; a second click starts nothing twice", async () => {
+      const f = agentFixture({ script: keepWorking, agent: { limits: { parallel: 1 } } });
+      try {
+        f.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => f.agent.getState().running.length === 1);
+        const byPr = (id) => only(f).find((i) => i.prId === id);
+        const full = await f.agent.act({ type: "startNow", runId: byPr("PR_B").runId });
+        assert.strictEqual(full.ok, false);
+        assert.match(full.error, /^Held: 1 run is going/);
+        assert.strictEqual(byPr("PR_B").state, "queued");
+        assert.strictEqual(f.children.length, 1, "the parallel cap holds Start now too");
+      } finally {
+        f.agent.stop();
+      }
+      const g = agentFixture({ script: keepWorking, agent: { limits: { parallel: 3 } } });
+      try {
+        await g.agent.act({ type: "pauseAgent" });
+        g.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        g.agent.onSnapshot(g.snapshot);
+        await tickOnce();
+        const runId = only(g).find((i) => i.prId === "PR_B").runId;
+        assert.deepStrictEqual(await g.agent.act({ type: "startNow", runId }), { ok: true });
+        const twice = await g.agent.act({ type: "startNow", runId });
+        assert.strictEqual(twice.ok, false, "the second click is refused while the first is starting");
+        await until(() => g.children.length >= 1);
+        await tickOnce();
+        assert.strictEqual(g.children.length, 1, "one run, not two");
+      } finally {
+        g.agent.stop();
+      }
+    });
+
     await atest("agent Start now: a limit that holds the run says why; quiet hours don't hold it", async () => {
       const hm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
       const night = { enabled: true, from: hm(new Date(Date.now() - 3600e3)), to: hm(new Date(Date.now() + 3600e3)) };

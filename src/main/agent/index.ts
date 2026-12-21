@@ -3926,6 +3926,8 @@ export function createAgent(deps: AgentDeps): Agent {
   function startNow(item: AgentItemRecord, all: Settings): AgentActionResult {
     const s = all.agent;
     if (item.state !== "queued") return { ok: false, error: "Only a queued PR can be started — this one has started or finished." };
+    // A second click before the first start reached "working" must not start the same run twice.
+    if (startedNow.has(item.runId)) return { ok: false, error: "It is already starting." };
     if (store.data.items.some((i) => i.state === "needsYou" && i.interrupted)) {
       return { ok: false, error: "The agent is still sorting out the runs the app's closing cut short — try again in a moment." };
     }
