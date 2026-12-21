@@ -20754,13 +20754,21 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const d = await fp();
       assert.notStrictEqual(d, c, "a new hook shows");
       nfsA.appendFileSync(path.join(wtDir, ".git"), "\n");
-      assert.notStrictEqual(await fp(), d, "a rewritten .git link shows");
+      const e = await fp();
+      assert.notStrictEqual(e, d, "a rewritten .git link shows");
+      // Another session's `git push -u` in the shared clone: tracking only, which a push never reads.
+      g(repo, "config", "branch.other.remote", "origin");
+      g(repo, "config", "branch.other.merge", "refs/heads/other");
+      assert.strictEqual(await fp(), e, "branch tracking written meanwhile doesn't show");
+      g(repo, "config", "branch.other.pushRemote", "evil");
+      assert.notStrictEqual(await fp(), e, "a branch's pushRemote still shows");
     });
 
-    test("drive: config origins are read NUL-separated, unquoted; an SSH push reads only a snapshot of your SSH settings", () => {
+    test("drive: config entries are read NUL-separated, unquoted, branch tracking left out; an SSH push reads only a snapshot of your SSH settings", () => {
       const cwd = path.resolve("/w");
-      const out = ["file:C:/Program Files/Git/etc/gitconfig", "core.symlinks", "file:.git/config", "core.bare", "command line:", "core.pager", "file:/odd \"name\"\tx", "user.name", ""].join("\0");
-      assert.deepStrictEqual(driveMod.parseConfigOrigins(out, cwd), [path.resolve(cwd, ".git/config"), path.resolve(cwd, "/odd \"name\"\tx"), path.resolve(cwd, "C:/Program Files/Git/etc/gitconfig")].sort());
+      const out2 = ["file:.git/config", "core.bare\nfalse", "file:.git/config", "branch.x.merge\nrefs/heads/x", "file:.git/config", "branch.x.pushremote\nevil", "command line:", "core.pager", ""].join("\0");
+      assert.deepStrictEqual(driveMod.parseConfigEntries(out2, cwd), [`file:${path.resolve(cwd, ".git/config")}\0core.bare\nfalse`, `file:${path.resolve(cwd, ".git/config")}\0branch.x.pushremote\nevil`]);
+      assert.ok(driveMod.isTrackingKey("branch.a.b/c.merge") && driveMod.isTrackingKey("branch.x.remote") && !driveMod.isTrackingKey("branch.x.pushremote") && !driveMod.isTrackingKey("remote.origin.url"));
       // An SSH push reads only the app's snapshot of your SSH settings, resolved by ssh before the session.
       assert.deepStrictEqual(driveMod.sshTarget("git@github.com:a/b.git"), { user: "git", host: "github.com" });
       assert.deepStrictEqual(driveMod.sshTarget("ssh://git@h.example:2222/a/b.git"), { host: "h.example", user: "git", port: "2222" });
@@ -20830,7 +20838,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "rev-parse") return args.includes("HEAD") ? `${"a".repeat(40)}\n` : `${commonDir}\n`;
           if (args[0] === "remote") return "https://github.com/a/b.git\n";
           return "";
@@ -20871,7 +20879,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           // Newest first, as git log prints it.
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tfix: the failing test\n1111111111111111111111111111111111111111\ttest: cover it\n";
           if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
@@ -20985,7 +20993,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "rev-parse") return `${commonDir}\n`;
           if (args[0] === "remote") return "https://github.com/a/b.git\n";
           if (args[0] === "log" || args[0] === "diff") reads.push(args[0]);
@@ -21025,7 +21033,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         else break;
       }
       const args = all.slice(i);
-      if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+      if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
       if (args[0] === "rev-parse") return args.includes("HEAD") ? `${head}\n` : `${commonDir}\n`;
       if (args[0] === "remote") return "https://github.com/a/b.git\n";
       // `git log base..HEAD`: nothing on top of the head.
@@ -21335,7 +21343,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         else break;
       }
       const args = all.slice(i);
-      if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+      if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
       if (args[0] === "rev-parse") return args.includes("HEAD") ? `${state.commits.length ? state.commits[0][0] : head}\n` : `${commonDir}\n`;
       if (args[0] === "remote") return "https://github.com/a/b.git\n";
       if (args[0] === "log") return state.commits.map(([oid, subject]) => `${oid}\t${subject}\n`).join("");
@@ -23461,7 +23469,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tfix: the failing test\n";
           if (args[0] === "rev-list") return `${merges}\n`;
           if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
@@ -23505,7 +23513,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             else break;
           }
           const args = all.slice(i);
-          if (args[0] === "config") return `file:${commonDir}/config\0core.bare\0`;
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
           if (args[0] === "log") return "2222222222222222222222222222222222222222\tMerge branch 'layer-1'\n";
           if (args[0] === "rev-list") return "1\n";
           if (args[0] === "rev-parse") return args.includes("HEAD") ? "2222222222222222222222222222222222222222\n" : `${commonDir}\n`;

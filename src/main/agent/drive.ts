@@ -177,22 +177,41 @@ export function pushArgs(url: string, oid: string, branch: string, hooksDir: str
 }
 
 /**
- * The config files git loads for this worktree — includes too — from
- * `git config --list --show-origin --name-only -z`: NUL-separated pairs of
- * origin and key, never quoted, so a path with odd characters reads as it is.
+ * Branch tracking a push never reads: the agent pushes to a URL and a
+ * refspec it names itself, so `branch.<name>.remote` / `.merge` decide
+ * nothing. Every session in the same clone writes them (`git push -u`, a new
+ * branch), and the clone's config is shared, so counting them refused the
+ * push of a drive whenever another session set up a branch meanwhile.
+ * `pushRemote` and every other key still count.
  */
-export function parseConfigOrigins(out: string, cwd: string): string[] {
-  const parts = out.split("\0");
-  const files = new Set<string>();
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    if (parts[i].startsWith("file:")) files.add(path.resolve(cwd, parts[i].slice(5)));
-  }
-  return [...files].sort();
+export function isTrackingKey(key: string): boolean {
+  return /^branch\..+\.(remote|merge)$/i.test(key);
 }
 
-export async function configFiles(git: GitRunner, place: GitPlace, hooksDir: string): Promise<string[]> {
-  const out = await git([...safeGit(hooksDir, place), "config", "--list", "--show-origin", "--name-only", "-z"], place.workTree);
-  return parseConfigOrigins(out, place.workTree);
+/**
+ * What git reads from its config for this worktree — includes too — from
+ * `git config --list --show-origin -z`: NUL-separated origin, then
+ * `key\nvalue` (a key with no value has no newline), never quoted. One line
+ * per entry from a file, in git's order, the tracking keys left out.
+ */
+export function parseConfigEntries(out: string, cwd: string): string[] {
+  const parts = out.split("\0");
+  const lines: string[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    // The app's own `-c` settings (a fresh hooks folder each call) are not the repository's.
+    if (!parts[i].startsWith("file:")) continue;
+    const origin = `file:${path.resolve(cwd, parts[i].slice(5))}`;
+    const nl = parts[i + 1].indexOf("\n");
+    const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
+    if (isTrackingKey(key)) continue;
+    lines.push(`${origin}\0${parts[i + 1]}`);
+  }
+  return lines;
+}
+
+export async function configEntries(git: GitRunner, place: GitPlace, hooksDir: string): Promise<string[]> {
+  const out = await git([...safeGit(hooksDir, place), "config", "--list", "--show-origin", "-z"], place.workTree);
+  return parseConfigEntries(out, place.workTree);
 }
 
 /** Where an SSH remote URL points: `git@host:path` or `ssh://[user@]host[:port]/path`; null for anything else. */
@@ -235,32 +254,30 @@ export function withSshSnapshot<T>(snapshot: string | undefined, fn: (file: stri
 
 /**
  * One fingerprint of what git (and ssh) would read for a push: every config
- * file git loads, the repository's hooks, the worktree's links to its git
+ * entry git reads, includes and all, but branch tracking (`isTrackingKey`),
+ * the repository's hooks, the worktree's links to its git
  * folder (`.git`, `commondir`, `gitdir`). SSH settings aren't in it: an
  * SSH push reads only the app's own snapshot of them (`snapshotSsh`). Taken
  * before a drive session and again before its push.
  */
 export async function gitFingerprint(git: GitRunner, place: GitPlace, commonDir: string, url: string): Promise<string> {
   const h = createHash("sha256");
-  const add = (label: string, file: string, mustExist = false) => {
+  const add = (label: string, file: string) => {
     let text = "";
     try {
       text = fs.readFileSync(file, "utf8");
     } catch {
-      // A file git says it loads but that can't be read is not a file to vouch for.
-      if (mustExist) throw new Error(`couldn't read ${file}, which git loads`);
       text = "<none>";
     }
     h.update(`${label}\0${file}\0${text}\0`);
   };
-  const files = await withNoHooks((hooksDir) => configFiles(git, place, hooksDir));
-  for (const f of files) add("config", f, true);
-  add("config", path.join(commonDir, "config"));
-  add("config.worktree", path.join(place.gitDir, "config.worktree"));
+  // The config as git reads it, not the files: a tracking entry another
+  // session writes into the shared clone changes nothing a push reads.
+  const entries = await withNoHooks((hooksDir) => configEntries(git, place, hooksDir));
+  for (const e of entries) h.update(`config\0${e}\0`);
   add("commondir", path.join(place.gitDir, "commondir"));
   add("gitdir", path.join(place.gitDir, "gitdir"));
   add(".git", path.join(place.workTree, ".git"));
-  add("global", path.join(os.homedir(), ".gitconfig"));
   try {
     const hooks = path.join(commonDir, "hooks");
     for (const name of fs.readdirSync(hooks).sort()) add(`hook:${name}`, path.join(hooks, name));
