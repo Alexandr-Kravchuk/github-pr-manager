@@ -136,7 +136,7 @@ export function PrBoard({
   );
 
   return (
-    <div className={cn("mx-auto space-y-7 pb-10", split ? "max-w-[96rem]" : "max-w-4xl")}>
+    <div className={cn("pr-board mx-auto space-y-7 pb-10", split ? "max-w-[96rem]" : "max-w-4xl")}>
       {!split && banner}
       <Overview
         state={state}

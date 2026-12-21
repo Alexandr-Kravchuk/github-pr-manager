@@ -9,6 +9,7 @@ import { PrCard } from "./components/PrCard";
 import { PrTable } from "./components/PrTable";
 import { PrTile } from "./components/PrTile";
 import { SettingsScreen } from "./components/Settings";
+import { WinterTree } from "./components/WinterTree";
 import { ViewSwitch } from "./components/ViewSwitch";
 import { Select } from "./components/Select";
 import { cn, relativeTime } from "./format";
@@ -1110,7 +1111,8 @@ export function App() {
   }
 
   return (
-    <div className="px-4 pb-6">
+    <div className="isolate px-4 pb-6">
+      <WinterTree />
       {/* Header */}
       {/* No padding above the header in the page: the top gap lives INSIDE the
           sticky header, so it already sits at top 0 and doesn't shift up by
@@ -1120,7 +1122,10 @@ export function App() {
       <header className="sticky top-0 z-10 -mx-4 mb-2 bg-surface/70 px-4 pb-3 pt-2 backdrop-blur">
         <div className="relative flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <img src={logoUrl} alt="" aria-hidden width={44} height={44} draggable={false} className="h-11 w-11 shrink-0 select-none" />
+            <span aria-hidden className="relative h-11 w-11 shrink-0 select-none">
+              <img src={logoUrl} alt="" width={44} height={44} draggable={false} />
+              <span className="pointer-events-none absolute inset-0 bg-[url(./assets/logo-snow.svg)] bg-contain bg-no-repeat" />
+            </span>
             {/* The count sits on the title's line, after it: one row, not two,
                 centred on the title's ink (capitals to baseline — the title has
                 no descender), measured in pixels of the real window: the
@@ -1654,7 +1659,7 @@ export function App() {
           />
         )
       ) : groups ? (
-        <div>
+        <div className="pointer-events-none">
           {groups.map(function renderGroup(g: Group, _i: number, _all: unknown, outer?: Group): ReactElement {
             const isCollapsed = collapsed.has(g.id);
             const attention = g.prs.filter((p) => p.needsAttention).length;
@@ -1669,7 +1674,7 @@ export function App() {
                     would fold the group too. Only the heading button folds it:
                     the empty rest of the row showed no pointer and no sign of
                     being clickable, so a stray click there folded the group. */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 *:pointer-events-auto">
                   <button
                     type="button"
                     onClick={() => toggleGroup(g.id)}
@@ -2172,6 +2177,7 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       title={title}
       className={cn(
         "rounded-md border px-3 py-1.5 text-sm",
@@ -2226,6 +2232,7 @@ function RevealChip({
       <button
         type="button"
         onClick={onClick}
+        aria-pressed={active}
         title={`${active ? "Hide" : "Show"} ${noun} along with the other PRs`}
         className={cn(half(active, !onlyActive && count === 0), "rounded-l-md px-3")}
       >
@@ -2234,6 +2241,7 @@ function RevealChip({
       <button
         type="button"
         onClick={onOnly}
+        aria-pressed={onlyActive}
         title={
           onlyActive
             ? `Showing only ${noun} (${onlyCount}) — click to show the other PRs again`

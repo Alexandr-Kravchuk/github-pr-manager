@@ -45,7 +45,7 @@
   "build": {
     "appId": "com.creatio.prdashboard",
     "productName": "PR Dashboard",
-    "icon": "build/icon.png",
+    "icon": "build/icon.svg",
     "files": [
       "dist/main/**/*",
       "dist/renderer/**/*",

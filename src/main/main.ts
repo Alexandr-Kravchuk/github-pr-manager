@@ -1344,6 +1344,12 @@ function registerIpc(): void {
 // readable, and (b) so the single-instance decision logic lives in the
 // unit-tested single-instance.ts rather than an inline closure.
 function startApp(): void {
+  // A source launch uses Electron.app, whose bundle has Electron's Dock icon.
+  if (process.platform === "darwin" && !app.isPackaged) {
+    const icon = loadAppIcon();
+    if (icon) app.dock?.setIcon(icon);
+  }
+
   diag(
     `start v${app.getVersion()} pid=${process.pid} installed=${installedApp} ` +
       `userData=${app.getPath("userData")} argv=${JSON.stringify(process.argv.slice(1))}`,

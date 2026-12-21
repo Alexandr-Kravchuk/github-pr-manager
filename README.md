@@ -336,7 +336,7 @@ src/
       components/        # PrCard, CheckBadge, Buddy, Settings
       dev-mock.ts       # browser-only window.api stub for renderer-alone dev
       format.ts         # client-side formatting helpers
-build/                  # icon.png + mac entitlements (electron-builder resources)
+build/                  # icon.svg (master) + icon.png + mac entitlements (electron-builder resources)
 scripts/                # dev launcher, mac release, icon generator
 ```
 

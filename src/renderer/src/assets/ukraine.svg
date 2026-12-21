@@ -1,0 +1,24 @@
+<!-- Trident adapted from https://commons.wikimedia.org/wiki/File:Coat_of_Arms_of_Ukraine.svg (Андрей Перцев). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="55 29 568 872">
+  <defs>
+    <path id="half" d="m329 53c-6 4-2 396 0 401 12 43 29 81 48 112-104 31-63 146-48 287 7-12 17-21 28-28 43-34 70-81 79-132h133v-580c-148 88-132 213-148 361 59-10 75 76-3 83-92-149-59-257-59-419 0-37-9-62-30-85zm200 143v297h-22c-6-23-21-41-42-51 8-85 10-189 64-246zm-22 337h22v120h-89c0-19-3-39-8-58 36-4 68-29 75-62zm-114 71c4 16 6 33 6 49h-50c1-27 19-44 44-49zm-44 89h46c-7 31-23 61-46 85z"/>
+    <g id="trident" stroke-linejoin="round">
+      <use href="#half"/>
+      <use href="#half" transform="translate(658 0) scale(-1 1)"/>
+    </g>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="120" y1="95" x2="410" y2="810">
+      <stop stop-color="#fff5a9"/>
+      <stop offset=".23" stop-color="#ffbf24"/>
+      <stop offset=".46" stop-color="#fff4a0"/>
+      <stop offset=".54" stop-color="#ffdc54"/>
+      <stop offset=".76" stop-color="#ef970b"/>
+      <stop offset="1" stop-color="#ffe585"/>
+    </linearGradient>
+  </defs>
+  <!-- The offset bronze edge gives depth without closing the narrow openings. -->
+  <use href="#trident" transform="translate(15 22)" fill="#884308" stroke="#884308" stroke-width="15"/>
+  <use href="#trident" transform="translate(8 11)" fill="#c47a0a" stroke="#c47a0a" stroke-width="16"/>
+  <use href="#trident" fill="#ffe48a" stroke="#ac690d" stroke-width="18"/>
+  <use href="#trident" fill="#fff9cc" stroke="#fff9cc" stroke-width="7"/>
+  <use href="#trident" fill="url(#gold)" transform="translate(4 6)"/>
+</svg>
