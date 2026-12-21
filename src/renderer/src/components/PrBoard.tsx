@@ -150,7 +150,7 @@ export function PrBoard({
         run={run}
       />
 
-      <div className={cn(split && "grid grid-cols-[minmax(0,1fr)_26rem] items-start gap-6")}>
+      <div className={cn(split && "grid grid-cols-[minmax(0,1fr)_34rem] items-start gap-6")}>
         <div className="min-w-0 space-y-7">
           {yours.length > 0 && (
             <section aria-label="Your turn" className="space-y-4">
