@@ -20547,7 +20547,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 
     // --- three processes: your PR an orchestrator run drives (A), your PR without one (B), a PR you review (C) ---
     test("agent policy B: your PR, not ready and nothing broken, gets a self-review per head — not one already self-reviewed, nor the agent's own push", () => {
-      const mine = (o = {}) => ({ ...reviewPr({ role: "author" }), awaitingReview: true, ...o });
+      const mine = (o = {}) => ({ ...reviewPr({ role: "author" }), awaitingReview: true, reviewers: [], ...o });
       const s = agentOn();
       assert.ok(policy.mergeBlocker(mine(), s), "the fixture PR isn't ready to merge");
       const job = policy.planJobs([mine()], s, noSessions).jobs[0];
@@ -20558,6 +20558,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.match(policy.planJobs([mine({ isDraft: true })], s, noSessions).idle.get("PR_R"), /^Yours — /, "a draft gets none");
       assert.deepStrictEqual(policy.planJobs([mine()], agentOn({ scenarios: { selfReview: { mode: "off" } } }), noSessions).jobs, []);
       assert.strictEqual(policy.planJobs([mine({ ciState: "failure" })], s, noSessions).jobs[0].reasons[0], "ci", "broken comes first: a drive, not a self-review");
+      const asked = policy.planJobs([mine({ reviewers: [{ login: "r", avatarUrl: "", reviewState: "pending" }] })], s, noSessions);
+      assert.deepStrictEqual(asked.jobs, [], "a reviewer asked already: no self-review, it waits on them");
+      assert.match(asked.idle.get("PR_R"), /^Yours — /);
     });
 
     test("agent policy A: your PR an SDLC orchestrator run drives is left alone — no self-review, no drive; once ready, only a Merge button", () => {
@@ -20649,7 +20652,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     });
 
     await atest("agent: your PR an orchestrator run published gets no run, says why on the Board, wears its badge, and refuses a hand-over", async () => {
-      const mine = { ...reviewPr({ role: "author" }), awaitingReview: true };
+      const mine = { ...reviewPr({ role: "author" }), awaitingReview: true, reviewers: [] };
       const f = agentFixture({ pr: mine, script: succeed("done") });
       try {
         // The fixture's checkout carries the orchestrator's state for this very PR.
@@ -20668,7 +20671,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     });
 
     await atest("agent: your PR without an orchestrator run gets its self-review, from the self-review prompt", async () => {
-      const mine = { ...reviewPr({ role: "author" }), awaitingReview: true };
+      const mine = { ...reviewPr({ role: "author" }), awaitingReview: true, reviewers: [] };
       // A drive reads its git place before the session; this stands in for git.
       const common = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
       nfsA.writeFileSync(path.join(common, "config"), "[core]\n");
@@ -24477,7 +24480,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 
     await atest("agent answer: a run on your PR that asks you waits with its question; your answer goes on in the same session; Discard closes it", async () => {
       const text = "Prose.\n\n```prd-result\n" + JSON.stringify({ summary: "One finding is a product decision.", asks: [{ question: "Make the threshold configurable?", options: ["Yes", "No"] }], findings: [] }) + "\n```";
-      const mine = { ...reviewPr({ role: "author", headOid: "abcdef1234567" }), awaitingReview: true };
+      const mine = { ...reviewPr({ role: "author", headOid: "abcdef1234567" }), awaitingReview: true, reviewers: [] };
       const common = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
       nfsA.writeFileSync(path.join(common, "config"), "[core]\n");
       const gitImpl = async (all) => {

@@ -169,6 +169,8 @@ function selfReviewBlock(pr: PullRequest, s: AgentSettings, ctx: PlanContext): s
   if (pr.isCrossRepository) return "from a fork — the agent pushes only to branches of the repository itself";
   if (ctx.hasOwnSession(pr)) return OWN_SESSION_WHY.charAt(0).toLowerCase() + OWN_SESSION_WHY.slice(1);
   if (ctx.selfReviewed?.(pr)) return "self-reviewed at this head";
+  // "Before reviewers see it": once a reviewer is asked, they see it already — it waits on them.
+  if (pr.reviewers.length > 0) return "reviewers are asked already";
   return null;
 }
 
