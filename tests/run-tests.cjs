@@ -22423,6 +22423,102 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent Start now: the budget, a host that is down, your own session on the PR and a usage hold each refuse with the reason", async () => {
+      // Budget: the day's runs spent it; the queued PR waits, and Start now says so.
+      const budget = agentFixture({
+        agent: { limits: { costPerDay: 3, parallel: 1 } },
+        script: (c) => {
+          emit(c, { type: "system", subtype: "init", session_id: "s" });
+          emit(c, { type: "result", subtype: "success", is_error: false, result: "Reviewed.", total_cost_usd: 3.25 });
+          setImmediate(() => c.emit("exit", 0));
+        },
+      });
+      try {
+        budget.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        budget.agent.onSnapshot(budget.snapshot);
+        await until(() => only(budget)[0]?.finishedAt !== undefined);
+        await tickOnce();
+        const b = only(budget).find((i) => i.prId === "PR_B");
+        const refused = await budget.agent.act({ type: "startNow", runId: b.runId });
+        assert.strictEqual(refused.ok, false);
+        assert.match(refused.error, /^Held: the daily budget of \$3 is spent\.$/);
+        assert.strictEqual(budget.children.length, 1, "no second run");
+        assert.strictEqual(b.state, "queued");
+      } finally {
+        budget.agent.stop();
+      }
+
+      // A host that is down: its PR waits; Start now names the host and the reason.
+      const down = agentFixture({ script: keepWorking });
+      try {
+        await down.agent.act({ type: "pauseAgent" });
+        down.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        down.snapshot.errors.push({ hostLabel: "GH", message: "HTTP 502" });
+        down.agent.onSnapshot(down.snapshot);
+        await tickOnce();
+        const b = only(down).find((i) => i.prId === "PR_B");
+        const host = await down.agent.act({ type: "startNow", runId: b.runId });
+        assert.strictEqual(host.ok, false);
+        assert.match(host.error, /^Held: GH — Host unreachable\.$/);
+        assert.strictEqual(down.children.length, 0);
+      } finally {
+        down.agent.stop();
+      }
+
+      // Your own Claude session is on the PR: the run waits for it, Start now says so.
+      const prUrl = reviewPr().url;
+      const yours = [];
+      const mine = agentFixture({ script: keepWorking, sessions: yours });
+      try {
+        await mine.agent.act({ type: "pauseAgent" });
+        mine.agent.onSnapshot(mine.snapshot);
+        // The plan queued it already; your session opens on the PR while it waits in line.
+        assert.strictEqual(only(mine).find((i) => i.prId === "PR_R")?.state, "queued");
+        yours.push({ id: "mine", name: "mine", status: "idle", where: "terminal", prKeys: [prUrl.replace(/^https?:\/\//, "")], repoKeys: [], branch: null });
+        const r = only(mine).find((i) => i.prId === "PR_R");
+        const live = await mine.agent.act({ type: "startNow", runId: r.runId });
+        assert.strictEqual(live.ok, false);
+        assert.match(live.error, /session/i);
+        assert.strictEqual(mine.children.length, 0);
+      } finally {
+        mine.agent.stop();
+      }
+
+      // A usage hold from Claude's limit: Start now waits for the reset, and says so.
+      const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+      let spawned = 0;
+      const held = agentFixture({
+        agent: { limits: { parallel: 1 } },
+        git: (args) => {
+          const at = args.indexOf("add");
+          if (at > 0 && args[at - 1] === "worktree") nfsA.mkdirSync(args[at + 3], { recursive: true });
+          return "";
+        },
+        script: (c) => {
+          spawned += 1;
+          emit(c, { type: "system", subtype: "init", session_id: `s${spawned}` });
+          if (spawned === 1) {
+            emit(c, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt } });
+            emit(c, { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit · resets 9:50pm" });
+            setImmediate(() => c.emit("exit", 1));
+          }
+        },
+      });
+      try {
+        held.snapshot.pullRequests.push(reviewPr({ id: "PR_B", number: 8 }));
+        held.agent.onSnapshot(held.snapshot);
+        await until(() => held.agent.getState().heldUntil !== null);
+        await tickOnce();
+        const b = only(held).find((i) => i.prId === "PR_B");
+        const wait = await held.agent.act({ type: "startNow", runId: b.runId });
+        assert.strictEqual(wait.ok, false);
+        assert.match(wait.error, /^Held: Claude's usage limit reached until \d{2}:\d{2}\.$/);
+        assert.strictEqual(held.children.length, 1, "only the refused run went out");
+      } finally {
+        held.agent.stop();
+      }
+    });
+
     await atest("agent Start now: a limit that holds the run says why; quiet hours don't hold it", async () => {
       const hm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
       const night = { enabled: true, from: hm(new Date(Date.now() - 3600e3)), to: hm(new Date(Date.now() + 3600e3)) };
