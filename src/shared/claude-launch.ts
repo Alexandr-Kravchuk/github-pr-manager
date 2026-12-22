@@ -157,28 +157,21 @@ export function reviewConsentFor(
 /**
  * The review runs dry and the session publishes: the workflow computes the
  * verdict (its `strictVerdict` — the skill owns those rules, ENG-110648), and
- * what goes to the PR is the user's permission, said in this prompt. Spelled
- * as two steps: "dryRun, posts nothing" next to rules on what to post read as
- * a contradiction to people and models alike. A PR you already reviewed gets
- * the same step: the workflow's lenient re-review may approve since
- * creatio-development 1.7.252, so it needs no full chat review in its place.
- * Review all puts Step 1 on each PR's own prompt in `{prompts}`.
+ * what goes to the PR is the user's permission, said in this prompt. It says
+ * who posts: a bare "dryRun, posts nothing" next to rules on what to post
+ * read as a contradiction. A PR you already reviewed gets the same step.
+ * Review all puts it on each PR's own prompt in `{prompts}`.
  */
 const REVIEW_STEP_DRY_RUN =
-  "Step 1, the review: run the review workflow with dryRun: true. The workflow only computes the review and posts nothing " +
-  "on its own — no review, no comment, no status comment.";
+  "Run the review workflow with dryRun: true, then publish the review yourself by the rules in this prompt.";
 
-const REVIEW_STEP_PUBLISH =
-  "Step 2, the publication: what goes to the PR after that is decided by the rules in this prompt.";
+const CHECK_REVIEW_HEAD = "Before reporting or publishing, check that the PR head has not moved: ";
 
-const VERIFY_REVIEW_HEAD =
-  "Record the head SHA you review and fetch the current head again before reporting or publishing. ";
+const RECHECK_REVIEW_HEAD = CHECK_REVIEW_HEAD +
+  "if it has, review the new head; if you cannot verify it, post nothing and say so.";
 
-const RECHECK_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
-  "If the head changed, review the new head and recheck it. If you cannot verify a review of the current head, stop and report that in chat.";
-
-const STOP_ON_MOVED_REVIEW_HEAD = VERIFY_REVIEW_HEAD +
-  "If the head changed or cannot be verified, skip publication and report the reason to the parent session.";
+const STOP_ON_MOVED_REVIEW_HEAD = CHECK_REVIEW_HEAD +
+  "if it has, or cannot be verified, post nothing and report that to the parent session.";
 
 const CODEX_READ_ONLY_REVIEW =
   "Use the installed creatio-code-review skill for Codex to review the PR without writing to GitHub. " +
@@ -228,37 +221,33 @@ export function publishAllowRule(wrapperPath: string): string {
   return `Bash(${gitBashPath(wrapperPath)} *)`;
 }
 
-/**
- * How the session submits an authorized review: through the wrapper, never a
- * raw `gh api` call — Claude Code's auto mode refused that call on
- * clio-knowledge#388 with no reason, and no allow rule can pin it down.
- * Placeholders in capitals, not `<…>`: a Windows terminal launch refuses a
- * prompt with `<` or `>` (cmd.exe would read them as redirections).
- */
-function publishThroughWrapper(wrapperPath: string): string {
-  return (
-    "Submit an event authorized above only through PR Dashboard's publish wrapper, never a raw gh api call, which Claude Code's auto mode refuses. " +
-    "Two steps: first write the review as JSON — event, body, commit_id and any comments — with the Write tool to a file in your " +
-    "scratchpad folder; then run " +
-    `${gitBashPath(wrapperPath)} review OWNER/REPO NUMBER FILE, with FILE the absolute path of that file, ` +
-    "as the only command of that Bash call: no cd before it, no inline python or node script, no other command chained or piped to it, " +
-    "since its allow rule matches the wrapper alone. " +
-    "It posts to the PR's host and prints GitHub's answer. If Claude Code refuses to run the wrapper, do not post another way: " +
-    "report the verdict in chat and say that PR Dashboard Settings, Claude, show the allow rule to add. "
-  );
-}
-
 /** The wrapper's sibling that posts an event the user picked: no allow rule matches it, so Claude Code asks first. */
 export function confirmWrapperPath(wrapperPath: string): string {
   return wrapperPath.replace(/pr-review-publish\.sh$/, "pr-review-confirm.sh");
 }
 
-/** How the session posts the event the user picked: the same checks, with Claude Code's own approval prompt. */
-function publishConfirmed(wrapperPath: string): string {
+/**
+ * How the session posts: through the wrapper, never a raw `gh api` call —
+ * Claude Code's auto mode refused that call on clio-knowledge#388 with no
+ * reason, and no allow rule can pin it down. Only what the session must know
+ * before its first call is here; the wrapper checks the rest (the JSON, the
+ * head, the event, each comment's line) and says what is wrong. An authorized
+ * event goes through the wrapper the allow rule matches, one the user picked
+ * through the confirm script, which Claude Code asks about.
+ * Placeholders in capitals, not `<…>`: a Windows terminal launch refuses a
+ * prompt with `<` or `>` (cmd.exe would read them as redirections).
+ */
+function postThroughWrapper(wrapperPath: string, unasked: boolean): string {
+  const confirm = gitBashPath(confirmWrapperPath(wrapperPath));
+  const args = "review OWNER/REPO NUMBER FILE";
   return (
-    "Post the event the user picked, COMMENT included, only through " +
-    `${gitBashPath(confirmWrapperPath(wrapperPath))} review OWNER/REPO NUMBER FILE, the JSON written the same way as for the publish wrapper ` +
-    "and the command alone in its Bash call; Claude Code asks the user to approve that call. Never a raw gh api call, and never edit PR Dashboard's files. "
+    "To post, write the review JSON (event, body, commit_id of the reviewed head, comments) with the Write tool to FILE, an absolute path " +
+    "in your scratchpad, then run alone in its Bash call " +
+    (unasked
+      ? `${gitBashPath(wrapperPath)} ${args} for an authorized event, or pr-review-confirm.sh from the same folder, same arguments, for an event I picked. `
+      : `${confirm} ${args}. `) +
+    "Never post another way or edit PR Dashboard's files; if Claude Code refuses the call, report the verdict in chat" +
+    (unasked ? " and name the allow rule in PR Dashboard Settings. " : ". ")
   );
 }
 
@@ -267,39 +256,35 @@ function publishConfirmed(wrapperPath: string): string {
  * launchers. Only what the review skill cannot know: which events the user
  * lets the session post unasked, the head pin and the wrapper. The verdict is
  * the review's own strict verdict; its rules, and the question a
- * `needs-check` verdict ends in, are the skill's (ENG-110648).
+ * `needs-check` verdict ends in, are the skill's (ENG-110648). It is read by
+ * the user at every launch, so keep it short: a test caps its length.
  */
 function reviewPublicationInstruction(
   consent: ReviewPublicationConsent,
-  reviewInstruction: string,
+  reviewInstruction: string | null,
   headInstruction = RECHECK_REVIEW_HEAD,
   wrapperPath: string | null = null,
   group = false,
 ): string {
   const allowed: string[] = [];
-  if (consent.autoApproveReviews) allowed.push("APPROVE when the strict verdict is approve and the workflow calls the review eligible to approve");
-  if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES when the strict verdict is request-changes");
-  const review = reviewInstruction + " " + headInstruction;
+  if (consent.autoApproveReviews) allowed.push("APPROVE when strictVerdict is approve");
+  if (consent.autoRequestChangesReviews) allowed.push("REQUEST_CHANGES when strictVerdict is request-changes");
   const granted = allowed.length > 0
     ? "The user authorized automatic publication in PR Dashboard Settings: " + allowed.join("; ") + ". "
-    : "The user has disabled automatic GitHub review publication in PR Dashboard Settings. ";
-  // Where an event the user picks goes: a group subagent hands the question up and stops,
-  // a launch with the wrapper posts it through the confirm entry point, which Claude Code asks about.
-  const picked = group
-    ? "report the open question to the parent session and stop: the parent asks the user and posts the event the user picks. "
-    : "ask me in this session what to do, as the review skill says for needs-check, and once every answer is in post the one event the skill builds from them. " +
-      (wrapperPath
-        ? publishConfirmed(wrapperPath)
-        : "Post that event only after my explicit answer, as one review bound to the verified head with commit_id. ");
-  return granted + review + " " +
-    "Publish the event that matches the review's strict verdict (strictVerdict) when it is authorized above; do not decide another verdict. " +
-    "An approval the workflow held back (eligibleToApprove false, or an approvalHeldReason) is no approve here: treat it as needs-check. " +
-    "For needs-check, or a verdict the user has not authorized, post nothing on your own: " + picked +
-    "Treat pending, missing, or unverified Copilot Code Review as a PR readiness note; it does not block an authorized event. " +
-    "Skip your own PRs, drafts and duplicate reviews on the same head. " +
-    "Bind the GitHub review to the verified head SHA with commit_id. Publish only after verifying that this SHA is still current. " +
-    (wrapperPath && publishesReviews(consent) ? publishThroughWrapper(wrapperPath) : "") +
-    "Link the submitted review in chat.";
+    : "The user has disabled automatic review publication in PR Dashboard Settings. ";
+  return granted + (reviewInstruction ? reviewInstruction + " " : "") + headInstruction + " " +
+    (consent.autoApproveReviews ? "An approval the workflow held back (eligibleToApprove false, or an approvalHeldReason) counts as needs-check. " : "") +
+    "For needs-check or an event not authorized above, " +
+    // A group subagent hands the question up and stops: the parent asks the user and posts.
+    (group
+      ? "post nothing: report the open question to the parent session and stop. "
+      : "post nothing until you ask me, as the review skill says; then post the one event my answers give. ") +
+    "A pending or missing Copilot review does not block an event. " +
+    "Skip drafts, the user's own PRs and a head the user already reviewed. " +
+    (wrapperPath
+      ? postThroughWrapper(wrapperPath, publishesReviews(consent))
+      : "Post one review, with commit_id set to the reviewed head. ") +
+    "Link the posted review in chat.";
 }
 
 /** Group subagents share the single-review publication rules and report a moved head to the parent. */
@@ -509,12 +494,12 @@ export function renderGroupPrompt(
   const fill = (text: string, token: string, value: string) => text.split(token).join(value);
   let filled = template;
   if (kind === "review") {
-    // Step 1 rides on each PR's own prompt in {prompts}; a custom template
+    // The dry run rides on each PR's own prompt in {prompts}; a custom template
     // without {prompts} keeps it here.
     const perPr = template.includes("{prompts}");
     const permission = reviewPublicationInstruction(
       consent,
-      perPr ? REVIEW_STEP_PUBLISH : REVIEW_STEP_DRY_RUN + " " + REVIEW_STEP_PUBLISH,
+      perPr ? null : REVIEW_STEP_DRY_RUN,
       RECHECK_REVIEW_HEAD,
       wrapperPath,
     );
@@ -620,7 +605,7 @@ export function renderClaudePrompt(
   if (!consent) return prompt;
   if (kind === "codexReview") return prompt + " " + reviewPublicationInstruction(consent, CODEX_READ_ONLY_REVIEW);
   if (kind === "review") {
-    return prompt + " " + reviewPublicationInstruction(consent, REVIEW_STEP_DRY_RUN + " " + REVIEW_STEP_PUBLISH, RECHECK_REVIEW_HEAD, wrapperPath);
+    return prompt + " " + reviewPublicationInstruction(consent, REVIEW_STEP_DRY_RUN, RECHECK_REVIEW_HEAD, wrapperPath);
   }
   return prompt;
 }

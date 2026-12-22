@@ -238,8 +238,8 @@ Three layers:
   review launches in Claude and Codex share two explicit opt-ins under Settings →
   Integrations → Claude: Approve (on when its setting is missing) and Request
   changes (off). Saved values are preserved. The verdict is the review skill's
-  own (ENG-110648): the prompt holds no copy of its rules and says only to
-  publish the event that matches the workflow's `strictVerdict` when its switch
+  own (ENG-110648): the prompt holds no copy of its rules and lets the session
+  publish only the event that matches the workflow's `strictVerdict` when its switch
   authorizes it, an APPROVE only while the workflow calls the review
   `eligibleToApprove` (a held approval, e.g. `needs-human`, is a needs-check).
   `needs-check`, or a verdict whose switch is off, posts nothing
@@ -265,12 +265,12 @@ Three layers:
   and the rest is needs-check). Your own PRs and drafts carry
   no publication permission (`reviewConsentFor`, also used for Review all).
   Every launch keeps the review itself read-only. Claude uses `dryRun: true`
-  (`REVIEW_STEP_DRY_RUN`, worded as two steps — the workflow computes, the
-  session publishes — since "dry run" beside rules on what to post read as a
+  (`REVIEW_STEP_DRY_RUN`, which says that the workflow computes and the
+  session publishes, since "dry run" beside rules on what to post read as a
   contradiction), on a PR you already reviewed too: the workflow's lenient
   re-review may approve since 1.7.252, so the full chat review that used to
-  stand in for it (`REVIEW_STEP_CHAT`) is gone. Review all puts each PR's
-  Step 1 on its own prompt in `{prompts}` and only Step 2 in `{permission}`;
+  stand in for it (`REVIEW_STEP_CHAT`) is gone. Review all puts the
+  dry run on each PR's own prompt in `{prompts}` and only the publication rules in `{permission}`;
   a custom template without `{prompts}` keeps the dry run there. Codex uses its installed `creatio-code-review` skill
   (`CODEX_READ_ONLY_REVIEW`). The session checks the head again before
   reporting or publishing. If it moved, a single review or Claude group
@@ -331,9 +331,12 @@ Three layers:
   retried. Unlike the PR agent's `capture.ts`, which only records. It narrows
   the classifier's call to what
   your switches allow; it is no sandbox against a session that edits
-  `launches.json` itself. The brief names it (`publishThroughWrapper`,
+  `launches.json` itself. The brief names it (`postThroughWrapper`,
   capital placeholders since a Windows launch refuses `<`/`>`) and says to
-  report in chat, never post another way, when the wrapper is refused.
+  report in chat, never post another way, when the wrapper is refused. The
+  user sees the whole brief at every launch, so it holds only what the session
+  must know before its first call — the wrapper's own refusals explain the
+  rest — and a test caps its length.
   `publishAllowRule` is its one rule, `Bash(<Git Bash path> *)`: a terminal
   launch passes it as one `--allowedTools=<rule>` token (the option takes
   any number of values, so with a space the prompt after it was read as a
