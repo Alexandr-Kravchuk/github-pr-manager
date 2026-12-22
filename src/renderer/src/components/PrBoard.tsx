@@ -942,15 +942,9 @@ function StatusRow({ e, state, first, run, onOpen, compact = false }: { e: Board
   // The row's own extras: watch a run, move one up the line.
   const extra: BoardChoice[] = [];
   if (item?.state === "working" && state.headerChip) extra.push({ label: "Watch", does: "The plan, the log, and a note to the agent.", act: undefined });
-  // While paused, too: this one run only — the agent stays paused, and what the run would send waits for you. Not while it is off: main refuses it.
-  if (item?.state === "queued" && state.enabled)
-    extra.push({
-      label: "Start now",
-      does: state.paused ? "Runs this one now; the agent stays paused and its result waits for you." : "Runs this one now, ahead of the line.",
-      act: { type: "startNow", runId: item.runId },
-    });
-  if (item?.state === "queued" && first && first !== item.runId) extra.push({ label: "Run it next", does: "Puts it at the front of the line.", act: { type: "moveQueued", runId: item.runId, before: first } });
   const choices = [...extra, ...e.choices];
+  // Before the card's last choice, "Don't run it".
+  if (item?.state === "queued" && first && first !== item.runId) choices.splice(-1, 0, { label: "Run it next", does: "Puts it at the front of the line.", act: { type: "moveQueued", runId: item.runId, before: first } });
   const title = (
     <button type="button" onClick={onOpen} className={cn("min-w-0 text-left text-sm text-fg hover:underline", compact ? "line-clamp-2" : "flex-1 truncate")} title={e.title}>
       <span className="text-fg-subtle">#{e.number}</span> {e.title}

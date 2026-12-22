@@ -17628,6 +17628,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const inLine = (o, it = {}) => xOne(xPr({ roles: ["reviewer"] }), [sIt({ state: "queued", ...it })], o);
       assert.strictEqual(inLine({ paused: true }).now, "The agent starts reviewing it once you resume it — it is paused now.");
       assert.strictEqual(inLine({ enabled: false, paused: true }).now, "The agent starts reviewing it once you switch it on — it is off now.");
+      // Start now works while paused, but main refuses it while the agent is off.
+      const acts = (o) => inLine(o).choices.map((c) => c.act.type);
+      assert.deepStrictEqual([acts({}), acts({ paused: true }), acts({ enabled: false })], [["startNow", "skip"], ["startNow", "skip"], ["skip"]]);
       const author = xOne(xPr({ roles: ["reviewed"], viewerHasReviewed: true, unresolvedThreads: 2, awaitingReview: false }));
       assert.deepStrictEqual([author.owner, author.waitingOn, author.now], ["others", "The author", "You asked for changes · 2 threads open — the author's turn."]);
       assert.deepStrictEqual(author.choices.map((c) => c.label), ["Re-review now"]);

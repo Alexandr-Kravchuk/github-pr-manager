@@ -297,7 +297,13 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
               ? `after ${plural(n - 1, "other")}`
               : "soon";
       now = `${agentOn(item)} starts ${doing(item)} ${when}.`;
-      choices = [{ label: "Don't run it", does: "Takes it out of the line; the agent won't take this commit up again by itself.", act: { type: "skip", runId } }];
+      choices = [
+        // While paused, too: this one run only — the agent stays paused, and what the run would send waits for you. Not while it is off: main refuses it.
+        ...(state.enabled
+          ? [{ label: "Start now", does: state.paused ? "Runs this one now; the agent stays paused and its result waits for you." : "Runs this one now, ahead of the line.", act: { type: "startNow", runId } } as BoardChoice]
+          : []),
+        { label: "Don't run it", does: "Takes it out of the line; the agent won't take this commit up again by itself.", act: { type: "skip", runId } },
+      ];
       next =
         item.scenario === "afterMerge"
           ? JIRA_NEXT
