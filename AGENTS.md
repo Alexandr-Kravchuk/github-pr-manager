@@ -826,7 +826,7 @@ already has keeps the ledger's reason
   `pr-table.js`, `view-mode.js`, `claude-launch.js`, `claude-sessions.js`,
   `settings-search.js`, `host-status.js`, `jira-status.js`, `stale.js`, `agent-defaults.js`, `agent-publish.js`,
   `agent-stream.js`, `agent-result.js`, `agent-view.js`, `agent-diagrams.js`,
-  `agent-reapprove.js`, `agent-stack.js`, `agent-explain.js`, `approval-feedback.js`, `weather.js`, `ui-style.js` and `upsource.js` stay free of `node:` builtin references, so the
+  `agent-reapprove.js`, `agent-stack.js`, `agent-explain.js`, `approval-feedback.js`, `weather.js`, `ui-style.js`, `refresh-show.js` and `upsource.js` stay free of `node:` builtin references, so the
   invariant can't regress unnoticed; extend that list before value-importing
   another `shared` module.
 - **renderer** (`src/renderer`, Vite + React + Tailwind v4) — the dashboard UI.
@@ -1927,6 +1927,33 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   (Glassmorphism's backdrop): about one step a second, only while the document
   is visible, and off under reduced motion — a new one needs the same
   justification, not a `setInterval` in place of a CSS animation.
+
+- **The Refresh show** (all four views; `renderer/src/refresh-show.ts`, the
+  dust in `refresh-flow.ts`, the timing in `shared/refresh-show.ts`): on a
+  forced refresh the cards, tiles or rows fall out of the window, dust streams
+  off GitHub's mark on a canvas while the poll runs, and then all of it settles
+  into the new ones, from the bottom row up. `shapeOf` reads a piece's own text
+  lines, icons and edges from the DOM, so the dust lands where its content is
+  and the real piece fades in over it. It is finite by construction: it starts
+  only from `refresh()`, draws only until the poll ends, and after
+  `MAX_STREAM_MS` brings the old pieces back even if the poll hangs. It never
+  touches React's elements but through Web Animations and the list's own inline
+  styles, and every exit (a click on the stage, a hidden window, a resize,
+  another view or Settings) goes through its one `end`, which must leave the
+  list as it was. `.refresh-list` has no box (`display: contents`) outside the
+  show. A view's pieces are `PIECES`: a new view needs its own there. Reduced
+  motion, a hidden window or no piece on screen: no show. The first load
+  plays it too (`startLoadingShow`, from `App.tsx`'s `firstLoad` effect), from
+  the stream on, while there is no data, error or empty host list: the dust
+  settles into `placeholderRects`, a rough layout of the current view, until
+  the first snapshot. Three things differ there, since there is no list to give
+  back: a resize (a window restored maximized) reopens the stage instead of
+  ending the show, a click does nothing until the data is in (but on the
+  Board, whose cards of the saved state are there under the show), and
+  `MAX_LOADING_MS` ends it in the plain "Loading…". Data that is there within
+  `LOADING_AFTER_MS` (a window opened again) shows with no animation.
+  `?buddy=review&refreshMs=4000` in the mock plays a refresh, `&loadMs=8000`
+  the first load.
 
 ## Windows release signing
 

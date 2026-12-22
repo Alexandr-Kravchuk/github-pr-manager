@@ -1352,8 +1352,17 @@ async function mockAgentAction(action: AgentAction): Promise<{ ok: true } | { ok
 const snapshotListeners = new Set<(s: typeof snapshot) => void>();
 
 const api: PrManagerApi = {
-  getDashboard: async () => ({ ok: true, snapshot }),
+  getDashboard: async () => {
+    // `?loadMs=8000`: a first poll as slow as a real one; `&loadFail=1` ends it with an error.
+    const query = new URLSearchParams(window.location.search);
+    const wait = Number(query.get("loadMs") ?? 0);
+    if (wait > 0 && performance.now() < wait) await new Promise((r) => setTimeout(r, wait - performance.now()));
+    if (query.has("loadFail")) return { ok: false, kind: "transient", error: "No data available yet." };
+    return { ok: true, snapshot };
+  },
   refresh: async () => {
+    // `?refreshMs=4000`: a poll as slow as a real one, to watch the Refresh show.
+    await new Promise((r) => setTimeout(r, Number(new URLSearchParams(window.location.search).get("refreshMs") ?? 0)));
     if (readOnNextPoll.size > 0) {
       await new Promise((r) => setTimeout(r, 4000));
       for (const p of snapshot.pullRequests) {

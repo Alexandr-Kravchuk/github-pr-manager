@@ -61,6 +61,7 @@ import { ClaudeDesktopContext, ClaudeEnabledContext, ClaudeSessionsContext, Code
 import { WeatherBadge } from "./components/WeatherBadge";
 import { UpsourceCard, UpsourceTile } from "./components/UpsourceCard";
 import { isUpsource } from "../../shared/upsource";
+import { startLoadingShow, startRefreshShow, type RefreshShow } from "./refresh-show";
 import { applyUiStyle } from "./ui-style";
 import { StyleOffer } from "./components/StyleOffer";
 import { NeedsYouPill, useNeedsYouPrs, usePulse, type ListedPr } from "./components/NeedsYouPill";
@@ -337,6 +338,10 @@ export function App() {
   // bypasses per-host spacing and spends from an hourly GraphQL budget shared
   // with every other client on the same token.
   const lastForcedRefreshRef = useRef(0);
+  // The Refresh show (refresh-show.ts): the box it plays in and the run on
+  // stage.
+  const listRef = useRef<HTMLDivElement>(null);
+  const showRef = useRef<RefreshShow | null>(null);
   const [whatsNew, setWhatsNew] = useState<{ version: string; url: string; highlightUntil: number } | null>(null);
   const [styleOffer, setStyleOffer] = useState(false);
   // The offer waits until the app can take its clicks (`waitUntilResponsive`).
@@ -437,6 +442,9 @@ export function App() {
     lastForcedRefreshRef.current = now;
     fetchingRef.current = true;
     setLoading(true);
+    showRef.current?.cancel();
+    const show = startRefreshShow(listRef.current);
+    showRef.current = show;
     try {
       const res = await window.api.refresh();
       if (res.ok) {
@@ -450,10 +458,33 @@ export function App() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      show?.finish();
       setLoading(false);
       fetchingRef.current = false;
     }
   }, [applySnapshot]);
+
+  // Another view or screen has no such list: the show ends with it.
+  useEffect(() => () => showRef.current?.cancel(), [view, viewMode]);
+
+  // The first load plays it as well, until there is something to show. A
+  // window that starts in the tray, or is hidden meanwhile, starts it when it
+  // is shown. Declared after the effect above: its cleanup, which cancels,
+  // must come before this one starts the next view's.
+  const firstLoad = data === null && !error && !configError && !(config !== null && config.hosts.length === 0);
+  useEffect(() => {
+    if (!firstLoad || view !== "dashboard") return;
+    let show: RefreshShow | null = null;
+    const begin = () => {
+      if (!document.hidden) showRef.current = show = startLoadingShow(listRef.current, viewMode);
+    };
+    begin();
+    document.addEventListener("visibilitychange", begin);
+    return () => {
+      document.removeEventListener("visibilitychange", begin);
+      show?.finish();
+    };
+  }, [firstLoad, view, viewMode]);
 
   // Config (interval, host list) — once.
   useEffect(() => {
@@ -1630,7 +1661,7 @@ export function App() {
       )}
 
       {!configError && !data && !error && (
-        <div className="p-8 text-center text-sm text-fg-subtle">Loading…</div>
+        <div className="loading-note p-8 text-center text-sm text-fg-subtle">Loading…</div>
       )}
 
       <AgentContext.Provider value={agentContext}>
@@ -1641,6 +1672,8 @@ export function App() {
       <AuthorFilterContext.Provider value={authorFilter}>
       <StaleCloseContext.Provider value={setClosingPr}>
       <BasePrContext.Provider value={basePrs}>
+      {/* No box of its own (`display: contents`) but while the show plays. */}
+      <div ref={listRef} className="refresh-list">
       {viewMode === "board" ? (
         // The Board is the PR agent's work: Upsource reviews are not on it.
         <PrBoard prs={boardPrs} all={boardAll} onOpen={openPr} focus={boardFocus} onClearFilters={clearFilters} onOpenSettings={() => setView("settings")} />
@@ -1753,6 +1786,7 @@ export function App() {
           onToggleIgnore={toggleIgnore}
         />
       )}
+      </div>
       {(viewMode === "roomy" || viewMode === "compact") && (
         <NeedsYouOffscreen listed={listedPrs} collapsed={collapsed} onExpand={expandGroup} />
       )}

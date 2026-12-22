@@ -118,6 +118,7 @@ for (const mod of [
   "jira-status.js",
   "weather.js",
   "ui-style.js",
+  "refresh-show.js",
   "check-groups.js",
   "upsource.js",
   "pr-dependency.js",
@@ -10350,6 +10351,43 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     const src = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
     assert.match(src, /titleBarOptions\)\(process\.platform,/, "createWindow must use the options");
     assert.match(src, /setTitleBarOverlay\(/, "a theme change must recolour Windows' buttons");
+  });
+
+  test("refresh show: cards fall out below the window, and arrive from the bottom row up, one by one", () => {
+    const { fallPlan, arrivalDelays } = require("../dist/main/shared/refresh-show.js");
+    const cards = [
+      { top: 200, left: 0, height: 90 },
+      { top: 200, left: 400, height: 90 },
+      { top: 600, left: 0, height: 90 },
+      { top: 600, left: 400, height: 90 },
+    ];
+    const fall = fallPlan(cards, 800);
+    fall.forEach((m, i) => assert.ok(cards[i].top + m.distance > 800, "every card leaves the window"));
+    assert.ok(fall[0].duration > fall[2].duration, "a longer way takes longer");
+    const delays = arrivalDelays(cards);
+    const turns = [2, 3, 0, 1].map((i) => delays[i]);
+    assert.deepStrictEqual(turns, [...turns].sort((a, b) => a - b));
+    assert.strictEqual(new Set(turns).size, 4, "one at a time");
+    // A screen full of tiles must not take longer to come back than a few cards.
+    const many = Array.from({ length: 80 }, (_, i) => ({ top: 150 + Math.floor(i / 8) * 60, left: (i % 8) * 150, height: 55 }));
+    assert.ok(Math.max(...arrivalDelays(many)) <= 700);
+  });
+
+  test("refresh show: the first load's placeholders fill the list's room in every view", () => {
+    const { placeholderRects } = require("../dist/main/shared/refresh-show.js");
+    const area = { top: 190, left: 16, width: 1248, bottom: 860 };
+    const columns = {};
+    for (const view of ["roomy", "cozy", "compact", "board"]) {
+      const rects = placeholderRects(view, area);
+      assert.ok(rects.length > 0, view);
+      for (const r of rects) {
+        assert.ok(r.top >= area.top && r.top < area.bottom, `${view}: inside the window`);
+        assert.ok(r.left >= area.left - 0.01 && r.left + r.width <= area.left + area.width + 0.01, `${view}: inside the page`);
+      }
+      columns[view] = new Set(rects.map((r) => r.left)).size;
+    }
+    assert.deepStrictEqual(columns, { roomy: 2, cozy: 1, compact: 5, board: 1 });
+    assert.deepStrictEqual(placeholderRects("roomy", { ...area, bottom: 200 }), [], "no room, no cards");
   });
 
   test("createAltTap: Alt alone opens the menu; Alt+key, AltGr and Alt+Tab do not", () => {

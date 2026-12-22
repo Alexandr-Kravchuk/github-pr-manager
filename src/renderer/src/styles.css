@@ -1483,6 +1483,27 @@
   }
 }
 
+/* The Refresh show (refresh-show.ts). Its list has no box until it plays; then
+   the box clips the falling cards, with the page's side padding to spare. */
+.refresh-list {
+  display: contents;
+}
+.refresh-list[data-refresh-show] {
+  display: block;
+  overflow: clip;
+  overflow-clip-margin: 16px;
+}
+.refresh-stage {
+  position: fixed;
+  left: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+/* The show says it better; the words stay for a screen reader. */
+body:has(.refresh-stage) .loading-note {
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .refresh-spin,
   .live-beat,
