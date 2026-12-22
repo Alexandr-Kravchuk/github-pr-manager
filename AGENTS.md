@@ -1528,7 +1528,8 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `noRetry` to `failRun`. A hunt agent's own `coverageError` is free text —
   on creatio-ai-app-development-toolkit#380 it was mostly a refused shell or
   git call, and a gh error or turns run out read the same — so it keeps its
-  one try again. A push is a new
+  one try again, and the card shows it, a line per slice (`coverage`): the
+  bare `review-failed` said nothing about the files left unread. A push is a new
   head and gets a review again.
 - **A refused call is a wasted step, so the rules say what works first and a
   refusal says what to do instead.** Each refusal costs a step that re-reads

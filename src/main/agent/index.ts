@@ -2760,9 +2760,9 @@ export function createAgent(deps: AgentDeps): Agent {
       item.usageRefused = limit.signIn ? "signIn" : true;
     } else if (workflowStopped) {
       // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
-      const { text, atPreflight, unread } = workflowStopped;
+      const { text, atPreflight, unread, coverage } = workflowStopped;
       if (unread) fail(PARTIAL_REVIEW_WHY, `The PR is too big for the agent's review: the review workflow stopped before reading it, so nothing was posted. It isn't tried again by itself on this commit — another run would stop the same way. Review it yourself or in your own Claude session. Its review stopped: ${unread}`, true);
-      else fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.`);
+      else fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.${coverage ? `\n\nIt did not read the whole change. In its own words:\n${coverage}` : ""}`);
     } else if (result && !result.isError && result.subtype === "success") {
       item.state = "needsYou";
       // The card's summary, questions and findings; the rest is the full report.

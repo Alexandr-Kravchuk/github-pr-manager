@@ -13104,6 +13104,11 @@ test("settings search: every section is on a real tab, every tab has a section",
       for (const slip of ["coverage incomplete", "[slice 1] coverage incomplete | [slice 2] the pass did not return the diff.patch end token", "[slice 2] gh api returned 502 for src/x.ts", "[slice 1] I did not read the full content of most of the 43 READ files. The shell guard blocked piped commands", "[slice 1] tests/a.py not read"]) {
         assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: slip } })).unread, undefined, slip);
       }
+      // What it left unread is shown, a line per slice; the size stop has its own words, another reason has none.
+      const stopOf = (reason, coverageError) => stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason, coverageError } }));
+      assert.strictEqual(stopOf("review-failed", "[slice 1] read a.ts | b.ts only | [slice 2] 17 files\nnot read").coverage, "[slice 1] read a.ts | b.ts only\n[slice 2] 17 files not read");
+      assert.strictEqual(stopOf("review-failed", "x".repeat(900)).coverage.length, 300);
+      for (const stop of [stopOf("review-failed", BIG), stopOf("review-failed", ""), stopOf("review-failed", undefined), stopOf("publish-failed", "x")]) assert.ok(!("coverage" in stop));
       assert.strictEqual(stream.workflowAbort("completed", JSON.stringify({ result: { aborted: true, reason: "review-failed", coverageError: `[slice 1] tests/a.py not read | ${BIG}` } })).unread, undefined, "a size phrase inside an agent's text is not the workflow's stop");
       assert.deepStrictEqual(stream.workflowAbort("killed", null), { text: "the review workflow was stopped", atPreflight: false });
     });
@@ -16516,6 +16521,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             assert.match(item.error, /Its review stopped: whole-diff Blocker hunt too large: .*split the PR or review it by directory$/);
           } else assert.ok(item.retryAt, `${what}: tried once more by itself`);
           if (what === "aborted past the preflight") assert.match(item.error, /^The review workflow stopped at publish-failed: GitHub refused the review — nothing was posted\.$/);
+          if (what === "a coverage slip") assert.strictEqual(item.error, "The review workflow stopped at review-failed — nothing was posted.\n\nIt did not read the whole change. In its own words:\ncoverage incomplete");
           if (what === "aborted") assert.match(item.error, /stopped at preflight-unverified: Preflight command failed — nothing was reviewed or posted/);
           if (what === "failed") assert.match(item.error, /^The review workflow failed — nothing was posted\.$/, "past the preflight its reviewers may have run");
           assert.strictEqual(view.approvableReview(item, { ...f.snapshot.pullRequests[0] }), false, `${what}: no Approve`);
