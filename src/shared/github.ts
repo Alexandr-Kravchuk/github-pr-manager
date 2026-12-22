@@ -62,7 +62,12 @@ import type {
  * for, of anyone (`reviewRequestedAt`) — the PR agent waits for a PR to settle
  * after a request as after a push, and no review or request carries that time.
  * Node count stays far below the 500 000 limit
- * (≈ 25 × 100 × 1 thread comments + 25 × 30 check contexts per read).
+ * (≈ 25 × 100 × 1 thread comments + 25 × 100 check contexts per read).
+ *
+ * `contexts(first: 100)`: GitHub lists the check runs first and the commit
+ * statuses after them, so with `first: 30` clio#2185 (33 checks) lost its two
+ * pending TeamCity statuses and its card read "CI: no failures". A page of 100
+ * costs the same as one of 30 (measured: 1 point for 25 PRs either way).
  *
  * Deliberately out here rather than as a `#` comment inside the template: every
  * byte in there is sent to GitHub on each poll, and prose inside a template
@@ -134,7 +139,7 @@ fragment PrFields on PullRequest {
         committedDate
         statusCheckRollup {
           state
-          contexts(first: 30) {
+          contexts(first: 100) {
             nodes {
               __typename
               ... on CheckRun { name conclusion status detailsUrl }
@@ -697,8 +702,16 @@ export function mapPr(
   const pendingChecks = checks.filter((c) => c.state === "pending");
 
   const rollupState = mapRollupState(pr.commits.nodes[0]?.commit.statusCheckRollup?.state);
+  // Pending before the rollup: GitHub's rollup is FAILURE as soon as one check
+  // was cancelled, which is no failure here, while others still run.
   const ciState: CheckState =
-    failingChecks.length > 0 ? "failure" : checks.length === 0 ? "unknown" : rollupState;
+    failingChecks.length > 0
+      ? "failure"
+      : checks.length === 0
+        ? "unknown"
+        : pendingChecks.length > 0
+          ? "pending"
+          : rollupState;
 
   // awaitingReview: someone's review is still pending (GitHub's "yellow dots").
   // hasUnaddressedChangeRequest: a reviewer requested changes and has NOT been

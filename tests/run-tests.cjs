@@ -2911,6 +2911,17 @@ const pendingRollup = {
   } } } }],
 };
 
+test("mapPr: a cancelled check does not hide the ones still running (clio#2185)", () => {
+  const pr = github.mapPr(rawPr({ commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [
+    { __typename: "CheckRun", name: "advisory", conclusion: "CANCELLED", status: "COMPLETED", detailsUrl: null },
+    { __typename: "StatusContext", context: "e2e", state: "PENDING", targetUrl: null },
+  ] } } } }] } }), "GH", ["authored"], null);
+  assert.strictEqual(pr.ciState, "pending");
+  assert.deepStrictEqual(pr.pendingChecks.map((c) => c.name), ["e2e"]);
+  assert.strictEqual(pr.canBeMerged, false);
+});
+test("the PR read takes 100 checks: statuses come after the check runs", () =>
+  assert.match(require("fs").readFileSync(path.join(__dirname, "../dist/main/shared/github.js"), "utf8"), /contexts\(first: 100\)/));
 test("mapPr.canBeMerged: green + approved + mergeable is ready", () =>
   assert.strictEqual(canMerge(), true));
 test("mapPr.canBeMerged: draft is never ready", () =>
