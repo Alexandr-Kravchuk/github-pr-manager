@@ -60,6 +60,8 @@ export interface UsageReading {
 
 export interface RunProgress {
   sessionId: string | null;
+  /** The model the session really runs on, from Claude Code's own init event — also when Settings leave it to Claude Code. */
+  model?: string;
   steps: PlanStep[];
   /** TaskCreate calls still waiting for their tool_result (which carries the task id). */
   pendingCreates: Array<{ toolUseId: string; subject: string }>;
@@ -206,7 +208,8 @@ export function applyStreamEvent(p: RunProgress, ev: unknown): RunProgress {
   const type = str(ev.type);
 
   if (type === "system" && str(ev.subtype) === "init") {
-    return { ...p, sessionId: str(ev.session_id) || p.sessionId };
+    const model = str(ev.model) || p.model;
+    return { ...p, sessionId: str(ev.session_id) || p.sessionId, ...(model ? { model } : {}) };
   }
 
   if (type === "system" && str(ev.subtype) === "background_tasks_changed" && Array.isArray(ev.tasks)) {

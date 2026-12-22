@@ -595,17 +595,21 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         // A run the agent planned itself is tried once more on its own (`retryAt`); a second failure is yours.
         // Not one with no checkout: the plan holds that PR back, so the try never comes (an older state may still carry one).
         const retryAt = item?.retryAt && !isNoCheckoutWhy(item.headline) ? new Date(item.retryAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null;
-        now = `The agent couldn't finish: ${lower(item?.headline ?? "it stopped")}${retryAt ? ` — it tries again by itself at ${retryAt}` : item?.retryOf ? " — the second time in a row" : ""}.`;
+        now = `The agent couldn't finish: ${lower(item?.headline ?? "it stopped")}${retryAt ? ` — it tries again by itself at ${retryAt}${item?.lightUnread ? ", on Opus" : ""}` : item?.retryOf ? " — the second time in a row" : ""}.`;
         ask = retryAt ? "Nothing needed — or see what went wrong and try again now." : "See what went wrong, then try again — or leave it.";
         const inClaude = stage.action?.label === "Open in Claude";
         // No checkout the agent may make by itself now: trying again asks for the clone. Going by
         // main's list, not the failure's old headline — a checkout set since needs no clone.
         const cloneAgain = !inClaude && canStart && (state.noCheckout ? lacksCheckout : isNoCheckoutWhy(item?.headline));
+        // Its reviewers on Sonnet or Haiku left the change unread, or it is that review's try on Opus.
+        const offersOpus = Boolean(item?.lightUnread || item?.onOpus) && !cloneAgain;
+        const fresh = offersOpus ? "Starts it over with a fresh session, on the models in Settings › Agent." : "Starts it over with a fresh session.";
         choices = [
           cloneAgain
             ? { label: "Clone and try again", primary: true, does: `${cloned} — then starts it over with a fresh session.`, act: { type: "enqueue", prId, clone: true } }
-            : { label: stage.action?.label ?? "Try again", primary: true, does: inClaude ? "Opens the session in Claude where it stopped." : "Starts it over with a fresh session.", act: inClaude ? { type: "continue", runId } : { type: "retry", runId } },
-          ...(inClaude ? [{ label: "Try again", does: "Starts it over with a fresh session.", act: { type: "retry", runId } } as BoardChoice] : []),
+            : { label: stage.action?.label ?? "Try again", primary: true, does: inClaude ? "Opens the session in Claude where it stopped." : fresh, act: inClaude ? { type: "continue", runId } : { type: "retry", runId } },
+          ...(inClaude ? [{ label: "Try again", does: fresh, act: { type: "retry", runId } } as BoardChoice] : []),
+          ...(offersOpus ? [{ label: "Try again on Opus", does: "Starts it over with a fresh session, its reviewers on Opus: it costs more.", act: { type: "retry", runId, opus: true } } as BoardChoice] : []),
           { label: "Leave it", does: "The agent won't try this commit again.", act: { type: "skip", runId } },
         ];
         next = "A new run starts; its result comes back here.";

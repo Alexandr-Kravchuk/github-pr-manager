@@ -1529,7 +1529,15 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   on creatio-ai-app-development-toolkit#380 it was mostly a refused shell or
   git call, and a gh error or turns run out read the same — so it keeps its
   one try again, and the card shows it, a line per slice (`coverage`): the
-  bare `review-failed` said nothing about the files left unread. A push is a new
+  bare `review-failed` said nothing about the files left unread. When
+  those agents were on Sonnet or Haiku (`item.lightUnread`: by the Sonnet
+  settings, or as the session's own model, read from its init event, since
+  Settings may leave the model to Claude Code), that try goes on Opus
+  (`item.onOpus`: the session's model is Opus and neither `reviewerModel` nor
+  `model` is passed, so the workflow's agents inherit it): agents on Sonnet
+  opened a few files and gave up, nine runs on #380 at ~$7 each. The card
+  offers "Try again on Opus" (`retry` with `opus: true`) beside "Try again",
+  which goes by Settings. A push is a new
   head and gets a review again.
 - **A refused call is a wasted step, so the rules say what works first and a
   refusal says what to do instead.** Each refusal costs a step that re-reads

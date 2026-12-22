@@ -16531,6 +16531,94 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: a review its Sonnet agents left unread is tried again on Opus by itself; Try again goes by Settings, Try again on Opus on Opus", async () => {
+      const tmp = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wf-"));
+      const tasks = path.join(tmp, "proj", "s", "tasks");
+      nfsA.mkdirSync(tasks, { recursive: true });
+      const out = path.join(tasks, "w1.output");
+      const stopAt = (result) => nfsA.writeFileSync(out, JSON.stringify({ summary: "review", result: { mode: "pr", aborted: true, ...result } }));
+      const script = (c) => {
+        emit(c, { type: "system", subtype: "init", session_id: "s" });
+        emit(c, { type: "system", subtype: "task_notification", task_id: "w1", status: "completed", output_file: out, workflow_progress: [] });
+        emit(c, { type: "result", subtype: "success", is_error: false, result: "Not reviewed." });
+        setImmediate(() => c.emit("exit", 0));
+      };
+      const rules = (f, n) => f.children[n].args[f.children[n].args.indexOf("--append-system-prompt") + 1];
+      const model = (f, n) => (f.children[n].args.includes("--model") ? f.children[n].args[f.children[n].args.indexOf("--model") + 1] : null);
+      const failedRuns = (f, n) => until(() => f.children.length === n && only(f).length === n && only(f)[n - 1].state === "error");
+      const marks = (f, n) => [only(f)[n].lightUnread, only(f)[n].onOpus];
+      // A big PR (reviewers on Sonnet) and a small one (the whole workflow); the agent's own model, another one or an Opus of your pick.
+      for (const [pr, own, opus] of [[reviewPr({ additions: 900 }), "", "opus"], [reviewPr(), "haiku", "opus"], [reviewPr(), "claude-opus-5-6", "claude-opus-5-6"]]) {
+        let t = Date.parse("2026-11-10T10:00:00Z");
+        stopAt({ reason: "review-failed", coverageError: "[slice 1] 17 files not read" });
+        const f = agentFixture({ now: () => new Date(t), script, pr, agent: { model: own } });
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          await failedRuns(f, 1);
+          assert.match(rules(f, 0), /reviewerModel: "sonnet"/);
+          assert.deepStrictEqual([model(f, 0), ...marks(f, 0)], [own || null, true, undefined]);
+          t += agentCore.RETRY_AFTER_MS;
+          f.agent.onSnapshot(f.snapshot);
+          await failedRuns(f, 2);
+          assert.ok(!/sonnet/i.test(rules(f, 1)), "its try by itself asks for no Sonnet");
+          assert.deepStrictEqual([model(f, 1), ...marks(f, 1)], [opus, undefined, true]);
+          const started = readLog(f).filter((l) => l.kind === "run" && l.event === "started").map((l) => l.data);
+          assert.deepStrictEqual([started[0].reviewerModel, started[0].onOpus, started[1].reviewerModel, started[1].workflowModel, started[1].onOpus, started[1].model], ["sonnet", undefined, undefined, undefined, true, opus]);
+          assert.deepStrictEqual(await f.agent.act({ type: "retry", runId: only(f)[1].runId }), { ok: true });
+          await failedRuns(f, 3);
+          assert.match(rules(f, 2), /reviewerModel: "sonnet"/, "Try again goes by Settings");
+          assert.strictEqual(model(f, 2), own || null);
+          assert.deepStrictEqual(await f.agent.act({ type: "retry", runId: only(f)[2].runId, opus: true }), { ok: true });
+          await failedRuns(f, 4);
+          assert.ok(!/sonnet/i.test(rules(f, 3)), "Try again on Opus");
+          assert.strictEqual(model(f, 3), opus);
+          // A new head: Settings decide again.
+          f.snapshot.pullRequests[0] = { ...f.snapshot.pullRequests[0], headOid: "bbb222" };
+          f.agent.onSnapshot(f.snapshot);
+          await failedRuns(f, 5);
+          assert.match(rules(f, 4), /reviewerModel: "sonnet"/);
+        } finally {
+          f.agent.stop();
+        }
+      }
+      // Sonnet settings off: what counts is the model the session really ran on, Claude Code's default included.
+      for (const [ran, goesOnOpus] of [["claude-sonnet-5-6", true], ["claude-haiku-5-5", true], ["claude-opus-5-6", false], ["claude-fable-5-2", false]]) {
+        let t = Date.parse("2026-11-10T10:00:00Z");
+        stopAt({ reason: "review-failed", coverageError: "[slice 1] 17 files not read" });
+        const own = (c) => {
+          emit(c, { type: "system", subtype: "init", session_id: "s", model: ran });
+          script(c);
+        };
+        const h = agentFixture({ now: () => new Date(t), script: own, agent: { model: "", sonnetReviewers: false, sonnetSmallPrs: false } });
+        try {
+          h.agent.onSnapshot(h.snapshot);
+          await failedRuns(h, 1);
+          assert.strictEqual(only(h)[0].lightUnread, goesOnOpus ? true : undefined, ran);
+          t += agentCore.RETRY_AFTER_MS;
+          h.agent.onSnapshot(h.snapshot);
+          await failedRuns(h, 2);
+          assert.strictEqual(model(h, 1), goesOnOpus ? "opus" : null, ran);
+        } finally {
+          h.agent.stop();
+        }
+      }
+      // Any other stop says nothing about the model: its try again is the same run.
+      let t = Date.parse("2026-11-10T10:00:00Z");
+      stopAt({ reason: "preflight-unverified", message: "Preflight command failed" });
+      const g = agentFixture({ now: () => new Date(t), script });
+      try {
+        g.agent.onSnapshot(g.snapshot);
+        await failedRuns(g, 1);
+        t += agentCore.RETRY_AFTER_MS;
+        g.agent.onSnapshot(g.snapshot);
+        await failedRuns(g, 2);
+        assert.match(rules(g, 1), /reviewerModel: "sonnet"/);
+        assert.strictEqual(only(g)[0].lightUnread, undefined);
+      } finally {
+        g.agent.stop();
+      }
+    });
+
     await atest("agent: a review whose workflow stopped at publish-failed over a review its wrapper recorded is a prepared review, not a failure (ai-instructions#643)", async () => {
       const tmp = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-wf-"));
       const tasks = path.join(tmp, "proj", "s", "tasks");
@@ -16981,6 +17069,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       for (const t of ["skip", "retry", "continue", "reviewAnyway", "pause", "resume", "stop", "takeOver"]) {
         assert.strictEqual(v({ type: t, runId: RID }).type, t);
       }
+      assert.deepStrictEqual(v({ type: "retry", runId: RID, opus: true, model: "x" }), { type: "retry", runId: RID, opus: true });
+      for (const opus of [false, "claude-opus-5-6", 1]) assert.throws(() => v({ type: "retry", runId: RID, opus }), /yes or nothing/);
       for (const gone of ["later", "ack", "resumeSession"]) assert.throws(() => v({ type: gone, runId: RID }), /unknown action/, gone);
       for (const bad of [
         null,
@@ -17107,6 +17197,23 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["Try again", "retry", true],
         ["Leave it", "skip", false],
       ]);
+    });
+
+    test("agent board words: a review its Sonnet agents left unread offers Try again on Opus beside Try again", () => {
+      const RID = "00000000-0000-4000-8000-000000000383";
+      const failed = (o) => xOne(xPr({ roles: ["reviewer"] }), [sIt({ runId: RID, state: "error", headline: "The review didn't finish", error: "e", ...o })]);
+      // The try on Opus failed too: the same two picks.
+      for (const mark of [{ lightUnread: true }, { onOpus: true }]) {
+        assert.deepStrictEqual(failed(mark).choices.map((c) => [c.label, c.act, Boolean(c.primary)]), [
+          ["Try again", { type: "retry", runId: RID }, true],
+          ["Try again on Opus", { type: "retry", runId: RID, opus: true }, false],
+          ["Leave it", { type: "skip", runId: RID }, false],
+        ]);
+      }
+      assert.deepStrictEqual(failed({}).choices.map((c) => c.label), ["Try again", "Leave it"], "any other failure");
+      const retryAt = new Date(sNow + 600_000).toISOString();
+      assert.match(failed({ lightUnread: true, retryAt }).now, /it tries again by itself at \d\d:\d\d, on Opus\.$/);
+      assert.match(failed({ retryAt }).now, /at \d\d:\d\d\.$/);
     });
 
     test("agent board words: a prepared review says what goes out, under whose name, and what comes after", () => {

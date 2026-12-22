@@ -216,7 +216,7 @@ export function validateDiagramsChecked(requestId: unknown, results: unknown): {
   return { requestId, results: results as boolean[] };
 }
 
-const RUN_ACTIONS = ["skip", "retry", "continue", "reviewAnyway", "pause", "resume", "stop", "takeOver", "publish", "push", "reapprove", "approve", "startNow"] as const;
+const RUN_ACTIONS = ["skip", "continue", "reviewAnyway", "pause", "resume", "stop", "takeOver", "publish", "push", "reapprove", "approve", "startNow"] as const;
 const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A hint is a note to the running session, not a document. */
@@ -269,6 +269,11 @@ export function validateAgentAction(value: unknown): AgentAction {
       throw new Error(`agentAction: ${v.type === "hint" ? "a hint" : "an answer"} is 1–${AGENT_HINT_MAX} characters.`);
     }
     return { type: v.type, runId: v.runId, text: v.text.trim() };
+  }
+  if (v.type === "retry") {
+    // A yes to Opus — never a model's name.
+    if (v.opus !== undefined && v.opus !== true) throw new Error("agentAction: opus is a yes or nothing.");
+    return { type: "retry", runId: v.runId, ...(v.opus === true ? { opus: true as const } : {}) };
   }
   if (v.type === "merge") {
     // The method the button's menu picked, if any; main still checks the repository allows it.

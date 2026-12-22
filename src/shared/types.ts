@@ -1298,6 +1298,20 @@ export interface AgentItem {
   /** The failed run this one tries again, by its runId — a run that is a try again is not tried a third time. */
   retryOf?: string;
   /**
+   * A failed review whose agents, on a model lighter than Opus (Sonnet or
+   * Haiku), did not read the whole change (`WorkflowStop.coverage`): its try by
+   * itself goes on Opus, and its card offers "Try again on Opus" beside Try again.
+   */
+  lightUnread?: true;
+  /**
+   * This run is on Opus, its review's agents too, whatever Settings › Agent
+   * says: the try after a `lightUnread` failure, or your "Try again on Opus".
+   * A run cut short keeps it; Try again and a new head go by Settings.
+   */
+  onOpus?: true;
+  /** This run asked for Sonnet agents (`sonnetReviewers`, `sonnetSmallPrs`): on disk, since its end may be read after a restart or a change of Settings. */
+  onSonnet?: true;
+  /**
    * You let it clone the PR's repository ("Clone and review"): it had no
    * checkout, and Settings › Agent doesn't let the agent clone by itself. The
    * clone is the agent's own and stays, so later runs there need no new yes.
@@ -1545,7 +1559,9 @@ export interface AgentState {
 
 /** What the renderer may ask of the agent. It names a run or a PR by id — never a path or a command. */
 export type AgentAction =
-  | { type: "skip" | "retry" | "continue" | "reviewAnyway" | "pause" | "resume" | "stop" | "takeOver" | "publish" | "push" | "reapprove"; runId: string }
+  | { type: "skip" | "continue" | "reviewAnyway" | "pause" | "resume" | "stop" | "takeOver" | "publish" | "push" | "reapprove"; runId: string }
+  /** `opus`: a review its agents on Sonnet left unread, on Opus this time (`AgentItem.onOpus`). */
+  | { type: "retry"; runId: string; opus?: true }
 
   // The whole agent — two members, so a check for both narrows the rest.
   | { type: "pauseAgent" }
