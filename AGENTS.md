@@ -1191,6 +1191,22 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   move/resize and **flushed on `close` before `trayController.handleClose`**:
   close-to-tray may hide the window, and a hidden window's bounds are not
   reliable.
+- **On macOS and Windows the page's header is the window's title bar**
+  (`main/title-bar.ts`: `titleBarStyle: "hidden"`; Linux keeps the system
+  frame). The room for the window's buttons — the traffic lights on the left,
+  Windows' own on the right — is `env(titlebar-area-*)`, which
+  `titleBarOverlay` provides: right at any page zoom, absent in full screen,
+  so no IPC carries it. Windows' buttons have no fill, so each look's header
+  shows through, and their glyphs are set again on every theme change.
+  `.titlebar` in `styles.css` is the drag region, on only while
+  `<html data-titlebar>` (`left` / `right`, the buttons' side) is set
+  (`renderer/src/title-bar.ts`). A drag region takes clicks and hovers
+  whatever is drawn over it, so controls in the header and everything
+  portalled to `<body>` are `no-drag`; a popover rendered inside `#root` over
+  the header needs the same. A new screen without the header needs its own
+  `.titlebar` strip, like Settings. A frameless window has no menu bar on
+  Windows, so main opens the application menu on a press of Alt alone
+  (`createAltTap`). The browser mock shows none of this.
 - Launch at login starts the app **in the tray** when close-to-tray is on —
   **on macOS only** (`startsInTray` in `main/login-launch.ts`; macOS relies on
   `wasOpenedAtLogin`, best-effort — login items there take no arguments). On

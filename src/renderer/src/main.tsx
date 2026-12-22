@@ -4,9 +4,11 @@ import { App } from "./App";
 // The Creatio look's font (OFL), bundled: its @font-face rules load a file only once a rule uses it.
 import "@fontsource-variable/montserrat";
 import "./styles.css";
+import { watchTitleBar } from "./title-bar";
 import { applyRememberedUiStyle } from "./ui-style";
 
 applyRememberedUiStyle();
+watchTitleBar();
 
 async function bootstrap() {
   // Plain-browser dev (no Electron preload): install the mock bridge first.

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, clipboard, ipcMain, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session, shell } from "electron";
+import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session, shell } from "electron";
 
 import { agentNoticeTitle, agentTakesToast, agentTrayLine } from "../shared/agent-view";
 import { ConfigError, defaultSettings, getGhStatus, ghHostnameFromUrl, pickAppId, resolveGhToken, toHostConfigs, toPublicConfig } from "../shared/config";
@@ -95,6 +95,7 @@ import { isMockMode, mockPollerOverrides } from "./mock";
 import { Poller } from "./poller";
 import { acquireSingleInstanceLock, createWindowReadyGate } from "./single-instance";
 import { createWindowStateSaver, loadWindowState, windowOptionsFrom } from "./window-state";
+import { createAltTap, titleBarOptions, windowsOverlay } from "./title-bar";
 import { createTrayController } from "./tray";
 import {
   acknowledgeVersion,
@@ -747,6 +748,7 @@ function createWindow({ show = true }: { show?: boolean } = {}): void {
   const savedWindowState = loadWindowState();
   mainWindow = new BrowserWindow({
     ...windowOptionsFrom(savedWindowState),
+    ...titleBarOptions(process.platform, nativeTheme.shouldUseDarkColors),
     minWidth: 960,
     minHeight: 640,
     title: "PR Dashboard",
@@ -835,6 +837,15 @@ function createWindow({ show = true }: { show?: boolean } = {}): void {
   mainWindow.on("focus", backFromHiding);
   mainWindow.on("show", backFromHiding);
   mainWindow.on("restore", wakePoller);
+
+  // No system frame on Windows means no menu bar on Alt: open the same menu.
+  if (process.platform === "win32") {
+    const altTap = createAltTap();
+    mainWindow.on("blur", () => altTap.reset());
+    mainWindow.webContents.on("before-input-event", (_event, input) => {
+      if (altTap.onInput(input) && mainWindow) Menu.getApplicationMenu()?.popup({ window: mainWindow, x: 8, y: 8 });
+    });
+  }
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     console.error("[main] render process gone:", details.reason);
@@ -1509,6 +1520,7 @@ function startApp(): void {
   nativeTheme.on("updated", () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setBackgroundColor(themeBackground());
+      if (process.platform === "win32") mainWindow.setTitleBarOverlay(windowsOverlay(nativeTheme.shouldUseDarkColors));
     }
   });
 

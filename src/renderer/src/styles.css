@@ -1634,3 +1634,63 @@ html[data-draft-highlight="off"] .draft-watermark {
 [data-ui="glassmorphism"] .winter-tree {
   opacity: 0.55;
 }
+
+/* The window's title bar on macOS and Windows, where main hides the system one
+   (main/title-bar.ts): `.titlebar` moves the window, `.titlebar-lead` leaves
+   room for the traffic lights and `.titlebar-trail` for Windows' buttons (not
+   the whole row, which wraps when narrow). On Linux and in full screen the env
+   values are missing and nothing changes. */
+:root {
+  --titlebar-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+}
+.titlebar-lead {
+  padding-left: max(0px, env(titlebar-area-x, 0px) - 0.25rem);
+  max-width: calc(100% - var(--titlebar-right));
+}
+.titlebar-trail {
+  margin-right: max(0px, var(--titlebar-right) - 0.5rem);
+}
+/* Settings scrolls its own header away, so it gets a strip of its own, as tall
+   as the window's buttons: on Windows the page would scroll under them. The
+   page starts a little under it, or the gap above the heading is too big. */
+.titlebar-strip {
+  height: env(titlebar-area-height, 0px);
+  margin-bottom: calc(env(titlebar-area-height, 0px) * -0.25);
+}
+/* Windows: the page's scrollbar starts below the window's buttons, which would
+   otherwise cover its top end. A track can be inset only on a styled bar. */
+[data-titlebar="right"]::-webkit-scrollbar {
+  width: 12px;
+}
+[data-titlebar="right"]::-webkit-scrollbar-track {
+  margin-top: 60px;
+  background: transparent;
+}
+[data-titlebar="right"]::-webkit-scrollbar-thumb {
+  background-color: var(--line-strong);
+  border: 2px solid var(--canvas);
+  border-radius: 6px;
+}
+[data-titlebar="right"]::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-faint);
+}
+[data-titlebar] .titlebar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+/* A drag region takes every click and hover over its area, whatever is drawn
+   on top: the header's controls and tooltips, and the menus and dialogs
+   portalled to <body>, have to be cut out of it. */
+[data-titlebar] .titlebar :is(button, a, input, [role], [title]),
+[data-titlebar] body > :not(#root) {
+  -webkit-app-region: no-drag;
+}
+/* Creatio's workspace starts below a band of wallpaper; half of the band and
+   less header padding keep its first row level with the lights. */
+[data-ui="creatio"][data-titlebar] #root > div {
+  min-height: calc(100% - 0.375rem);
+  margin-top: 0.375rem;
+}
+[data-ui="creatio"][data-titlebar] header.titlebar {
+  padding-top: 0.125rem;
+}

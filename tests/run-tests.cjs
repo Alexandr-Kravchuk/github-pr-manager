@@ -10335,6 +10335,41 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     );
   });
 
+  test("titleBarOptions: macOS and Windows hide the system title bar, Linux keeps its frame", () => {
+    const { titleBarOptions } = require("../dist/main/main/title-bar.js");
+    const mac = titleBarOptions("darwin", true);
+    assert.strictEqual(mac.titleBarStyle, "hidden");
+    // Without the overlay the renderer gets no env(titlebar-area-*), and the
+    // logo lands under the traffic lights.
+    assert.ok(mac.titleBarOverlay.height > 0);
+    const win = titleBarOptions("win32", true);
+    assert.strictEqual(win.titleBarStyle, "hidden");
+    // Light glyphs on a dark theme and the other way round, or the buttons vanish.
+    assert.notStrictEqual(win.titleBarOverlay.symbolColor, titleBarOptions("win32", false).titleBarOverlay.symbolColor);
+    assert.deepStrictEqual(titleBarOptions("linux", true), {});
+    const src = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
+    assert.match(src, /titleBarOptions\)\(process\.platform,/, "createWindow must use the options");
+    assert.match(src, /setTitleBarOverlay\(/, "a theme change must recolour Windows' buttons");
+  });
+
+  test("createAltTap: Alt alone opens the menu; Alt+key, AltGr and Alt+Tab do not", () => {
+    const { createAltTap } = require("../dist/main/main/title-bar.js");
+    const key = (type, k, extra = {}) => ({ type, key: k, control: false, shift: false, meta: false, isAutoRepeat: false, ...extra });
+    const run = (...inputs) => {
+      const tap = createAltTap();
+      return inputs.map((i) => tap.onInput(i)).some(Boolean);
+    };
+    assert.strictEqual(run(key("keyDown", "Alt"), key("keyUp", "Alt")), true);
+    assert.strictEqual(run(key("keyDown", "Alt"), key("keyDown", "Alt", { isAutoRepeat: true }), key("keyUp", "Alt")), true);
+    assert.strictEqual(run(key("keyDown", "Alt"), key("keyDown", "x"), key("keyUp", "x"), key("keyUp", "Alt")), false);
+    assert.strictEqual(run(key("keyDown", "Control"), key("keyDown", "Alt", { control: true }), key("keyUp", "Alt")), false);
+    assert.strictEqual(run(key("keyUp", "Alt")), false);
+    const tap = createAltTap();
+    tap.onInput(key("keyDown", "Alt"));
+    tap.reset();
+    assert.strictEqual(tap.onInput(key("keyUp", "Alt")), false, "Alt+Tab away and back");
+  });
+
   // --- launch at login, starting in the tray -----------------------------------
 
   test("loginItemSettingsFor: Windows registers the plain exe — no hidden-launch marker", () => {

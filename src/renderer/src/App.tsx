@@ -1091,6 +1091,7 @@ export function App() {
     // wins and the screen hugs the left edge with the wallpaper beside it.
     return (
       <div>
+        <div className="titlebar titlebar-strip sticky top-0 z-10 bg-canvas/80 backdrop-blur" />
         <SettingsScreen
           onClose={() => {
             setView("dashboard");
@@ -1119,9 +1120,9 @@ export function App() {
           that gap on the first pixels of scrolling before it sticks. */}
       {/* No rule under the header: its lighter tone sets it off from the list
           scrolling beneath it. */}
-      <header className="sticky top-0 z-10 -mx-4 mb-2 bg-surface/70 px-4 pb-3 pt-2 backdrop-blur">
+      <header className="titlebar sticky top-0 z-10 -mx-4 mb-2 bg-surface/70 px-4 pb-3 pt-2 backdrop-blur">
         <div className="relative flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="titlebar-lead flex items-center gap-3">
             <span aria-hidden className="relative h-11 w-11 shrink-0 select-none">
               <img src={logoUrl} alt="" width={44} height={44} draggable={false} />
               <span className="pointer-events-none absolute inset-0 bg-[url(./assets/logo-snow.svg)] bg-contain bg-no-repeat" />
@@ -1158,7 +1159,7 @@ export function App() {
               />
             </AgentContext.Provider>
           </div>
-          <div className="flex items-center gap-2 text-xs text-fg-muted">
+          <div className="titlebar-trail flex items-center gap-2 text-xs text-fg-muted">
             {/* The display-variant switch sits with Refresh: it is a view control,
                 not a filter, and alone in the header's middle gap it read as
                 floating. */}
