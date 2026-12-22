@@ -840,7 +840,9 @@ already has keeps the ledger's reason
   how much is yours, and under it every run that works right now with its
   plan's progress and Watch (`LiveRuns`; a click on its title scrolls to its
   row): with five tall Your-turn cards above it, "The agent is on it" sat a
-  screen down and a working agent looked idle; Your turn, every decision as an open card, readiest
+  screen down and a working agent looked idle. In two columns that section is
+  already at the top beside Your turn, so the list is left out there and Watch
+  sits on the section's own rows; Your turn, every decision as an open card, readiest
   first (a merge or an approval in one click, then a question or a brief, a
   failure, then a review nobody started), each saying what happened, what to
   read (the summary, findings, what goes out on GitHub, the commits, the
