@@ -280,10 +280,10 @@ function reviewPublicationInstruction(
       ? "post nothing: report the open question to the parent session and stop. "
       : "post nothing until you ask me, as the review skill says; then post the one event my answers give. ") +
     "A pending or missing Copilot review does not block an event. " +
-    "Skip drafts, the user's own PRs and a head the user already reviewed. " +
+    "Skip drafts, the user's own PRs and duplicate reviews on the same head. " +
     (wrapperPath
       ? postThroughWrapper(wrapperPath, publishesReviews(consent))
-      : "Post one review, with commit_id set to the reviewed head. ") +
+      : "When these rules let you post, post one review with commit_id set to the reviewed head. ") +
     "Link the posted review in chat.";
 }
 

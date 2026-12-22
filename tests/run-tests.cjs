@@ -11880,6 +11880,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.doesNotMatch(text, /pr-review-|Claude Code refuses/);
       }
       assert.match(cl.renderClaudePrompt({}, "codexReview", pr, { autoApproveReviews: false, autoRequestChangesReviews: false }), /not authorized above, post nothing until you ask me/);
+      assert.match(cl.renderClaudePrompt({}, "codexReview", pr, { autoApproveReviews: false, autoRequestChangesReviews: false }), /When these rules let you post, post one review with commit_id/, "never an unconditional order to post");
       // Codex's skill is not version-checked: with no strictVerdict, "approve (minor issues)" over a Major is no approve.
       for (const text of [cl.renderClaudePrompt({}, "codexReview", pr, { autoApproveReviews: true, autoRequestChangesReviews: false }), cl.codexGroupReviewInstructions({ autoApproveReviews: true, autoRequestChangesReviews: false })]) {
         assert.match(text, /If the skill reports no strictVerdict, it is approve only with no Blocker and no Major of any confidence/);
@@ -11912,6 +11913,7 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.match(group.slice(one, two), dry);
       assert.match(group.slice(two), dry);
       assert.strictEqual(group.split("The user authorized automatic publication").length - 1, 1, "the permission once");
+      assert.strictEqual(group.split("Run the review workflow with dryRun: true").length - 1, 2, "the dry run once per PR, never in the permission");
       assert.ok(!/[{}]/.test(group), "every placeholder is filled");
       const bare = cl.renderGroupPrompt({ reviewGroup: "Review {key}: {urls}" }, "review", "ENG-7", [opinionated], [], consent);
       assert.match(bare, dry);
@@ -12133,7 +12135,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(assignment.reviewInstructions, /do not invoke the Claude Code Workflow/i);
         assert.match(assignment.reviewInstructions, /If the skill reports no strictVerdict, it is approve only with no Blocker and no Major of any confidence/, "Codex's skill is not version-checked: the fallback stays");
         assert.match(assignment.reviewInstructions, /commit_id/);
-        assert.match(assignment.reviewInstructions, /a head the user already reviewed/);
+        assert.match(assignment.reviewInstructions, /duplicate reviews on the same head/);
         assert.match(assignment.reviewInstructions, /if it has, or cannot be verified, post nothing and report that to the parent session/);
         assert.doesNotMatch(assignment.reviewInstructions, /review the new head/);
         const refused = await launcher.launchGroup("codexReview", "ENG-7", candidates.slice(3), settings, { openUrl, promptDirectory: root });
