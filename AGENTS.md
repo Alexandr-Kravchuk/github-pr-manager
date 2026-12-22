@@ -1942,7 +1942,12 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   another view or Settings) goes through its one `end`, which must leave the
   list as it was. `.refresh-list` has no box (`display: contents`) outside the
   show. A view's pieces are `PIECES`: a new view needs its own there. Reduced
-  motion, a hidden window or no piece on screen: no show. The first load
+  motion, a hidden window or no piece on screen: no show. Windows turns
+  animations off for an RDP session whatever the user chose, which Chromium
+  reads as reduced motion, so `main/windows-motion.ts` reads the user's own
+  setting at start and, while it allows animations, passes Chromium
+  `--force-prefers-no-reduced-motion` (a change of that setting takes effect
+  at the app's next start). The first load
   plays it too (`startLoadingShow`, from `App.tsx`'s `firstLoad` effect), from
   the stream on, while there is no data, error or empty host list: the dust
   settles into `placeholderRects`, a rough layout of the current view, until

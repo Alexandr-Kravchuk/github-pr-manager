@@ -551,6 +551,7 @@ const bootCompiledMain = (lockGranted, appOverrides = {}, { installed = true } =
   const fakeApp = {
     isPackaged: true,
     getName: () => "PR Dashboard",
+    commandLine: { appendSwitch: () => {} },
     requestSingleInstanceLock: () => lockGranted,
     quit: () => quits++,
     on: (event, cb) => {
@@ -27071,6 +27072,22 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     await github.resolveDependencies([pr], new Set(["a/b#2"]), async () => ({ open: new Set(), cost: 0 }));
     assert.strictEqual(policy.mergeBlocker(pr, defaults.DEFAULT_AGENT_SETTINGS), "Waits for #2 to merge first");
     assert.deepStrictEqual(view.approvedHold(pr), { who: "#2", text: "its description says to merge #2 first", short: "waits for #2" });
+  });
+
+  await atest("windows-motion: the user's own setting decides, not the RDP session's", async () => {
+    const motion = require(path.join(__dirname, "../dist/main/main/windows-motion.js"));
+    const out = (hex) => `\r\nHKEY_CURRENT_USER\\Control Panel\\Desktop\r\n    UserPreferencesMask    REG_BINARY    ${hex}\r\n\r\n`;
+    assert.strictEqual(motion.animationsAllowed(out("9E3A078012000000")), true);
+    assert.strictEqual(motion.animationsAllowed(out("9020078010000000")), false);
+    assert.strictEqual(motion.animationsAllowed(out("9E3A")), null);
+    assert.strictEqual(motion.animationsAllowed(""), null);
+    assert.strictEqual(motion.shouldForceMotion("win32", () => out("9E3A078012000000")), true);
+    assert.strictEqual(motion.shouldForceMotion("win32", () => out("9020078010000000")), false, "animations switched off by the user stay off");
+    assert.strictEqual(motion.shouldForceMotion("win32", () => { throw new Error("no such value"); }), false);
+    assert.strictEqual(motion.shouldForceMotion("darwin", () => { throw new Error("must not be read"); }), false);
+    const main = await fs.readFile(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
+    assert.ok(main.indexOf("shouldForceMotion)(process.platform)") > 0, "main.ts applies it");
+    assert.ok(main.indexOf("shouldForceMotion)(process.platform)") < main.indexOf("whenReady()"), "before ready");
   });
 
   await atest("package-dir: a local build signs with an Apple Development identity of the release team", async () => {

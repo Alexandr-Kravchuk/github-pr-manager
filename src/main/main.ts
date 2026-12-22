@@ -113,8 +113,12 @@ import { checkForUpdatesNow, initAutoUpdater, setAutoUpdateEnabled } from "./upd
 import { whatsNewFor } from "../shared/whats-new";
 import { styleOfferAtStart } from "../shared/style-offer";
 import { createWeatherService } from "./weather";
+import { FULL_MOTION_SWITCH, shouldForceMotion } from "./windows-motion";
 import { locate } from "./locate";
 import { forgetLocation, readSavedLocation, saveLocation } from "./weather-location";
+
+// Chromium takes its switches only before `ready`.
+if (shouldForceMotion(process.platform)) app.commandLine.appendSwitch(FULL_MOTION_SWITCH);
 
 /**
  * False for a build run from source or from a packaging folder's
