@@ -24747,6 +24747,30 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent: an interrupted review on Opus that starts over stays on Opus — by Settings again once the PR has a new head", async () => {
+      for (const [head, onOpus] of [["aaa111", true], ["bbb222", undefined]]) {
+        const home = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-agent-"));
+        const runId = "00000000-0000-4000-8000-0000000000d3";
+        const st = agentStore.emptyStore("2026-11-05");
+        st.items = [
+          { prId: "PR_R", prNumber: 7, repo: "a/b", url: "https://github.com/a/b/pull/7", title: "t", hostLabel: "GH", mode: "shadow", state: "working", headline: "h", queuedAt: "2026-11-05T00:00:00Z", runId, key: "PR_R|review|aaa111|asked", scenario: "review", onOpus: true, sessionId: "11111111-1111-4111-8111-111111111111", worktree: path.join(home, "gone") },
+        ];
+        agentStore.writeFileAtomic(path.join(home, "agent", "state.json"), JSON.stringify(st));
+        const g = agentFixture({ home, script: keepWorking, pr: reviewPr({ headOid: head }), agent: { model: "haiku" } });
+        try {
+          g.agent.onSnapshot(g.snapshot);
+          await until(() => g.children.length > 0);
+          const again = only(g).find((i) => i.runId !== runId && i.state === "working");
+          assert.deepStrictEqual([again.key, again.onOpus], [`PR_R|review|${head}|asked`, onOpus]);
+          const args = g.children[0].args;
+          assert.strictEqual(args[args.indexOf("--model") + 1], onOpus ? "opus" : "haiku");
+          assert.strictEqual(/reviewerModel: "sonnet"/.test(args[args.indexOf("--append-system-prompt") + 1]), !onOpus);
+        } finally {
+          g.agent.stop();
+        }
+      }
+    });
+
     await atest("agent: a run planned over the threads only while the head's full re-review still ran goes full when that one failed — the head still gets its full re-review", async () => {
       // The review of #72: a full re-review of the head starts, the author answers, a light run is planned on the
       // running one — and then the full one fails (a usage limit, its time limit, a stop).

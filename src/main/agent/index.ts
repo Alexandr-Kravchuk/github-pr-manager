@@ -1219,8 +1219,9 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       // Cut short while it cloned: your yes to the clone goes on with it, or it would be refused for the missing checkout.
-      // A run over the threads only stays one: going on is not a new full re-review of a head that had its own.
-      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true), asked ? "asked" : "own");
+      // A run over the threads only stays one: going on is not a new full re-review of a head that had its own. So does
+      // one on Opus. Not on a new head: that one gets a full run, by Settings.
+      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, !moved), asked ? "asked" : "own");
       void closeAs(item, queued.ok ? AGENT_CLOSED.rerun : item.headline);
     }
   }
