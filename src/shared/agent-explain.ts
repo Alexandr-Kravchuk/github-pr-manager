@@ -208,6 +208,11 @@ function doing(item: AgentItem): string {
   }
 }
 
+/** The start of a run's sentence: the after-merge run's card says first that its PR is merged. */
+const agentOn = (item: AgentItem): string => (item.scenario === "afterMerge" ? "Merged — the agent" : "The agent");
+
+const JIRA_NEXT = "The Jira changes come to you to apply; nothing in Jira changes on its own.";
+
 export function explainCard(card: StageCard, lane: "mine" | "review", state: AgentState, place: ReadonlyMap<string, number> = new Map()): BoardEntry {
   const { stage, pr } = card;
   const item = stage.item;
@@ -281,21 +286,36 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
       next = "Its draft comes to Your turn. Nothing is posted on GitHub until you send it.";
     } else if (item?.state === "queued") {
       const n = place.get(item.runId) ?? 0;
-      now = `The agent starts ${doing(item)} ${n === 1 ? "next" : n > 1 ? `after ${plural(n - 1, "other")}` : "soon"}.`;
+      // Off or paused the line doesn't move: "next" would promise a start that never comes.
+      const when = !state.enabled
+        ? "once you switch it on — it is off now"
+        : state.paused
+          ? "once you resume it — it is paused now"
+          : n === 1
+            ? "next"
+            : n > 1
+              ? `after ${plural(n - 1, "other")}`
+              : "soon";
+      now = `${agentOn(item)} starts ${doing(item)} ${when}.`;
       choices = [{ label: "Don't run it", does: "Takes it out of the line; the agent won't take this commit up again by itself.", act: { type: "skip", runId } }];
-      next = lane === "review" ? "Its draft comes to Your turn. Nothing is posted until you send it." : "Its commits come to Your turn. Nothing is pushed until you push them.";
+      next =
+        item.scenario === "afterMerge"
+          ? JIRA_NEXT
+          : lane === "review"
+            ? "Its draft comes to Your turn. Nothing is posted until you send it."
+            : "Its commits come to Your turn. Nothing is pushed until you push them.";
     } else if (item) {
-      now = `The agent is ${doing(item)}.`;
+      now = `${agentOn(item)} is ${doing(item)}.`;
       const r = runFor(state, item.runId);
       if (r) {
         const steps = r.progress.steps;
         progress = { step: currentStep(r.progress)?.subject ?? item.headline, done: steps.filter((s) => s.status === "completed").length, total: steps.length, activity: r.progress.activity ?? null };
-        if (r.paused) now = `The agent paused while ${doing(item)}.`;
+        if (r.paused) now = `${agentOn(item)} paused while ${doing(item)}.`;
       }
       choices = [{ label: "Stop", does: "Stops the run; what it found so far stays as a note on the card.", act: { type: "stop", runId } }];
       next =
         item.scenario === "afterMerge"
-          ? "The Jira changes come to you to apply; nothing in Jira changes on its own."
+          ? JIRA_NEXT
           : lane === "review"
             ? "Its draft comes to Your turn. Nothing is posted on GitHub until you send it."
             : "Its commits come to Your turn. Nothing is pushed to your branch until you push them.";
