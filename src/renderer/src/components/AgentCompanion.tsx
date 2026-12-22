@@ -147,7 +147,7 @@ export function AgentCompanion({
   const held = sum.block !== null;
 
   return (
-    <>
+    <div className="w-0 min-w-[9rem] max-w-[22rem] grow">
       <button
         ref={ref}
         type="button"
@@ -156,7 +156,7 @@ export function AgentCompanion({
         aria-label="PR agent"
         title={held ? (sum.blockText ?? undefined) : undefined}
         className={cn(
-          "flex min-w-0 max-w-[22rem] items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-left transition-colors",
+          "flex max-w-full items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-left transition-colors",
           held ? "bg-amber-500/15 ring-1 ring-amber-500/70" : "",
           open ? "bg-elevated" : held ? "hover:bg-amber-500/25" : "hover:bg-elevated/70",
         )}
@@ -221,7 +221,7 @@ export function AgentCompanion({
         </span>
       </button>
       {open && <CompanionPopover anchor={ref} focus={focus} onClose={onClose} onFocus={onFocus} />}
-    </>
+    </div>
   );
 }
 
