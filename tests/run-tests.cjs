@@ -17624,6 +17624,13 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["Q1", 1, "The agent starts reviewing it next."],
         ["Q2", 2, "The agent starts reviewing it after 1 other."],
       ]);
+      // Off or paused nothing starts: the card says what it waits for, not "next".
+      const inLine = (o, it = {}) => xOne(xPr({ roles: ["reviewer"] }), [sIt({ state: "queued", ...it })], o);
+      assert.strictEqual(inLine({ paused: true }).now, "The agent starts reviewing it once you resume it — it is paused now.");
+      assert.strictEqual(inLine({ enabled: false, paused: true }).now, "The agent starts reviewing it once you switch it on — it is off now.");
+      // Start now works while paused, but main refuses it while the agent is off.
+      const acts = (o) => inLine(o).choices.map((c) => c.act.type);
+      assert.deepStrictEqual([acts({}), acts({ paused: true }), acts({ enabled: false })], [["startNow", "skip"], ["startNow", "skip"], ["skip"]]);
       const author = xOne(xPr({ roles: ["reviewed"], viewerHasReviewed: true, unresolvedThreads: 2, awaitingReview: false }));
       assert.deepStrictEqual([author.owner, author.waitingOn, author.now], ["others", "The author", "You asked for changes · 2 threads open — the author's turn."]);
       assert.deepStrictEqual(author.choices.map((c) => c.label), ["Re-review now"]);
@@ -17631,6 +17638,21 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.deepStrictEqual([reviewers.owner, reviewers.waitingOn, reviewers.now], ["others", "anna", "oleg approved; waiting for anna to review."]);
       const asked = xOne(xPr({ roles: ["reviewer", "reviewed"], requestedOfMe: true, viewerHasReviewed: true, viewerApproved: true, viewerReviewedHead: true, viewerReviewedAt: sAgo(60), authorRepliedAt: null }));
       assert.deepStrictEqual([asked.owner, asked.choices[0].label, asked.choices[0].act.type], ["done", "Approve again", "approveAgain"]);
+    });
+    test("agent board words: the Jira run after a merge says the PR is merged and promises Jira changes, never commits", () => {
+      const runId = "00000000-0000-4000-8000-0000000000ab";
+      // Merged, so the PR is not in the snapshot any more.
+      const jira = (state, o = {}) => xBoard([], [sIt({ runId, prId: "GONE", scenario: "afterMerge", state })], o).entries[0];
+      const next = "The Jira changes come to you to apply; nothing in Jira changes on its own.";
+      const running = (paused) => ({ running: [{ runId, paused, progress: { steps: [], activity: null } }] });
+      for (const [e, now] of [
+        [jira("queued"), "Merged — the agent starts preparing the Jira update next."],
+        [jira("queued", { paused: true }), "Merged — the agent starts preparing the Jira update once you resume it — it is paused now."],
+        [jira("queued", { enabled: false }), "Merged — the agent starts preparing the Jira update once you switch it on — it is off now."],
+        [jira("working", running(false)), "Merged — the agent is preparing the Jira update."],
+        [jira("working", running(true)), "Merged — the agent paused while preparing the Jira update."],
+      ])
+        assert.deepStrictEqual([e.owner, e.now, e.next], ["agent", now, next]);
     });
     test("agent board words: an approval with feedback on your PR is Your turn — Mark as read, the agent, or GitHub; never 'Waiting for reviewers'", () => {
       const fb = { reviewId: "PRR_1", login: "oleg", url: "https://github.com/a/b/pull/1#pullrequestreview-1", submittedAt: sAgo(30), excerpt: "Decision: approve (minor issues).", points: [{ severity: "minor", text: "rename x" }, { severity: "major", text: "low confidence — y" }] };
