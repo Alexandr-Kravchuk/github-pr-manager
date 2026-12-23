@@ -17190,6 +17190,24 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.ok(plain.yourTurn.every((x) => !x.task && !x.more && x.cards.length === 1));
       // A filter that leaves one card of the task leaves no heading and no link to a hidden card.
       assert.deepStrictEqual(shape(board([prs[0], prs[1]], true)), [[null, ["old"], null], [null, ["other"], null]]);
+
+      // Three readinesses: the link goes to the card next to its block, below first, and counts both sides.
+      const merge = (id, min, key) => xPr({ id, canBeMerged: true, awaitingReview: false, createdAt: sAgo(min), updatedAt: sAgo(min), lastCommitPushedAt: sAgo(min), ...under(key) });
+      const three = [merge("m1", 900, "ENG-14"), merge("m2", 800, "ENG-15"), xPr({ id: "push", ciState: "failure", failingChecks: [], ...under("ENG-16") }), prs[0], prs[3]];
+      const fixesReady = [vItem({ prId: "push", scenario: "drive", state: "needsYou", finishedAt: sAgo(5), drive: drive(2) })];
+      assert.deepStrictEqual(shape(ex.explainBoard(three, three, xState(fixesReady), { today: sToday, byTask: true })), [
+        ["ENG-10 · Addon layers", ["m1", "m2"], [3, "push"]],
+        [null, ["push"], [4, "old"]],
+        ["ENG-10 · Addon layers", ["old", "new"], [3, "push"]],
+      ]);
+      const two = [three[0], three[1], prs[0]];
+      assert.deepStrictEqual(shape(ex.explainBoard(two, two, xState([]), { today: sToday, byTask: true }))[1], [null, ["old"], [2, "m2"]], "above: the last card of that block");
+
+      // A PR the filter hides can be the only link between a subtask's PR and the epic's.
+      const sub = asked("sub", 500, { issueKey: "ENG-31", parentKey: "ENG-30" });
+      const task = asked("task", 400, { issueKey: "ENG-30", parentKey: "ENG-3", parentSummary: "Epic" });
+      const epic = asked("epic", 300, { issueKey: "ENG-32", parentKey: "ENG-3", parentSummary: "Epic" });
+      assert.deepStrictEqual(shape(ex.explainBoard([sub, epic], [sub, task, epic], xState([]), { today: sToday, byTask: true })), [["ENG-3 · Epic", ["sub", "epic"], null]]);
     });
 
     test("agent board words: Your turn first and readiest first, then the agent's, the others', done", () => {

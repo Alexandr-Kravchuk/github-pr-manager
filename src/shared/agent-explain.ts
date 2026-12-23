@@ -192,12 +192,13 @@ function yourTurnBlocks(yours: readonly BoardEntry[], all: readonly PullRequest[
     const label = groupLabel(key, all.filter((p) => keys.get(p.id) === key), "parent");
     const below = blocks.slice(i + 1).filter((b) => b.key === key);
     const above = blocks.slice(0, i).filter((b) => b.key === key);
-    const nearest = below[0] ?? above[above.length - 1];
+    // The card next to this block: the first of the block below, or the last of the one above.
+    const nearest = below[0]?.cards[0] ?? above.at(-1)?.cards.at(-1);
     const count = [...below, ...above].reduce((n, b) => n + b.cards.length, 0);
     return {
       task: cards.length > 1 ? { key, label } : null,
       cards,
-      more: nearest ? { key, label, count, prId: nearest.cards[0].prId } : null,
+      more: nearest ? { key, label, count, prId: nearest.prId } : null,
     };
   });
 }
