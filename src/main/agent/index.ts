@@ -518,19 +518,22 @@ interface RulesPr {
 /**
  * What a run queued again carries over from the one it replaces: your yes to a
  * clone, the approvals its card showed — and, only where it goes on rather than
- * starts over (`keepThreadsOnly`: a run cut short), a re-review over the
- * threads only. Run again is your ask for the whole run.
+ * starts over (`goesOn`: a run cut short), a re-review over the
+ * threads only, or a run on Opus. Run again is your ask for the whole run, by
+ * Settings.
  */
 function carried(
-  item: Pick<AgentItem, "clone" | "threadsOnly" | "feedbackShown">,
-  keepThreadsOnly: boolean,
-): Pick<AgentItem, "clone" | "threadsOnly" | "feedbackShown"> | undefined {
-  const threadsOnly = keepThreadsOnly && item.threadsOnly;
-  if (!item.clone && !threadsOnly && !item.feedbackShown) return undefined;
+  item: Pick<AgentItem, "clone" | "threadsOnly" | "feedbackShown" | "onOpus">,
+  goesOn: boolean,
+): Pick<AgentItem, "clone" | "threadsOnly" | "feedbackShown" | "onOpus"> | undefined {
+  const threadsOnly = goesOn && item.threadsOnly;
+  const onOpus = goesOn && item.onOpus;
+  if (!item.clone && !threadsOnly && !item.feedbackShown && !onOpus) return undefined;
   return {
     ...(item.clone ? { clone: true as const } : {}),
     ...(threadsOnly ? { threadsOnly: true as const } : {}),
     ...(item.feedbackShown ? { feedbackShown: item.feedbackShown } : {}),
+    ...(onOpus ? { onOpus: true as const } : {}),
   };
 }
 
@@ -1216,8 +1219,9 @@ export function createAgent(deps: AgentDeps): Agent {
         continue;
       }
       // Cut short while it cloned: your yes to the clone goes on with it, or it would be refused for the missing checkout.
-      // A run over the threads only stays one: going on is not a new full re-review of a head that had its own.
-      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, true), asked ? "asked" : "own");
+      // A run over the threads only stays one: going on is not a new full re-review of a head that had its own. So does
+      // one on Opus. Not on a new head: that one gets a full run, by Settings.
+      const queued = enqueueAsked(pr, s, item.scenario, reasons, undefined, carried(item, !moved), asked ? "asked" : "own");
       void closeAs(item, queued.ok ? AGENT_CLOSED.rerun : item.headline);
     }
   }
@@ -2020,6 +2024,7 @@ export function createAgent(deps: AgentDeps): Agent {
       if (retryOf) {
         // The failed run's result goes now (`supersede`), and this one is not tried a third time.
         item.retryOf = retryOf.runId;
+        if (retryOf.lightUnread) item.onOpus = true;
         retryOf.retryAt = undefined;
       }
       supersede(item);
@@ -2328,10 +2333,13 @@ export function createAgent(deps: AgentDeps): Agent {
     // context"). Not the after-merge Jira run, which only reads.
     const full = kind === "drive" && s.permissions.fullContextDrive;
     // This kind's own model and effort, else the agent's (Settings › Agent).
-    const used = runModelFor(s, kind);
-    const sonnetReviewers = s.sonnetReviewers && runsReviewWorkflow(item.scenario, item.reasons);
+    const own = runModelFor(s, kind);
+    // On Opus (`onOpus`): the session, and with no Sonnet asked for, the workflow's agents, which inherit its model.
+    const used = item.onOpus && !/opus/i.test(own.model) ? { ...own, model: "opus" } : own;
+    const sonnetReviewers = !item.onOpus && s.sonnetReviewers && runsReviewWorkflow(item.scenario, item.reasons);
     // A PR under the review limit: the whole workflow on Sonnet (`sonnetSmallPrs`).
-    const sonnetWorkflow = s.sonnetSmallPrs && runsReviewWorkflow(item.scenario, item.reasons) && pr !== null && !isBigPr(pr, s);
+    const sonnetWorkflow = !item.onOpus && s.sonnetSmallPrs && runsReviewWorkflow(item.scenario, item.reasons) && pr !== null && !isBigPr(pr, s);
+    item.onSonnet = sonnetReviewers || sonnetWorkflow ? true : undefined;
     // Where Claude Code files what this session spills over (a long tool result, a Workflow's journal, a background task's output).
     const sessionRoots = claudeSessionRoots({ ...launcherEnv(process.env), ...tempEnv });
     // The wrapper's own rule, and Write — which the guard holds to the payload folder.
@@ -2386,6 +2394,7 @@ export function createAgent(deps: AgentDeps): Agent {
         effort: used.effort,
         ...(sonnetReviewers || sonnetWorkflow ? { reviewerModel: "sonnet" } : {}),
         ...(sonnetWorkflow ? { workflowModel: "sonnet" } : {}),
+        ...(item.onOpus ? { onOpus: true } : {}),
         isolation: full ? "full" : "restricted",
         ...(item.reasons ? { reasons: item.reasons } : {}),
         ...(item.scenario === "rereview" ? { rereview: item.threadsOnly ? "threads" : "full" } : {}),
@@ -2761,6 +2770,9 @@ export function createAgent(deps: AgentDeps): Agent {
     } else if (workflowStopped) {
       // At the preflight nothing was reviewed yet; later (publish-failed, a failed or stopped workflow) its reviewers may have run, but nothing reached GitHub.
       const { text, atPreflight, unread, coverage } = workflowStopped;
+      // Agents on Sonnet gave up after a few files, run after run on the same PR (#380, nine times): the try by itself goes on Opus.
+      // On Sonnet by its settings, or as the session's own model, which the workflow's agents inherit. One on Opus or a heavier model has nothing to gain.
+      if (coverage && (item.onSonnet || /sonnet|haiku/i.test(entry.progress.model ?? ""))) item.lightUnread = true;
       if (unread) fail(PARTIAL_REVIEW_WHY, `The PR is too big for the agent's review: the review workflow stopped before reading it, so nothing was posted. It isn't tried again by itself on this commit — another run would stop the same way. Review it yourself or in your own Claude session. Its review stopped: ${unread}`, true);
       else fail(atPreflight ? "The review didn't run" : "The review didn't finish", `${text.charAt(0).toUpperCase()}${text.slice(1)} — nothing was ${atPreflight ? "reviewed or " : ""}posted.${coverage ? `\n\nIt did not read the whole change. In its own words:\n${coverage}` : ""}`);
     } else if (result && !result.isError && result.subtype === "success") {
@@ -3990,7 +4002,7 @@ export function createAgent(deps: AgentDeps): Agent {
     scenario: AgentScenario,
     reasons?: string[],
     before?: string | null,
-    from?: Pick<AgentItem, "brief" | "clone" | "threadsOnly" | "feedbackShown">,
+    from?: Pick<AgentItem, "brief" | "clone" | "threadsOnly" | "feedbackShown" | "onOpus">,
     /** Taken up again after the app closed (`recoverInterrupted`): whose run it was. */
     recovered?: "asked" | "own",
   ): AgentActionResult {
@@ -4040,6 +4052,7 @@ export function createAgent(deps: AgentDeps): Agent {
     if (from?.brief?.trim()) item.brief = from.brief;
     // Your yes counts only while there is nothing to work in: a checkout found since needs none.
     if (from?.clone && !checkout) item.clone = true;
+    if (from?.onOpus) item.onOpus = true;
     // The approvals the card showed at your ask: a run again keeps the list it was asked on.
     if (reasons?.includes("feedback")) item.feedbackShown = from?.feedbackShown ?? (pr.reviewFeedback ?? []).map((f) => ({ reviewId: f.reviewId, updatedAt: f.updatedAt }));
     supersede(item);
@@ -4290,6 +4303,8 @@ export function createAgent(deps: AgentDeps): Agent {
         if (item.scenario === "reapprove" || item.scenario === "reask") return { ok: false, error: "An offer to give an approval again isn't a run — it is checked again on the next head." };
         const pr = snapshot?.pullRequests.find((p) => p.id === item.prId);
         if (!pr) return { ok: false, error: NOT_ON_DASHBOARD };
+        const onOpus = action.type === "retry" && action.opus === true;
+        if (onOpus && item.scenario !== "review" && item.scenario !== "rereview") return { ok: false, error: "Only a review is tried again on Opus." };
         // Commits in its worktree you haven't seen on the card: the new run
         // starts from the PR's head without them. Said once; pressed again it
         // runs, and the old worktree stays with them (`keepForWork`).
@@ -4312,7 +4327,7 @@ export function createAgent(deps: AgentDeps): Agent {
         // The old result goes only once the new run is in the queue: a refusal
         // (the agent is already on the PR) leaves it where it was. Your yes to
         // a clone goes with it — a clone that failed is tried again.
-        const queued = enqueueAsked(pr, all.agent, item.scenario, reasons, undefined, carried(item, false));
+        const queued = enqueueAsked(pr, all.agent, item.scenario, reasons, undefined, { ...carried(item, false), ...(onOpus ? { onOpus: true as const } : {}) });
         if (queued.ok) await closeAs(item, AGENT_CLOSED.rerun);
         return queued;
       }
