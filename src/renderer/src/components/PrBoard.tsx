@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 // Node-free (see AGENTS.md): the Board in plain words, the queue, the summary line.
-import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner } from "../../../shared/agent-explain";
+import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner, type YourTurnBlock } from "../../../shared/agent-explain";
 import { agentSummary, dollars, queueOrder, refreshesAfter, todayKey, type QueueBlock } from "../../../shared/agent-view";
 import { SETTING_FOCUS_KEY } from "../setting-focus";
 import type { AgentBoundKey } from "../../../shared/agent-defaults";
@@ -24,7 +24,8 @@ import { ClaudeSessionsContext } from "./claude-context";
 // on others and what is done today. The words come from `agent-explain.ts`,
 // where each PR stands from `stageColumns` (which the chip and the tray read
 // too). It follows the dashboard's filters and says how many prepared moves
-// they hide; its order is its own, so Sort and Group-by are off while it is on.
+// they hide; its order is its own, so Sort and Group-by are off while it is on:
+// equally ready cards of one parent task sit together in Your turn.
 
 /** An answer is a note to the session, like a hint (main holds it to the same bound). */
 const AGENT_ANSWER_MAX = 2_000;
@@ -54,6 +55,7 @@ function openUrl(url: string): void {
 export function PrBoard({
   prs,
   all,
+  byTask,
   onOpen,
   focus,
   onClearFilters,
@@ -63,6 +65,8 @@ export function PrBoard({
   prs: PullRequest[];
   /** Every PR in the snapshot — to tell a filtered-out PR from one that left the dashboard. */
   all: PullRequest[];
+  /** Jira is set up: Your turn keeps equally ready cards of one parent task together. */
+  byTask: boolean;
   onOpen: (pr: PullRequest) => void;
   focus?: { runId: string | null; n: number };
   onClearFilters?: () => void;
@@ -107,7 +111,7 @@ export function PrBoard({
   }
   const asRead = (list: PullRequest[]) =>
     Object.keys(marked).length === 0 ? list : list.map((p) => (marked[p.id] !== undefined ? { ...p, hasUnaddressedReviewFeedback: false, reviewFeedback: [] } : p));
-  const { entries, earlier, hiddenReady, aside } = explainBoard(asRead(prs), asRead(all), state, { today: todayKey(new Date()), idle: state.idle, orchestrated: state.orchestrated });
+  const { entries, yourTurn, earlier, hiddenReady, aside } = explainBoard(asRead(prs), asRead(all), state, { today: todayKey(new Date()), idle: state.idle, orchestrated: state.orchestrated, byTask });
   const first = queueOrder(state.items.filter((i) => i.state === "queued"))[0]?.runId ?? null;
   const run: Run = async (action) => {
     const res = await act(action);
@@ -155,9 +159,16 @@ export function PrBoard({
           {yours.length > 0 && (
             <section aria-label="Your turn" className="space-y-4">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">Your turn</h2>
-              {yours.map((e, i) => (
-                <Decision key={e.prId} e={e} n={i + 1} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
-              ))}
+              {/* One flat keyed list, the task's frame drawn slice by slice: a card nested in a
+                  frame of its own would remount as its group forms and lose an answer half typed. */}
+              {yourTurn.flatMap((b) =>
+                b.cards.map((e, i) => (
+                  <div key={e.prId} className={b.task ? taskFrame(i, b.cards.length) : undefined}>
+                    {b.task && i === 0 && <TaskHeading label={b.task.label} count={b.cards.length} more={b.more} />}
+                    <Decision e={e} n={yours.indexOf(e) + 1} more={b.task ? null : b.more} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
+                  </div>
+                )),
+              )}
             </section>
           )}
 
@@ -455,7 +466,34 @@ function Overview({
 }
 
 /** A decision, open: what happened, what to read, your move with what each button does, and what comes next. */
-function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run: Run; onOpen: () => void; notice: string | null }) {
+/** The slice of a task's frame around its card `i` of `count`: together they read as one box. */
+function taskFrame(i: number, count: number): string {
+  return cn("border-x border-line-strong px-3 pb-3", i === 0 && "rounded-t-xl border-t pt-3", i === count - 1 ? "rounded-b-xl border-b" : "!mb-0");
+}
+
+/** Over two or more equally ready cards of one parent task: its key and summary. */
+function TaskHeading({ label, count, more }: { label: string; count: number; more: YourTurnBlock["more"] }) {
+  return (
+    <h3 className="mb-3 flex items-baseline gap-2 px-1 text-sm font-semibold text-fg">
+      <span className="min-w-0 truncate" title={label}>
+        {label}
+      </span>
+      <span className="shrink-0 text-xs font-normal text-fg-subtle">{count} PRs</span>
+      {more && <MoreOfTask more={more} />}
+    </h3>
+  );
+}
+
+/** The task's cards at another readiness, elsewhere in Your turn: scrolls to the nearest. */
+function MoreOfTask({ more }: { more: NonNullable<YourTurnBlock["more"]> }) {
+  return (
+    <button type="button" onClick={() => scrollToCard("Your turn", more.prId)} title={`${more.label}: ${more.count} more in Your turn, not equally ready. Click to go to the nearest.`} className={cn(LINK, "shrink-0 font-normal")}>
+      {more.count} more in {more.key}
+    </button>
+  );
+}
+
+function Decision({ e, n, more, run, onOpen, notice }: { e: BoardEntry; n: number; more: YourTurnBlock["more"]; run: Run; onOpen: () => void; notice: string | null }) {
   const item = e.item;
   const primary = e.choices.find((c) => c.primary) ?? null;
   const rest = e.choices.filter((c) => c !== primary);
@@ -469,6 +507,7 @@ function Decision({ e, n, run, onOpen, notice }: { e: BoardEntry; n: number; run
           {shortRepo(e.repo)} #{e.number}
           {e.pr?.issueKey ? ` · ${e.pr.issueKey}` : ""}
         </span>
+        {more && <MoreOfTask more={more} />}
         <span className="flex-1" />
         <span className="shrink-0" title={`Here since ${new Date(e.since).toLocaleString()}`}>
           {relativeTime(e.since)}
@@ -834,9 +873,9 @@ function RunProgress({ e }: { e: BoardEntry }) {
   return null;
 }
 
-/** The PR's row in "The agent is on it", scrolled to and flashing once (a finite animation). */
-function scrollToRun(e: BoardEntry): void {
-  const el = document.querySelector<HTMLElement>(`section[aria-label="The agent is on it"] li[data-pr-id="${CSS.escape(e.prId)}"]`);
+/** A PR's card or row in one of the Board's sections, scrolled to and flashing once (a finite animation). */
+function scrollToCard(section: "The agent is on it" | "Your turn", prId: string): void {
+  const el = document.querySelector<HTMLElement>(`section[aria-label="${section}"] [data-pr-id="${CSS.escape(prId)}"]`);
   if (!el) return;
   el.scrollIntoView({ block: "center" });
   el.classList.remove("focus-flash");
@@ -860,7 +899,7 @@ function LiveRuns({ agent }: { agent: BoardEntry[] }) {
       {working.map((e) => (
         <li key={e.prId} className="flex items-center gap-3 text-xs">
           <span aria-hidden className="size-2 shrink-0 rounded-full bg-sky-500" />
-          <button type="button" onClick={() => scrollToRun(e)} className="min-w-0 shrink truncate text-left text-sm text-fg hover:underline" title={e.title}>
+          <button type="button" onClick={() => scrollToCard("The agent is on it", e.prId)} className="min-w-0 shrink truncate text-left text-sm text-fg hover:underline" title={e.title}>
             <span className="text-fg-subtle">#{e.number}</span> {e.title}
           </button>
           <span className="flex-1" />

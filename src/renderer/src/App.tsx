@@ -1684,7 +1684,7 @@ export function App() {
       <div ref={listRef} className="refresh-list">
       {viewMode === "board" ? (
         // The Board is the PR agent's work: Upsource reviews are not on it.
-        <PrBoard prs={boardPrs} all={boardAll} onOpen={openPr} focus={boardFocus} onClearFilters={clearFilters} onOpenSettings={() => setView("settings")} />
+        <PrBoard prs={boardPrs} all={boardAll} byTask={Boolean(jiraStatus?.configured)} onOpen={openPr} focus={boardFocus} onClearFilters={clearFilters} onOpenSettings={() => setView("settings")} />
       ) : viewMode === "cozy" ? (
         tableRows.length > 0 && (
           <PrTable

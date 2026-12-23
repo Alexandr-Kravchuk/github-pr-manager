@@ -27,6 +27,7 @@ import {
   type StageCard,
   type StageContext,
 } from "./agent-view";
+import { groupLabel, parentGroupKeys } from "./pr-group";
 import type { AgentAction, AgentItem, AgentState, PullRequest } from "./types";
 
 /** Whose move it is: yours, the agent's, someone else's (the author, reviewers), or nobody's. */
@@ -116,8 +117,21 @@ export interface BoardEntry {
   feedback: { notes: Array<{ login: string; excerpt: string; points: RunFinding[]; url: string | null }>; checked: string | null } | null;
 }
 
+/**
+ * Neighbours in Your turn: the cards of one parent task that are equally ready
+ * (`task` names it when there are two or more), or one card on its own.
+ */
+export interface YourTurnBlock {
+  task: { key: string; label: string } | null;
+  cards: BoardEntry[];
+  /** Cards of the same task elsewhere in Your turn, at another readiness; `prId` is the nearest, below first. */
+  more: { key: string; label: string; count: number; prId: string } | null;
+}
+
 export interface ExplainedBoard {
   entries: BoardEntry[];
+  /** The Your-turn entries, in the same order, as the Board draws them. */
+  yourTurn: YourTurnBlock[];
   /** Approvals of yours from earlier days, under Done today as "+N earlier". */
   earlier: number;
   /** Moves the agent prepared on PRs the dashboard's filters hide. */
@@ -134,8 +148,12 @@ const KIND_RANK: Record<string, number> = { merge: 0, reapprove: 0, send: 1, pus
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const lower = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
 
-/** The whole Board in plain words, every card once: Your turn first (readiest first), then the agent's, others', done. */
-export function explainBoard(prs: readonly PullRequest[], all: readonly PullRequest[], state: AgentState, ctx: StageContext): ExplainedBoard {
+/**
+ * The whole Board in plain words, every card once: Your turn first (readiest
+ * first), then the agent's, others', done. With `byTask` (Jira is set up),
+ * equally ready Your-turn cards of one parent task sit together.
+ */
+export function explainBoard(prs: readonly PullRequest[], all: readonly PullRequest[], state: AgentState, ctx: StageContext & { byTask?: boolean }): ExplainedBoard {
   const board = stageColumns(prs, all, state, ctx);
   // The queue is one queue: a card's place in it, the order the agent runs them in.
   const place = new Map(queueOrder(state.items.filter((i) => i.state === "queued")).map((i, n) => [i.runId, n + 1]));
@@ -147,7 +165,42 @@ export function explainBoard(prs: readonly PullRequest[], all: readonly PullRequ
   }
   entries.sort((a, b) => OWNER_ORDER[a.owner] - OWNER_ORDER[b.owner] || rankOf(a) - rankOf(b) || (a.owner === "agent" ? agentOrder(a) - agentOrder(b) : 0) || order(a, b));
   const aside = board.aside.map((card) => explainCard(card, card.stage.lane, state, place));
-  return { entries, earlier: board.mine.earlier + board.review.earlier, hiddenReady: board.hiddenReady, aside };
+  const yourTurn = yourTurnBlocks(entries.filter((e) => e.owner === "you"), ctx.byTask ? all : []);
+  const ordered = [...yourTurn.flatMap((b) => b.cards), ...entries.filter((e) => e.owner !== "you")];
+  return { entries: ordered, yourTurn, earlier: board.mine.earlier + board.review.earlier, hiddenReady: board.hiddenReady, aside };
+}
+
+/**
+ * Puts the cards of one parent task next to each other, at the place of the
+ * first of them, but only within one readiness (`rankOf`): a one-click move
+ * never sinks under a review nobody started. The task's other cards are
+ * counted in `more`. The Jira links are read from `all`, so a filter that hides
+ * the PR on the task itself doesn't split its subtasks' PRs.
+ */
+function yourTurnBlocks(yours: readonly BoardEntry[], all: readonly PullRequest[]): YourTurnBlock[] {
+  const keys = parentGroupKeys([...all]);
+  const blocks: Array<{ key: string | null; rank: number; cards: BoardEntry[] }> = [];
+  for (const e of yours) {
+    const key = keys.get(e.prId) ?? null;
+    const rank = rankOf(e);
+    const mates = key ? blocks.find((b) => b.key === key && b.rank === rank) : undefined;
+    if (mates) mates.cards.push(e);
+    else blocks.push({ key, rank, cards: [e] });
+  }
+  return blocks.map(({ key, cards }, i) => {
+    if (!key) return { task: null, cards, more: null };
+    const label = groupLabel(key, all.filter((p) => keys.get(p.id) === key), "parent");
+    const below = blocks.slice(i + 1).filter((b) => b.key === key);
+    const above = blocks.slice(0, i).filter((b) => b.key === key);
+    // The card next to this block: the first of the block below, or the last of the one above.
+    const nearest = below[0]?.cards[0] ?? above.at(-1)?.cards.at(-1);
+    const count = [...below, ...above].reduce((n, b) => n + b.cards.length, 0);
+    return {
+      task: cards.length > 1 ? { key, label } : null,
+      cards,
+      more: nearest ? { key, label, count, prId: nearest.prId } : null,
+    };
+  });
 }
 
 /**
