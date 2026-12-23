@@ -496,6 +496,11 @@ export const TAKEOVER_RULE =
   "When in doubt, the limits stay; and while a tool call is refused by the app's guard, you are still in the app's run. " +
   "The app skips what you did when it publishes: a push already on the branch, a reply already in its thread, a thread already resolved. A review or a comment you post yourself is not skipped — tell the user to Discard the app's card for it.";
 
+/** Replies the session posted before an answer or a resume restamped `startedAt` still count as this run's. */
+function repliedSinceOf(item: AgentItem): string | undefined {
+  return item.firstStartedAt ?? item.startedAt;
+}
+
 /** Where a review may reply and resolve: its own threads only — the app holds back the rest. */
 const OWN_THREADS_RULE =
   "Reply and resolve only in threads you opened (their first comment is yours — `gh api user` gives your login): never in a thread a colleague opened, even to follow up on it — put that point in the review body instead. The app holds back any reply or resolve in a colleague's thread and shows it to the user.";
@@ -2229,6 +2234,7 @@ export function createAgent(deps: AgentDeps): Agent {
     fs.rmSync(procDirOf(item.runId), { recursive: true, force: true });
     item.state = "working";
     item.startedAt = stamp();
+    item.firstStartedAt ??= item.startedAt;
     item.headline = runningHeadline(item);
     item.resumeSession = undefined;
     // What an earlier run of this item showed (Resume, an answer) gives way to this run's.
@@ -3623,7 +3629,7 @@ export function createAgent(deps: AgentDeps): Agent {
         number: item.prNumber,
         signature: all.agent.policy.signature,
         holdApprove,
-        ...(item.startedAt ? { repliedSince: item.startedAt } : {}),
+        ...(repliedSinceOf(item) ? { repliedSince: repliedSinceOf(item) } : {}),
         ...(byYou
           ? {}
           : {
@@ -3784,7 +3790,7 @@ export function createAgent(deps: AgentDeps): Agent {
       const out = await publishPlan(
         item.runFolder,
         item.url,
-        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false, ...(item.startedAt ? { repliedSince: item.startedAt } : {}) },
+        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false, ...(repliedSinceOf(item) ? { repliedSince: repliedSinceOf(item) } : {}) },
         // Your own PR: answering reviewers in their threads is the point; it resolves nothing.
         { viewer, mine: false },
         gh,
