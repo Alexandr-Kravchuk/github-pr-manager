@@ -9347,6 +9347,11 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       poller.hashSnapshot(hsnap({ issueSummary: null })),
       poller.hashSnapshot(hsnap({ issueSummary: "Retry transient network errors" })),
     ));
+  test("hashSnapshot: a Jira status change alone re-emits (the task block shows it)", () =>
+    assert.notStrictEqual(
+      poller.hashSnapshot(hsnap({ issueStatus: "In Progress" })),
+      poller.hashSnapshot(hsnap({ issueStatus: "Code Review" })),
+    ));
   test("hashSnapshot: a renamed Jira issue changes the hash (the heading doesn't go stale)", () =>
     assert.notStrictEqual(
       poller.hashSnapshot(hsnap({ issueSummary: "Old title" })),
@@ -27285,6 +27290,13 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.strictEqual(tp.mergedCount(prs, [other("m1", "A-1", "o/x", true), other("z", "A-9", "o/x", true)]), 1);
     });
 
+    await atest("openNote: a PR whose card is in another group is not called missing", async () => {
+      const pr = other("t", "A-1", "o/x-tests", false);
+      assert.strictEqual(tp.openNote(pr, new Set(["t"])), "open, in another group");
+      assert.strictEqual(tp.openNote(pr, new Set(["c"])), "open, not in this list");
+      assert.strictEqual(tp.openNote({ ...pr, viewerApproved: true }, new Set()), "open, approved by you");
+    });
+
     await atest("taskBlocks: PRs without a key never share a block", async () => {
       assert.strictEqual(tp.taskBlocks([listed("a", null, "o/x"), listed("b", null, "o/x")], []).length, 2);
     });
@@ -27348,6 +27360,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const at = (pr, position) => ({ ...pr, stack: { number: 7, position, size: 2 } });
       const prs = [at(listed("t1", "A-1", "o/x", "test: first"), 1), at(listed("c1", "A-1", "o/x"), 2), listed("c2", "A-2", "o/x")];
       assert.deepStrictEqual(tp.byTask(prs).map((p) => p.id), ["t1", "c1", "c2"]);
+      const across = [at(listed("top", "A-1", "o/x"), 2), listed("alone", "A-1", "o/x"), at(listed("bottom", "A-2", "o/x"), 1)];
+      assert.deepStrictEqual(tp.byTask(across).map((p) => p.id), ["bottom", "top", "alone"], "one stack over two tasks");
     });
 
     await atest("Poller: task PRs are searched after Jira answers, on hosts with budget, and reach the snapshot", async () => {
@@ -27355,7 +27369,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const kicks = [], snapshots = [];
       let health = { state: "ok", queried: 1, resolved: 1 };
       const pr = (label) => ({ id: `PR_${label}`, hostLabel: label, repo: "o/x", roles: ["author"], updatedAt: "2026-11-18T09:00:00Z", totalComments: 0, unresolvedThreads: 0, failingChecks: [], pendingChecks: [], checks: [], reviewers: [], createdAt: "2026-11-01T00:00:00Z", lastCommitPushedAt: null, issueKey: "A-1" });
-      const spent = { hostLabel: "Spent", remaining: 0, cost: 1, resetAt: new Date(Date.now() + 3600000).toISOString(), fetchedAt: new Date().toISOString() };
+      const spent = { hostLabel: "Spent", limit: 5000, remaining: 400, cost: 1, resetAt: new Date(Date.now() + 3600000).toISOString(), fetchedAt: new Date().toISOString() };
       const p = new poller.Poller({
         loadSettings: () => ({ pollIntervalSeconds: 60, hosts: [], trackComments: true }),
         toHostConfigs: () => ["Ok", "Spent"].map((label) => ({ label, graphqlUrl: `https://${label}.example/graphql`, repos: ["o/x"], token: "t" })),
@@ -27427,6 +27441,37 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       } finally {
         console.warn = realWarn;
       }
+    });
+
+    await atest("task PR source: a rate-limited search waits for the reset it was given", async () => {
+      const start = Date.parse("2026-11-18T09:00:00Z");
+      let t = start, calls = 0, resetAt = new Date(start + 5 * src.TASK_PRS_MIN_GAP_MS).toISOString();
+      const source = src.createTaskPrSource({ now: () => t, fetchFn: async () => { calls++; throw new gh.RateLimitedError("limited", resetAt); } });
+      const hosts = [{ label: "GHE", graphqlUrl: "u", token: "t", repos: ["o/x"] }];
+      const kickAt = async (ms) => { t = start + ms; source.kick(hosts, [listed("a", "A-1", "o/x")]); await source.idle(); return calls; };
+      const realWarn = console.warn;
+      console.warn = () => {};
+      try {
+        assert.strictEqual(await kickAt(0), 1);
+        assert.strictEqual(await kickAt(4 * src.TASK_PRS_MIN_GAP_MS), 1, "not before the reset");
+        resetAt = "";
+        assert.strictEqual(await kickAt(5 * src.TASK_PRS_MIN_GAP_MS), 2);
+        assert.strictEqual(await kickAt(6 * src.TASK_PRS_MIN_GAP_MS), 3, "no reset named: the usual minute");
+      } finally {
+        console.warn = realWarn;
+      }
+    });
+
+    await atest("hasSpareBudget: not on the reserve left to other tools, until the window resets", async () => {
+      const { hasSpareBudget, isBudgetSpent } = require(path.join(__dirname, "../dist/main/main/poller.js"));
+      const now = Date.parse("2026-11-18T09:00:00Z");
+      const rl = (remaining, inMs = 60000) => ({ hostLabel: "GHE", limit: 5000, remaining, cost: 10, resetAt: new Date(now + inMs).toISOString(), fetchedAt: "" });
+      assert.strictEqual(isBudgetSpent(rl(400), now), false, "the case only the reserve catches");
+      assert.strictEqual(hasSpareBudget(rl(400), now), false);
+      assert.strictEqual(hasSpareBudget(rl(0), now), false);
+      assert.strictEqual(hasSpareBudget(rl(4000), now), true);
+      assert.strictEqual(hasSpareBudget(rl(400, -1), now), true, "reset since");
+      assert.strictEqual(hasSpareBudget(null, now), true);
     });
 
     await atest("hashSnapshot: a task's PR merging pushes a snapshot", async () => {

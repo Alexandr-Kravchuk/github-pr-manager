@@ -7,9 +7,10 @@
  * Merged PRs rarely change, so one read serves `TASK_PRS_TTL_MS`. A new key, or
  * a listed PR that came or went (a merge moves it from a card to the merged
  * line), reads sooner, at most once per `TASK_PRS_MIN_GAP_MS`; so does a host
- * whose last read failed, which keeps the list it had.
+ * whose last read failed, which keeps the list it had. A rate-limited one waits
+ * for the reset GitHub named instead.
  */
-import { fetchTaskPrs } from "../shared/github";
+import { fetchTaskPrs, RateLimitedError } from "../shared/github";
 import type { HostConfig, PullRequest, TaskPr } from "../shared/types";
 
 export const TASK_PRS_TTL_MS = 10 * 60 * 1000;
@@ -47,7 +48,7 @@ export function createTaskPrSource(deps: TaskPrSourceDeps = {}): TaskPrSource {
   const now = deps.now ?? Date.now;
   const fetchFn = deps.fetchFn ?? fetchTaskPrs;
   /** By host URL: each host is read, and fails, on its own. */
-  const slots = new Map<string, { list: TaskPr[]; readAt: number; readFor: string; running: Promise<void> | null }>();
+  const slots = new Map<string, { list: TaskPr[]; readAt: number; readFor: string; notBefore: number; running: Promise<void> | null }>();
 
   return {
     current(hosts, prs) {
@@ -61,9 +62,10 @@ export function createTaskPrSource(deps: TaskPrSourceDeps = {}): TaskPrSource {
       for (const host of hosts) {
         const orgs = orgsOf(host, prs);
         if (orgs.length === 0) continue;
-        const slot = slots.get(host.graphqlUrl) ?? { list: [], readAt: -Infinity, readFor: "", running: null };
+        const slot = slots.get(host.graphqlUrl) ?? { list: [], readAt: -Infinity, readFor: "", notBefore: 0, running: null };
         slots.set(host.graphqlUrl, slot);
-        if (slot.running || now() - slot.readAt < (wanted === slot.readFor ? TASK_PRS_TTL_MS : TASK_PRS_MIN_GAP_MS)) continue;
+        if (slot.running || now() < slot.notBefore) continue;
+        if (now() - slot.readAt < (wanted === slot.readFor ? TASK_PRS_TTL_MS : TASK_PRS_MIN_GAP_MS)) continue;
         slot.readAt = now();
         slot.running = (async () => {
           try {
@@ -75,6 +77,8 @@ export function createTaskPrSource(deps: TaskPrSourceDeps = {}): TaskPrSource {
             if (changed) deps.onUpdate?.();
           } catch (e) {
             slot.readFor = "";
+            // No reset named (or an unreadable one): the usual minute.
+            if (e instanceof RateLimitedError) slot.notBefore = Date.parse(e.resetAt) || 0;
             console.warn(`[task-prs] search failed for "${host.label}": ${(e as Error).message}`);
           } finally {
             slot.running = null;

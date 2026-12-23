@@ -1012,6 +1012,7 @@ export function App() {
     // and unit-tested there. Under "By name" a group's PRs order by number.
     return groupPrs(sorted, groupBy, subBy, sortBy === "name");
   }, [sorted, groupBy, subBy, viewMode, sortBy]);
+  const listedIds = useMemo(() => new Set(sorted.map((p) => p.id)), [sorted]);
 
   // The style offer is a set of buttons to click, so it waits for an app that
   // answers clicks: past the first snapshot, and until main and the window
@@ -1790,6 +1791,7 @@ export function App() {
                     <PrList
                       prs={g.prs}
                       tasks={tasks}
+                      listed={listedIds}
                       mode={viewMode}
                       className={sub ? "mt-2" : "mt-3 pl-2"}
                       hideRepo={g.mode === "repo" || outer?.mode === "repo"}
@@ -1900,6 +1902,8 @@ export function App() {
 const FLOATING_PILL =
   "rounded-md border border-line-strong bg-surface px-2 py-0.5 text-fg-muted shadow-md";
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
 /**
  * A grid of PRs in the current card size — Roomy's full cards or Compact's
  * tiles. One component rather than the branch written twice, because the flat
@@ -1915,6 +1919,7 @@ const FLOATING_PILL =
 function PrList({
   prs,
   tasks,
+  listed = NO_IDS,
   mode,
   className,
   hideRepo = false,
@@ -1928,6 +1933,8 @@ function PrList({
   prs: PullRequest[];
   /** Set inside a parent-task cluster: the tasks' other PRs, and the cue to show the PRs by task. */
   tasks?: TaskPr[];
+  /** With `tasks`: the ids of every PR on screen, other groups included. */
+  listed?: ReadonlySet<string>;
   mode: ViewMode;
   className?: string;
   hideRepo?: boolean;
@@ -1993,7 +2000,7 @@ function PrList({
       />
     );
   if (tasks) {
-    return <TaskBlocks prs={prs} taskPrs={tasks} className={className} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />;
+    return <TaskBlocks prs={prs} taskPrs={tasks} listed={listed} className={className} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />;
   }
   return (
     <div

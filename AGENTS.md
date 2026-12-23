@@ -1348,7 +1348,9 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   for the listed keys in the background, only while Jira answers — every 10
   minutes, or a minute after the listed PRs change or a read failed — over the
   organizations of the host's repositories, never on a host whose GraphQL
-  budget is spent. It needs `ISSUE_ADVANCED`; on a server without it the lines
+  budget is spent or down to the reserve (`hasSpareBudget`), nor before the
+  reset a rate-limited search was given. A line calls an open PR "not in this
+  list" only when no group on screen has its card (`openNote`). It needs `ISSUE_ADVANCED`; on a server without it the lines
   name listed PRs only. `byTask` keeps a stack one bottom-first run. A heading grouped by a Jira key opens
   that key (the epic) in Jira.
 - **Upsource reviews** (Settings › Integrations › Upsource, `Settings.upsource`)

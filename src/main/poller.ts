@@ -424,6 +424,15 @@ export function reserveNotice(rl: RateLimitInfo | null): HostError | null {
 }
 
 /**
+ * Whether a host has budget for work beyond its own poll: neither spent nor
+ * down to the reserve left to other tools, or its window has reset since.
+ */
+export function hasSpareBudget(rl: RateLimitInfo | null, now: number): boolean {
+  if (isBudgetSpent(rl, now)) return false;
+  return !reserveNotice(rl) || Date.parse(rl!.resetAt) <= now;
+}
+
+/**
  * No-change backoff multiplier for the base interval: 1 until the stale streak
  * passes the threshold, then doubling per extra unchanged tick, capped.
  */
@@ -1039,9 +1048,9 @@ export class Poller {
       }
     }
 
-    // Only while Jira answers, and never on a host waiting for its budget.
+    // Only while Jira answers, and never on a host paused for its budget.
     if (jiraHealth?.state === "ok" || jiraHealth?.state === "empty") {
-      const ready = hosts.filter((h) => !isBudgetSpent(this.hostSlots.get(h.graphqlUrl)?.rateLimit ?? null, Date.now()));
+      const ready = hosts.filter((h) => hasSpareBudget(this.hostSlots.get(h.graphqlUrl)?.rateLimit ?? null, Date.now()));
       this.options.taskPrs?.kick(ready, allPrs);
     }
 

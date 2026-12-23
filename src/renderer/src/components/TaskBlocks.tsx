@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { jiraBrowseUrl } from "../../../shared/issue-key";
-import { taskBlocks, type TaskBlock, type TaskSide } from "../../../shared/task-prs";
+import { openNote, taskBlocks, type TaskBlock, type TaskSide } from "../../../shared/task-prs";
 import type { PullRequest, TaskPr } from "../../../shared/types";
 import { cn } from "../format";
 import { JiraKeyPill } from "./card-controls";
@@ -23,7 +23,7 @@ function TaskPrLink({ pr }: { pr: TaskPr }) {
 }
 
 /** One side in a line: how many of its PRs are open here, and links to those that have no card. */
-function SideLine({ label, side }: { label: string; side: TaskSide }) {
+function SideLine({ label, side, listed }: { label: string; side: TaskSide; listed: ReadonlySet<string> }) {
   const rest = side.merged.slice(MERGED_SHOWN);
   const empty = side.prs.length + side.open.length + side.merged.length === 0;
   return (
@@ -34,7 +34,7 @@ function SideLine({ label, side }: { label: string; side: TaskSide }) {
       {side.open.map((pr) => (
         <span key={pr.id} className="inline-flex gap-1 text-amber-700 dark:text-amber-300">
           <TaskPrLink pr={pr} />
-          {pr.viewerApproved ? "open, approved by you" : "open, not in this list"}
+          {openNote(pr, listed)}
         </span>
       ))}
       {side.merged.length > 0 && (
@@ -62,11 +62,13 @@ const CARD_SLOT = "grid min-w-0 flex-auto max-h-[10.5rem] min-h-fit";
 /** Only a frame: a filled panel (`rounded-xl border-line`) under the cards is glass on glass in Glassmorphism, and washes them out. */
 function Block({
   block,
+  listed,
   only,
   jiraBaseUrl,
   renderCard,
 }: {
   block: TaskBlock;
+  listed: ReadonlySet<string>;
   /** The cluster's one block takes the whole row. */
   only: boolean;
   jiraBaseUrl: string | null;
@@ -108,7 +110,7 @@ function Block({
           {([["Changes", changes], ["Tests", tests]] as const).map(([label, side]) => (
             <div key={label} className="flex min-w-0 flex-col gap-2">
               <div className="px-0.5">
-                <SideLine label={label} side={side} />
+                <SideLine label={label} side={side} listed={listed} />
               </div>
               <div className="flex flex-1 flex-col gap-2.5">{side.prs.map(slot)}</div>
             </div>
@@ -117,8 +119,8 @@ function Block({
       ) : (
         <>
           <div className="mb-2 flex flex-wrap gap-x-5 gap-y-0.5 px-0.5">
-            <SideLine label="Changes" side={changes} />
-            <SideLine label="Tests" side={tests} />
+            <SideLine label="Changes" side={changes} listed={listed} />
+            <SideLine label="Tests" side={tests} listed={listed} />
           </div>
           <div className={cn("grid flex-1 gap-2.5", cards.length > 1 && "md:grid-cols-2", only && cards.length > 2 && "2xl:grid-cols-3")}>
             {cards.map(slot)}
@@ -137,12 +139,15 @@ function Block({
 export function TaskBlocks({
   prs,
   taskPrs,
+  listed,
   className,
   jiraBaseUrl,
   renderCard,
 }: {
   prs: PullRequest[];
   taskPrs: readonly TaskPr[];
+  /** The ids of every PR on screen, other groups included. */
+  listed: ReadonlySet<string>;
   className?: string;
   jiraBaseUrl: string | null;
   renderCard: (pr: PullRequest) => ReactNode;
@@ -154,7 +159,7 @@ export function TaskBlocks({
       className={cn("grid grid-flow-row-dense gap-2.5 md:grid-cols-2 2xl:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-5", className)}
     >
       {blocks.map((b) => (
-        <Block key={b.id} block={b} only={blocks.length === 1} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />
+        <Block key={b.id} block={b} listed={listed} only={blocks.length === 1} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />
       ))}
     </div>
   );

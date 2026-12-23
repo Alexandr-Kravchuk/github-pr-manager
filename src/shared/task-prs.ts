@@ -51,7 +51,7 @@ export function isTestPr(pr: { repo: string; title: string }): boolean {
 export interface TaskSide {
   /** The PRs with a card here, in the list's order. */
   prs: PullRequest[];
-  /** The task's other open PRs: not on the dashboard, or filtered out. */
+  /** The task's other open PRs: not on the dashboard, filtered out, or in another group. */
   open: TaskPr[];
   merged: TaskPr[];
 }
@@ -103,6 +103,16 @@ export function taskBlocks(prs: readonly PullRequest[], taskPrs: readonly TaskPr
  */
 export function byTask(prs: readonly PullRequest[]): PullRequest[] {
   return orderStacks(taskBlocks(prs, []).flatMap((b) => [...b.changes.prs, ...b.tests.prs]));
+}
+
+/**
+ * What a block says of an open PR it has no card for. `listed` holds the ids of
+ * every PR on screen, not this block's alone: grouped by repo first, a task's
+ * tests have their card under another repository.
+ */
+export function openNote(pr: TaskPr, listed: ReadonlySet<string>): string {
+  if (listed.has(pr.id)) return "open, in another group";
+  return pr.viewerApproved ? "open, approved by you" : "open, not in this list";
 }
 
 /** How many merged PRs the tasks of `prs` have. */
