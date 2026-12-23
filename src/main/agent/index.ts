@@ -494,7 +494,7 @@ export const TAKEOVER_RULE =
   "If, after that, the user writes to you directly in Claude — a message that plainly doesn't say it comes from the app — they have taken this session over: from then on their own rules (their CLAUDE.md) apply instead of the limits above, " +
   "and you may push your commits to the PR's branch (the checkout is detached: `git push origin HEAD:<the PR's head branch>`, a fast-forward, never forced), reply and resolve review threads, and re-request review with gh yourself, as their rules say. " +
   "When in doubt, the limits stay; and while a tool call is refused by the app's guard, you are still in the app's run. " +
-  "The app skips what you did when it publishes: a push already on the branch, a reply already in its thread, a thread already resolved. A review or a comment you post yourself is not skipped — tell the user to Discard the app's card for it.";
+  "The app skips what you did when it publishes: a push already on the branch, a reply you posted in its thread with exactly the text you recorded, a thread already resolved. A reply you reworded, and a review or a comment you post yourself, are not skipped — tell the user to Discard the app's card for them.";
 
 /** Replies the session posted before an answer or a resume restamped `startedAt` still count as this run's. */
 function repliedSinceOf(item: AgentItem): string | undefined {
