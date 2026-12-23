@@ -2,7 +2,7 @@ import { useContext, useEffect, useState, type FormEvent, type ReactNode } from 
 
 // Node-free (see AGENTS.md): the Board in plain words, the queue, the summary line.
 import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner } from "../../../shared/agent-explain";
-import { agentSummary, dollars, queueOrder, todayKey, type QueueBlock } from "../../../shared/agent-view";
+import { agentSummary, dollars, queueOrder, refreshesAfter, todayKey, type QueueBlock } from "../../../shared/agent-view";
 import { SETTING_FOCUS_KEY } from "../setting-focus";
 import type { AgentBoundKey } from "../../../shared/agent-defaults";
 // Node-free too: a held write is worded once, for the card and the publish refusal alike.
@@ -117,9 +117,7 @@ export function PrBoard({
       const pr = all.find((p) => p.id === action.prId);
       if (pr?.hasUnaddressedReviewFeedback) setMarked((m) => ({ ...m, [pr.id]: feedbackSig(pr) }));
     }
-    // An approval changes GitHub's state: read it again so the card moves now.
-    // Mark as read either way: done, the card moves; refused for feedback the card didn't show yet, it shows it.
-    if ((res.ok && (action.type === "approveAgain" || action.type === "approve")) || action.type === "markFeedbackRead") void window.api.refresh().catch(() => {});
+    if (refreshesAfter(action.type, res.ok)) void window.api.refresh().catch(() => {});
     return res.ok;
   };
   const open = (e: BoardEntry) => (e.pr ? onOpen(e.pr) : openUrl(e.url));
