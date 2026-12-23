@@ -1624,10 +1624,12 @@ html[data-draft-highlight="off"] .draft-watermark {
 /* Let empty grid cells and gutters reach the tree underneath. Group
    wrappers pass clicks through too, except for their heading controls. */
 [data-pr-grid],
+[data-task-grid],
 .pr-board {
   pointer-events: none;
 }
 [data-pr-grid] > *,
+[data-task-grid] > *,
 .pr-board > :is(header, section),
 .pr-board section > *,
 .pr-board aside {

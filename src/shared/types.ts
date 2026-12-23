@@ -803,6 +803,8 @@ export interface PullRequest {
    * Set by the poller's Jira enricher, not by `github.ts`.
    */
   issueSummary: string | null;
+  /** Jira's status name of {@link issueKey} ("Code Review"), shown on its task block. */
+  issueStatus?: string | null;
   /**
    * Parent issue key resolved from Jira for this PR's {@link issueKey}, e.g. the
    * task "ENG-93367" that "ENG-93374" is a subtask of — null when Jira isn't
@@ -1110,6 +1112,21 @@ export interface DashboardResponse {
   version: string;
   /** Health of the last Jira parent-enrichment pass (absent when Jira is off). */
   jiraHealth?: JiraHealth;
+  /** PRs that name a listed task in their title, listed ones included (`main/task-prs.ts`). */
+  taskPrs?: TaskPr[];
+}
+
+/** One PR of a Jira task, merged or open, as the task blocks name it. */
+export interface TaskPr {
+  id: string;
+  issueKey: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  merged: boolean;
+  /** Your latest review approved it. */
+  viewerApproved: boolean;
 }
 
 /** Data for marking a PR as seen (sent by the renderer from its own copy). */

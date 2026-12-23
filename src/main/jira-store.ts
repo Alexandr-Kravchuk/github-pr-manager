@@ -168,6 +168,7 @@ export function buildJiraEnricher(
         const issue = pr.issueKey ? issues.get(pr.issueKey) : undefined;
         const task = issue?.isSubtask && issue.parentKey ? tasks.get(issue.parentKey) : undefined;
         pr.issueSummary = issue?.summary ?? null;
+        pr.issueStatus = issue?.status ?? null;
         pr.parentKey = issue?.parentKey ?? null;
         pr.parentSummary = issue?.parentSummary ?? null;
         pr.grandparentKey = task?.parentKey ?? null;

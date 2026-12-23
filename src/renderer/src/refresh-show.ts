@@ -181,7 +181,7 @@ function startShow(list: HTMLElement, loading: ShowView | null): RefreshShow | n
 
   // 1. Out through the bottom, turning very slightly on the way. In the grids
   // only the headings fade; a table and the Board have frames that go as well.
-  const grid = list.querySelector("[data-pr-grid]") !== null;
+  const grid = list.querySelector("[data-pr-grid], [data-task-grid]") !== null;
   pieces.forEach(({ el }, i) => {
     const turn = grid ? (((i * 37) % 5) - 2) * 0.7 : 0;
     animations.push(

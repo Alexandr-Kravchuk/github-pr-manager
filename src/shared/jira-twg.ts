@@ -29,10 +29,12 @@ export interface RawJiraIssue {
   summary?: string;
   parent?: { key: string; fields?: { summary?: string } };
   issuetype?: { subtask?: boolean; hierarchyLevel?: number };
+  status?: { name?: string };
   fields?: {
     summary?: string;
     parent?: { key: string; fields?: { summary?: string } };
     issuetype?: { subtask?: boolean; hierarchyLevel?: number };
+    status?: { name?: string };
   };
 }
 
@@ -65,7 +67,7 @@ export function twgQueryArgs(baseUrl: string, keys: string[]): string[] {
     "--jql",
     `key in (${keys.join(",")})`,
     "--fields",
-    "summary,parent,issuetype",
+    "summary,parent,issuetype,status",
     "--limit",
     "100",
   ];
@@ -135,18 +137,20 @@ export function parseTwgAccount(stdout: string): string | null {
 }
 
 /**
- * Reads summary / parent / issue type from either shape: the REST search nests
+ * Reads summary / parent / issue type / status from either shape: the REST search nests
  * them under `fields`, twg lifts them onto the issue itself.
  */
 export function issueFields(issue: RawJiraIssue): {
   summary?: string;
   parent?: { key: string; fields?: { summary?: string } };
   issuetype?: { subtask?: boolean; hierarchyLevel?: number };
+  status?: { name?: string };
 } {
   return {
     summary: issue.fields?.summary ?? issue.summary,
     parent: issue.fields?.parent ?? issue.parent,
     issuetype: issue.fields?.issuetype ?? issue.issuetype,
+    status: issue.fields?.status ?? issue.status,
   };
 }
 
