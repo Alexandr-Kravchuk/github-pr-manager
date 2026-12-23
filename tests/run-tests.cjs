@@ -21701,6 +21701,68 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent drive: you took the session over and pushed from it — Push pushes nothing, and only the replies it didn't post go out", async () => {
+      const A = "a".repeat(40);
+      const H = "2".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+      nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+      let freshHead = A;
+      const pushes = [];
+      const posted = [];
+      const f = agentFixture({
+        pr: mine,
+        script: answerThreads([101, 102]),
+        captureScript: captureJs,
+        fetchPr: async () => ({ pr: { ...mine, headOid: freshHead }, state: "OPEN", viewer: "me" }),
+        git: async (all) => {
+          let i = 0;
+          for (;;) {
+            if (all[i] === "-c") i += 2;
+            else if (/^--(git-dir|work-tree)=/.test(all[i] ?? "")) i += 1;
+            else break;
+          }
+          const args = all.slice(i);
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
+          if (args[0] === "log") return `${H}\tfix: the failing test\n1111111111111111111111111111111111111111\ttest: cover it\n`;
+          if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
+          if (args[0] === "rev-parse") return args.includes("HEAD") ? `${H}\n` : `${commonDir}\n`;
+          if (args[0] === "remote") return "https://github.com/a/b.git\n";
+          if (args[0] === "push") pushes.push(all);
+          return "";
+        },
+        gh: async (args, opts) => {
+          // The session posted its answer to 101 itself (unsigned), after the run started.
+          if (String(args[1]).endsWith("/comments?per_page=100")) {
+            const row = { id: 900, in_reply_to_id: 101, login: "me", body: "Answer to 101.", created_at: new Date().toISOString() };
+            return { code: 0, stdout: JSON.stringify(row), stderr: "" };
+          }
+          if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
+          posted.push(args[1]);
+          return { code: 0, stdout: "{}", stderr: "" };
+        },
+      });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => only(f).some((i) => i.state === "needsYou"));
+        const item = only(f)[0];
+        assert.deepStrictEqual([item.drive.commits.length, item.plan.replies.length], [2, 2]);
+        nfsA.mkdirSync(item.worktree, { recursive: true });
+        freshHead = H;
+        assert.deepStrictEqual(await f.agent.act({ type: "push", runId: item.runId }), { ok: true });
+        assert.strictEqual(pushes.length, 0, "the branch is at the session's commits already");
+        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/102/replies"], "only the reply the session didn't post");
+        assert.deepStrictEqual(
+          [only(f)[0].state, only(f)[0].pushed, only(f)[0].headline],
+          ["done", true, "Your session pushed 2 commits, answered 1 thread; 1 answer was on GitHub already"],
+        );
+        const log = nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        assert.ok(log.some((l) => l.event === "pushed" && l.data?.bySession === true), "the log says the session pushed");
+      } finally {
+        f.agent.stop();
+      }
+    });
+
     // --- "Open in Claude": the card follows the session you continued -------------
     const followup = require(path.join(__dirname, "../dist/main/shared/agent-followup.js"));
     const realTranscript = nfsA.readFileSync(path.join(__dirname, "fixtures", "transcript-resumed-session.jsonl"), "utf8");
