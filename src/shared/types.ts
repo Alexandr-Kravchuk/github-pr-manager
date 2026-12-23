@@ -937,6 +937,13 @@ export interface PullRequest {
    */
   hasUnaddressedChangeRequest: boolean;
   /**
+   * The reviewers to ask again: every change request above has been answered —
+   * a new head or a reply of the author's since it, and no thread waiting for
+   * the author — and only the review request is missing. Absent while any of
+   * them is unanswered, or is a bot's (GitHub refuses to request many of them).
+   */
+  answeredChangeRequests?: string[];
+  /**
    * A reviewer (human or bot) left a comment the author has not answered — at
    * least one unresolved review thread whose latest comment is not by the
    * author. Marks the PR as needing the author's action even when the review
@@ -1606,6 +1613,8 @@ export type AgentAction =
   | { type: "enqueue"; prId: string; before?: string | null; clone?: true; feedback?: true }
   /** Your approval again, on a PR it already stands on, to answer a review request made after it. */
   | { type: "approveAgain"; prId: string }
+  /** Asks the reviewers of your PR whose change requests you answered to look again (`PullRequest.answeredChangeRequests`). */
+  | { type: "askReview"; prId: string }
   /** 👀 on the approvals of your PR whose text carries feedback (`PullRequest.reviewFeedback`): you read them. */
   | { type: "markFeedbackRead"; prId: string }
   /** Your approval of the PR, resting on the agent's review of its head that found nothing blocking (`approvableReview`). */

@@ -19,6 +19,7 @@ import {
   isOwnSessionWhy,
   keyHead,
   queueOrder,
+  reviewersToAskAgain,
   runFor,
   SETTLING_WHY,
   stageColumns,
@@ -151,7 +152,7 @@ export interface ExplainedBoard {
 const OWNER_ORDER: Record<BoardOwner, number> = { you: 0, agent: 1, others: 2, done: 3 };
 
 /** Within Your turn: a move ready in one click first, then a question or a brief, a failure, then what nothing has started on. */
-const KIND_RANK: Record<string, number> = { merge: 0, reapprove: 0, send: 1, push: 1, reask: 1, feedback: 1, draftReview: 2, decide: 2, fix: 3, recheck: 4, review: 4, rereview: 4, fixYourself: 4, draft: 9 };
+const KIND_RANK: Record<string, number> = { merge: 0, reapprove: 0, send: 1, push: 1, reask: 1, feedback: 1, askReview: 1, draftReview: 2, decide: 2, fix: 3, recheck: 4, review: 4, rereview: 4, fixYourself: 4, draft: 9 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const lower = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
@@ -655,7 +656,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         now = `The agent fixed ${what}: ${plural(n, "commit")}${replies > 0 ? ` and ${plural(replies, "answer")} to reviewers` : ""}, ready.`;
         ask = "Look at the commits, then push them.";
         choices = [
-          { label: stage.action?.label ?? "Push", primary: true, does: `Pushes these commits to your branch — a fast-forward, never forced${replies > 0 ? ", then posts the answers" : ""}. CI runs again.`, act: { type: "push", runId } },
+          { label: stage.action?.label ?? "Push", primary: true, does: `Pushes these commits to your branch — a fast-forward, never forced${replies > 0 ? ", then posts the answers and asks the reviewers whose changes are all answered to review again" : ""}. CI runs again.`, act: { type: "push", runId } },
           ...(item?.sessionId && item.worktree ? [{ label: "Open in Claude", does: "Opens the session in Claude to change them; what it ends with comes back to this card.", act: { type: "continue", runId } } as BoardChoice] : []),
           { label: "Discard", does: "Drops the commits; the agent leaves this commit to you.", act: { type: "skip", runId } },
         ];
@@ -784,6 +785,25 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
             ? [toSession, open()]
             : [{ ...open(), primary: true }];
         next = canStart ? "Its commits come back to Your turn to push." : `CI runs again on your push.${sessionOnIt ? ` ${SESSION_NEXT}` : ""}`;
+        break;
+      }
+      case "askReview": {
+        const who = pr ? reviewersToAskAgain(pr).join(", ") : "the reviewer";
+        now = `There are new commits or replies of yours since ${who} asked for changes, but no new review is requested.`;
+        ask = `Ask ${who} to review again.`;
+        choices = [
+          ...(sessionOnIt ? [toSession] : []),
+          { label: stage.action?.label ?? "Ask for review again", primary: !sessionOnIt, does: `Requests a review from ${who} on GitHub. Nothing is written in the PR.`, act: { type: "askReview", prId } },
+          ...(canStart
+            ? [
+                cloneFirst
+                  ? ({ label: "Clone and check again", does: `${cloned} — then goes over the PR once more; you see any commits before they are pushed.`, act: { type: "enqueue", prId, clone: true } } as BoardChoice)
+                  : ({ label: "Let the agent check again", does: "The agent goes over the PR once more in a separate checkout; you see any commits before they are pushed.", act: { type: "enqueue", prId } } as BoardChoice),
+              ]
+            : []),
+          open(),
+        ];
+        next = `It waits for ${who}, not for you.`;
         break;
       }
       case "feedback": {

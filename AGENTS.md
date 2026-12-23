@@ -895,6 +895,18 @@ already has keeps the ledger's reason
   reads the PR again — open, same head, your approval not already on it — and
   posts an APPROVE of that head with one line and the signature, logged as
   `run/approved`; the run is then marked published, so it is offered once.
+  Your PR whose change requests are all answered (`answeredChangeRequests` in
+  `shared/github.ts`: no thread waits for you, and each such review has a new
+  head or a reply of yours since) but whose reviewers nobody asked again offers
+  "Ask for review again" (`askReview`, only the PR id over IPC: main reads the
+  PR again and requests the review, logged as `run/review-asked`) — GitHub
+  keeps "Changes requested" there, and "Let the agent fix it" only found
+  nothing to fix, run after run (github-pr-manager#134). "Push & reply" makes
+  that request by itself once its replies are out (`askAfterPush`, by the same
+  rule on a fresh read, only to reviewers in whose threads it answered; best
+  effort, the button stays for the rest). The plan starts no comments drive on
+  such a PR (`plannedDriveReasons`); a run you ask for still may. Red CI, a conflict or
+  a bot's change request keeps the fix card.
   Your PR approved with feedback in the approval's text
   (`hasUnaddressedReviewFeedback`, which keeps `canBeMerged` false until you
   put 👀 on that review) is Your turn, never "With reviewers": "Approved with

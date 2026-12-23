@@ -637,6 +637,21 @@ FIXTURES.agent = [
       },
     ],
   }),
+  // Yours, the change request answered, nobody asked again: "Ask for review again".
+  pr({
+    id: "mock-answered-pr",
+    repo: "acme/dashboard",
+    number: 134,
+    url: "https://github.com/acme/dashboard/pull/134",
+    title: "Agent: a session you take over follows your rules",
+    reviewDecision: "CHANGES_REQUESTED",
+    hasNoReviews: false,
+    awaitingReview: false,
+    hasUnaddressedChangeRequest: true,
+    answeredChangeRequests: ["octo-lead"],
+    unresolvedThreads: 2,
+    reviewers: [{ login: "octo-lead", avatarUrl: "https://avatars.githubusercontent.com/u/9919?v=4", reviewState: "changes_requested" }],
+  }),
   // Yours, approved, nobody left to answer — CI still running: "With reviewers" names CI, not the reviewer.
   pr({
     id: "mock-approved-ci-pr",
@@ -1224,6 +1239,15 @@ async function mockAgentAction(action: AgentAction): Promise<{ ok: true } | { ok
     if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
     pr.requestedOfMe = false;
     pr.roles = pr.roles.filter((r) => r !== "reviewer");
+    return { ok: true };
+  }
+  // The reviewers asked again: the ball is back with them.
+  if (action.type === "askReview") {
+    const pr = snapshot.pullRequests.find((p) => p.id === action.prId);
+    if (!pr) return { ok: false, error: "That PR is not on the dashboard any more." };
+    const asked = pr.answeredChangeRequests ?? [];
+    pr.reviewers = pr.reviewers.map((r) => (asked.includes(r.login) ? { ...r, reviewState: "pending" as const } : r));
+    Object.assign(pr, { hasUnaddressedChangeRequest: false, answeredChangeRequests: undefined, awaitingReview: true });
     return { ok: true };
   }
   // Your approval on the agent's review: GitHub shows it on the head, and stops listing you as asked.
