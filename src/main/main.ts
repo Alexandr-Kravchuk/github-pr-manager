@@ -64,6 +64,7 @@ import {
   setUpsourceToken,
   type UpsourceSource,
 } from "./upsource";
+import { createTaskPrSource } from "./task-prs";
 import { githubOnly } from "../shared/upsource";
 import { canInstallPublishAllowRule, publishAllowRule } from "../shared/claude-launch";
 import { closeStale, staleJiraTask, type StaleCloseDeps } from "./stale-close";
@@ -1432,6 +1433,7 @@ function startApp(): void {
     // No real Jira calls in fixture mode; the mock overrides below win anyway.
     enrichJira: isMockMode() ? undefined : buildJiraEnricher(loadSettings),
     upsource: upsourceSource ?? undefined,
+    taskPrs: isMockMode() ? undefined : createTaskPrSource({ onUpdate: () => poller?.rebuildSnapshot() }),
     onSnapshot: (snapshot) => {
       if (process.env.PRD_DEBUG) {
         console.log(

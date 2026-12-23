@@ -74,6 +74,8 @@ export interface JiraIssue {
    * so the enricher looks one level higher to reach the epic.
    */
   isSubtask: boolean;
+  /** Jira's status name, when it gave one. */
+  status?: string;
 }
 
 interface CacheEntry {
@@ -347,7 +349,7 @@ function writeIssues(
   const returned = new Set<string>();
   for (const issue of issues) {
     returned.add(issue.key);
-    const { summary, parent: p, issuetype: type } = issueFields(issue);
+    const { summary, parent: p, issuetype: type, status } = issueFields(issue);
     cache.set(issue.key, {
       issue: {
         summary: summary ?? null,
@@ -356,6 +358,7 @@ function writeIssues(
         // `subtask` is the long-standing flag; team-managed projects' custom
         // subtask types are recognised by their hierarchy level (-1) instead.
         isSubtask: type?.subtask === true || (type?.hierarchyLevel ?? 0) < 0,
+        ...(status?.name ? { status: status.name } : {}),
       },
       fetchedAt: now,
     });
@@ -403,7 +406,7 @@ async function fetchTokenChunk(
     // `summary` is the issue's own title (the "group by issue" heading); `parent`
     // brings the parent's key *and* its summary in the same round trip;
     // `issuetype` says whether that parent is a task (a subtask's) or the epic.
-    body: JSON.stringify({ jql, fields: ["summary", "parent", "issuetype"], maxResults: 100 }),
+    body: JSON.stringify({ jql, fields: ["summary", "parent", "issuetype", "status"], maxResults: 100 }),
     cache: "no-store",
   };
 

@@ -1,6 +1,7 @@
 import { readApproval } from "./approval-feedback";
 import { DEFAULT_SEARCH_LIMIT, validateSearchLimit } from "./config";
 import { ISSUE_KEY_PATTERN } from "./issue-key";
+import { TASK_KEYS_PER_SEARCH, taskPrsQuery, titleIssueKey } from "./task-prs";
 import { parseDependencies, type PrRef } from "./pr-dependency";
 import type {
   CheckItem,
@@ -15,6 +16,7 @@ import type {
   ReviewDecision,
   Reviewer,
   ReviewFeedback,
+  TaskPr,
 } from "./types";
 
 /**
@@ -1779,6 +1781,74 @@ async function findDroppedTeamRequests(
     else console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
   });
   return { found, budgets };
+}
+
+// Your approval is read from `latestOpinionatedReviews`, never
+// `viewerLatestReview`: a reply in a thread would hide it there.
+const TASK_PRS_QUERY = `query TaskPrs($q: String!) {
+  viewer { login }
+  taskPrs: search(query: $q, type: ISSUE_ADVANCED, first: 100) {
+    pageInfo { hasNextPage }
+    nodes { ... on PullRequest { id number title url state repository { nameWithOwner } latestOpinionatedReviews(first: 20) { nodes { author { login } state } } } }
+  }
+}`;
+
+interface RawTaskPr {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  repository: { nameWithOwner: string };
+  latestOpinionatedReviews: { nodes: Array<{ author: { login: string } | null; state: string } | null> } | null;
+}
+
+/**
+ * The open and merged PRs of `orgs` whose title names one of `keys`, the last
+ * updated first. A PR closed without a merge is no part of the task's work.
+ * Keys that fill a page together are searched again in halves, so one busy
+ * task can't push another's PRs out. A server without advanced search gives [].
+ */
+export async function fetchTaskPrs(host: HostConfig, orgs: string[], keys: string[]): Promise<TaskPr[]> {
+  if (hostsWithoutAdvancedSearch.has(host.graphqlUrl)) return [];
+  const wanted = new Set(keys);
+  const found = new Map<string, TaskPr>();
+  const batches: string[][] = [];
+  for (let i = 0; i < keys.length; i += TASK_KEYS_PER_SEARCH) batches.push(keys.slice(i, i + TASK_KEYS_PER_SEARCH));
+  for (let batch = batches.shift(); batch; batch = batches.shift()) {
+    let data: NonNullable<RawResponse["data"]>;
+    try {
+      data = await postSearch(host, TASK_PRS_QUERY, { q: taskPrsQuery(orgs, batch) });
+    } catch (e) {
+      if (!/ISSUE_ADVANCED/.test((e as Error)?.message ?? "")) throw e;
+      hostsWithoutAdvancedSearch.add(host.graphqlUrl);
+      return [];
+    }
+    const page = data.taskPrs as unknown as { nodes?: Array<RawTaskPr | null>; pageInfo?: { hasNextPage: boolean } } | undefined;
+    if (page?.pageInfo?.hasNextPage && batch.length > 1) {
+      const half = Math.ceil(batch.length / 2);
+      batches.push(batch.slice(0, half), batch.slice(half));
+      continue;
+    }
+    const viewer = (data.viewer as { login?: string } | undefined)?.login;
+    for (const n of page?.nodes ?? []) {
+      const issueKey = n?.title ? titleIssueKey(n.title) : null;
+      if (!n || !issueKey || !wanted.has(issueKey) || n.state === "CLOSED") continue;
+      found.set(n.id, {
+        id: n.id,
+        issueKey,
+        repo: n.repository.nameWithOwner,
+        number: n.number,
+        title: n.title,
+        url: n.url,
+        merged: n.state === "MERGED",
+        viewerApproved:
+          viewer != null &&
+          (n.latestOpinionatedReviews?.nodes ?? []).some((r) => r?.author?.login === viewer && r.state === "APPROVED"),
+      });
+    }
+  }
+  return [...found.values()];
 }
 
 /** Classic searches in flight at once in the fallback. */
