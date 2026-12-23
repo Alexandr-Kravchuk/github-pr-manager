@@ -333,6 +333,8 @@ export interface WorkflowStop {
   reason?: string;
   /** The workflow stopped because the PR is too big to review (`review-failed`, `tooBigToReview`): its words. */
   unread?: string;
+  /** What any other `review-failed` left unread, in its hunt agents' own words, one line per slice: only to show, never to decide on. */
+  coverage?: string;
 }
 
 /**
@@ -355,6 +357,15 @@ function tooBigToReview(coverageError: string): boolean {
   return /^(?:\[slice \d+\] )?whole-diff Blocker hunt too large: .*split the PR/.test(coverageError.trim());
 }
 
+/** A `coverageError` to show on the card: each slice of the hunt on its own line, cut to length. */
+function coverageLines(coverageError: string): string {
+  return coverageError
+    .split(/ \| (?=\[slice \d+\] )/)
+    .map((line) => shorten(line, 300))
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function workflowAbort(status: string, outputText: string | null): WorkflowStop | null {
   if (status !== "completed") return { text: `the review workflow ${status === "failed" ? "failed" : status === "killed" ? "was stopped" : `ended as ${status}`}`, atPreflight: false };
   if (outputText === null) return null;
@@ -368,11 +379,15 @@ export function workflowAbort(status: string, outputText: string | null): Workfl
   if (!res || res.aborted !== true) return null;
   const reason = shorten(str(res.reason), 80);
   const message = shorten(str(res.message), 200);
+  const coverageError = str(res.reason) === "review-failed" ? str(res.coverageError) : "";
+  const tooBig = tooBigToReview(coverageError);
+  const coverage = tooBig ? "" : coverageLines(coverageError);
   return {
     text: `the review workflow stopped${reason ? ` at ${reason}` : ""}${message ? `: ${message}` : ""}`,
     atPreflight: str(res.reason).startsWith("preflight"),
     ...(str(res.reason) ? { reason: str(res.reason) } : {}),
-    ...(str(res.reason) === "review-failed" && tooBigToReview(str(res.coverageError)) ? { unread: shorten(str(res.coverageError), 300) } : {}),
+    ...(tooBig ? { unread: shorten(coverageError, 300) } : {}),
+    ...(coverage ? { coverage } : {}),
   };
 }
 
