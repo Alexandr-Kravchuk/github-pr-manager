@@ -467,9 +467,9 @@ export function startRun(spec: RunSpec, onProgress: (p: RunProgress) => void, sp
 
   return {
     progress: () => progress,
-    hint: (text) => write(userMessage(`A note from the user while you work: ${text}`)),
+    hint: (text) => write(userMessage(`A note from the user, sent from the app while you work: ${text}`)),
     interrupt: () => write(interruptRequest()),
-    resume: (text = "Continue where you stopped.") => write(userMessage(text)),
+    resume: (text = "The app: continue where you stopped.") => write(userMessage(text)),
     stop: () => {
       stopped = true;
       closeStdin();

@@ -15203,7 +15203,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(a.handle.progress().sessionId, "real-1");
         a.handle.hint("ship it");
         const o = await Promise.race([a.handle.done, new Promise((_, rej) => setTimeout(() => rej(new Error("no end in 20 s")), 20_000))]);
-        assert.strictEqual(o.progress.result.text, "got: A note from the user while you work: ship it");
+        assert.strictEqual(o.progress.result.text, "got: A note from the user, sent from the app while you work: ship it");
         assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [0, null, undefined], `stderr: ${o.stderr}`);
         assert.ok(nfsA.existsSync(path.join(procDir, "exit.json")));
       } finally {
@@ -16867,7 +16867,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 
         assert.deepStrictEqual(await f.agent.act({ type: "hint", runId, text: "look at retry.ts first" }), { ok: true });
         await tickOnce();
-        assert.match(c.written, /A note from the user while you work: look at retry\.ts first/);
+        assert.match(c.written, /A note from the user, sent from the app while you work: look at retry\.ts first/);
         assert.ok(f.agent.getState().running[0].recent.some((r) => r.text === "You: look at retry.ts first"));
 
         assert.deepStrictEqual(await f.agent.act({ type: "resume", runId }), { ok: true });
@@ -19178,6 +19178,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const calls = [];
       let failAt = 1;
       const gh = async (args, opts = {}) => {
+        if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
         // The ownership checks before anything is posted.
         if (args[1] === "graphql" && opts.input.includes("node(id:$id)")) {
           return { code: 0, stdout: JSON.stringify({ data: { node: { isResolved: false, pullRequest: { number: 7, repository: { nameWithOwner: "a/b" } }, comments: { nodes: [{ author: { login: "Me" } }] } } } }), stderr: "" };
@@ -19202,6 +19203,91 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       await publishMod.publishPlan(runDir, url, ctx, { viewer: "me", mine: true }, gh);
       assert.strictEqual(calls.length, 0, "an all-posted plan posts nothing");
       assert.deepStrictEqual(publishMod.ghApiArgs({ endpoint: "graphql" }, "https://github.com/a/b/pull/1"), ["api", "graphql", "--method", "POST", "--input", "-"]);
+    });
+
+    await atest("publish: a reply or resolve your session already made on GitHub is not posted again", async () => {
+      const runDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-pub-"));
+      try {
+        const steps = [
+          { kind: "reply", replyTo: 9, body: "Fixed in abc1234." },
+          { kind: "reply", replyTo: 11, body: "Kept: see the test." },
+          // A mid-thread comment: its thread's first comment (12) holds your signed reply.
+          { kind: "reply", replyTo: 13, body: "Done." },
+          // The same text as an earlier round's reply: still this run's answer.
+          { kind: "reply", replyTo: 15, body: "Fixed." },
+          { kind: "resolve", threadId: "PRRT_done" },
+          { kind: "resolve", threadId: "PRRT_open" },
+        ];
+        nfsA.writeFileSync(path.join(runDir, "plan.jsonl"), `${steps.map((x) => JSON.stringify(x)).join("\n")}\n`);
+        const posted = [];
+        const gh = async (args, opts = {}) => {
+          if (args[1] === "graphql") {
+            const { query, variables } = JSON.parse(opts.input);
+            const resolved = variables.id === "PRRT_done";
+            if (query.includes("pullRequest {")) {
+              return { code: 0, stdout: JSON.stringify({ data: { node: { isResolved: resolved, pullRequest: { number: 7, repository: { nameWithOwner: "a/b" } }, comments: { nodes: [{ author: { login: "me" } }] } } } }), stderr: "" };
+            }
+            if (!query.includes("resolveReviewThread")) return { code: 0, stdout: JSON.stringify({ data: { node: { isResolved: resolved } } }), stderr: "" };
+          }
+          if (/^repos\/a\/b\/pulls\/comments\/\d+$/.test(args[1])) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "me" } }), stderr: "" };
+          if (args[1] === "repos/a/b/pulls/7/comments?per_page=100") {
+            const rows = [
+              { id: 9, in_reply_to_id: null, login: "anna", body: "Why?" },
+              // Your session's own reply: unsigned, with Windows line ends.
+              { id: 20, in_reply_to_id: 9, login: "Me", body: "Fixed in abc1234.\r\n" },
+              { id: 11, in_reply_to_id: null, login: "anna", body: "And this?" },
+              // Same words by someone else, or a different answer of yours: not the queued one.
+              { id: 21, in_reply_to_id: 11, login: "anna", body: "Kept: see the test." },
+              { id: 12, in_reply_to_id: null, login: "anna", body: "Hm" },
+              { id: 13, in_reply_to_id: 12, login: "bob", body: "+1" },
+              { id: 22, in_reply_to_id: 12, login: "me", body: "Done.\n\nsig", created_at: "2026-12-23T11:00:00Z" },
+              { id: 15, in_reply_to_id: null, login: "anna", body: "Again?" },
+              { id: 23, in_reply_to_id: 15, login: "me", body: "Fixed.", created_at: "2026-12-01T10:00:00Z" },
+            ].map((r) => ({ created_at: "2026-12-23T11:00:00Z", ...r }));
+            return { code: 0, stdout: rows.map((r) => JSON.stringify(r)).join("\n"), stderr: "" };
+          }
+          posted.push(args[1] === "graphql" ? JSON.parse(opts.input).variables.id : args[1]);
+          return { code: 0, stdout: "{}", stderr: "" };
+        };
+        const ctx = { repo: "a/b", number: 7, signature: "sig", holdApprove: false, repliedSince: "2026-12-23T10:00:00Z" };
+        const out = await publishMod.publishPlan(runDir, "https://github.com/a/b/pull/7", ctx, { viewer: "me", mine: true }, gh);
+        assert.deepStrictEqual(out, { ok: true, posted: 6, total: 6, skipped: 3 });
+        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/11/replies", "repos/a/b/pulls/7/comments/15/replies", "PRRT_open"]);
+        // Reads that fail post everything, as before; so does a run with no start time.
+        for (const [why, c, fail] of [["the reads failed", ctx, true], ["no start time", { ...ctx, repliedSince: undefined }, false]]) {
+          nfsA.rmSync(path.join(runDir, "published.json"), { force: true });
+          posted.length = 0;
+          const failing = async (args, opts = {}) =>
+            fail && (args[1] === "repos/a/b/pulls/7/comments?per_page=100" || (args[1] === "graphql" && !JSON.parse(opts.input).query.includes("pullRequest {") && !JSON.parse(opts.input).query.includes("resolveReviewThread")))
+              ? { code: 1, stdout: "", stderr: "HTTP 502" }
+              : gh(args, opts);
+          const again = await publishMod.publishPlan(runDir, "https://github.com/a/b/pull/7", c, { viewer: "me", mine: true }, failing);
+          assert.strictEqual(again.ok, true, why);
+          assert.strictEqual(posted.filter((x) => x.endsWith("/replies")).length, 4, why);
+        }
+        assert.ok(publishMod.sameReplyText("a\r\nb  \n", "a\nb"));
+        assert.ok(!publishMod.sameReplyText("a", "b"));
+      } finally {
+        nfsA.rmSync(runDir, { recursive: true, force: true });
+      }
+    });
+
+    test("agent rules: only an app message keeps the run unattended; the Board says what you can do in your session", () => {
+      for (const m of [agentCore.RESUME_PROMPT, agentCore.LIMIT_RESUME_PROMPT, require(path.join(__dirname, "../dist/main/shared/agent-result.js")).answerMessage("yes", true)]) {
+        assert.match(m, /\b(from the app|the app has started you|The app running you)\b/, "every message the app sends says it is the app's");
+      }
+      assert.match(agentCore.TAKEOVER_RULE, /first message is the app's/);
+      assert.match(agentCore.TAKEOVER_RULE, /When in doubt, the limits stay/);
+      const runnerSrc = nfsA.readFileSync(path.join(__dirname, "../src/main/agent/runner.ts"), "utf8");
+      assert.match(runnerSrc, /hint: \(text\) => write\(userMessage\(`A note from the user, sent from the app/, "a Board note says it is the app's");
+      assert.match(runnerSrc, /resume: \(text = "The app: /, "the default resume says it is the app's");
+      for (const scenario of ["review", "rereview", "drive", "brief", "afterMerge"]) {
+        assert.ok(agentCore.agentRules(scenario, "on").includes(agentCore.TAKEOVER_RULE), scenario);
+      }
+      assert.match(agentCore.TAKEOVER_RULE, /push.*reply and resolve review threads, and re-request review/);
+      const hint = require(path.join(__dirname, "../dist/main/shared/agent-explain.js")).SESSION_HELD_HINT;
+      assert.match(hint, /push, reply, resolve threads and re-request review/);
+      assert.match(hint, /Archive it/);
     });
 
     await atest("publish: the automatic verdict switches are independent and manual publication remains possible", async () => {
@@ -19813,6 +19899,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
         gh: async (args, opts) => {
+          if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
           const m = /^repos\/a\/b\/pulls\/comments\/(\d+)$/.exec(args[1]);
           if (m && !opts?.input) {
             return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", html_url: `https://github.com/a/b/pull/7#discussion_r${m[1]}`, user: { login: authors[m[1]] } }), stderr: "" };
@@ -19865,6 +19952,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         captureScript: captureJs,
         fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
         gh: async (args, opts) => {
+          if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
           const m = /^repos\/a\/b\/pulls\/comments\/(\d+)$/.exec(args[1]);
           if (m && !opts?.input) {
             const c = comments[m[1]];
@@ -19919,6 +20007,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           captureScript: captureJs,
           fetchPr: async () => ({ pr: reviewPr(), state: "OPEN", viewer: "me" }),
           gh: async (args, opts) => {
+            if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
             const m = /^repos\/a\/b\/pulls\/comments\/(\d+)$/.exec(args[1]);
             if (m && !opts?.input) {
               if (!authors) return { code: 1, stdout: "", stderr: "HTTP 502" };
@@ -20461,6 +20550,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const url = "https://github.com/a/b/pull/7";
       const authors = { 3: "colleague", 4: "me", 5: "other" };
       const gh = async (args) => {
+        if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
         const id = Number(/comments\/(\d+)$/.exec(args[1])[1]);
         return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", html_url: `${url}#discussion_r${id}`, user: { login: authors[id] } }), stderr: "" };
       };
@@ -20542,6 +20632,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       };
       const reads = [];
       const gh = async (args) => {
+        if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
         const id = Number(/comments\/(\d+)$/.exec(args[1])[1]);
         reads.push(id);
         const c = comments[id];
@@ -20620,6 +20711,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       // You opened thread 4; the author pushed back in 5 and again in 6.
       const comments = { 4: { login: "me" }, 5: { login: "author", root: 4 }, 6: { login: "author", root: 4 }, 8: { login: "me" } };
       const gh = async (args) => {
+        if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
         const id = Number(/comments\/(\d+)$/.exec(args[1])[1]);
         const c = comments[id];
         const body = { pull_request_url: "https://api.github.com/repos/a/b/pulls/7", html_url: `${url}#discussion_r${id}`, user: { login: c.login } };
@@ -21422,6 +21514,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         const guardFile = JSON.parse(nfsA.readFileSync(path.join(path.dirname(c.args[c.args.indexOf("--settings") + 1]), "guard.json"), "utf8"));
         assert.ok(guardFile.workDir, "the guard knows its worktree");
         // The fake git made no checkout on disk; the push wants the run's.
+        const worktreeDir = item.worktree;
         nfsA.mkdirSync(item.worktree, { recursive: true });
         freshHead = "b".repeat(40);
         assert.match((await f.agent.act({ type: "push", runId: item.runId })).error, /someone pushed/);
@@ -21448,6 +21541,15 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         const state = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8"));
         assert.deepStrictEqual(state.drive["PR_R"], { attempts: 1, agentHead: "2222222222222222222222222222222222222222" });
         assert.strictEqual((await f.agent.act({ type: "push", runId: item.runId })).ok, false, "never twice");
+        // You took the session over in Claude and pushed its commits from there:
+        // the branch is at them already, so Push sends nothing and says so.
+        assert.ok(rules.includes(agentCore.TAKEOVER_RULE), "the run is told its limits end once you write to it");
+        Object.assign(only(f)[0], { state: "needsYou", pushed: undefined, worktree: worktreeDir });
+        nfsA.mkdirSync(worktreeDir, { recursive: true });
+        freshHead = worktreeHead;
+        assert.deepStrictEqual(await f.agent.act({ type: "push", runId: item.runId }), { ok: true });
+        assert.strictEqual(pushes.length, 1, "nothing pushed again");
+        assert.deepStrictEqual([only(f)[0].state, only(f)[0].pushed, only(f)[0].headline], ["done", true, "Your session pushed 2 commits"]);
       } finally {
         f.agent.stop();
       }
@@ -21559,6 +21661,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         git: noCommitsGit(commonDir, A),
         fetchPr: async () => ({ pr: { ...mine, headOid: freshHead }, state: "OPEN", viewer: "me" }),
         gh: async (args, opts) => {
+          if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
           if (!opts) {
             // Whose comment it is: a colleague's thread on this PR — a drive answers reviewers in theirs.
             checked.push(args[1]);
@@ -21593,6 +21696,68 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.deepStrictEqual([only(f)[0].state, only(f)[0].published, only(f)[0].headline], ["done", true, "Published: 2 replies"]);
         assert.strictEqual((await f.agent.act({ type: "publish", runId: item.runId })).ok, false, "never twice");
         assert.strictEqual(posted.length, 2);
+      } finally {
+        f.agent.stop();
+      }
+    });
+
+    await atest("agent drive: you took the session over and pushed from it — Push pushes nothing, and only the replies it didn't post go out", async () => {
+      const A = "a".repeat(40);
+      const H = "2".repeat(40);
+      const mine = { ...reviewPr({ role: "author", headOid: A }), headOid: A, ciState: "failure", headRefName: "feature/x", baseRefName: "main" };
+      const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+      nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+      let freshHead = A;
+      const pushes = [];
+      const posted = [];
+      const f = agentFixture({
+        pr: mine,
+        script: answerThreads([101, 102]),
+        captureScript: captureJs,
+        fetchPr: async () => ({ pr: { ...mine, headOid: freshHead }, state: "OPEN", viewer: "me" }),
+        git: async (all) => {
+          let i = 0;
+          for (;;) {
+            if (all[i] === "-c") i += 2;
+            else if (/^--(git-dir|work-tree)=/.test(all[i] ?? "")) i += 1;
+            else break;
+          }
+          const args = all.slice(i);
+          if (args[0] === "config") return `file:${commonDir}/config\0core.text\n${nfsA.readFileSync(path.join(commonDir, "config"), "utf8")}\0`;
+          if (args[0] === "log") return `${H}\tfix: the failing test\n1111111111111111111111111111111111111111\ttest: cover it\n`;
+          if (args[0] === "diff") return args.includes("--stat") ? " a.ts | 2 +-" : "+fixed";
+          if (args[0] === "rev-parse") return args.includes("HEAD") ? `${H}\n` : `${commonDir}\n`;
+          if (args[0] === "remote") return "https://github.com/a/b.git\n";
+          if (args[0] === "push") pushes.push(all);
+          return "";
+        },
+        gh: async (args, opts) => {
+          // The session posted its answer to 101 itself (unsigned), after the run started.
+          if (String(args[1]).endsWith("/comments?per_page=100")) {
+            const row = { id: 900, in_reply_to_id: 101, login: "me", body: "Answer to 101.", created_at: new Date().toISOString() };
+            return { code: 0, stdout: JSON.stringify(row), stderr: "" };
+          }
+          if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
+          posted.push(args[1]);
+          return { code: 0, stdout: "{}", stderr: "" };
+        },
+      });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        await until(() => only(f).some((i) => i.state === "needsYou"));
+        const item = only(f)[0];
+        assert.deepStrictEqual([item.drive.commits.length, item.plan.replies.length], [2, 2]);
+        nfsA.mkdirSync(item.worktree, { recursive: true });
+        freshHead = H;
+        assert.deepStrictEqual(await f.agent.act({ type: "push", runId: item.runId }), { ok: true });
+        assert.strictEqual(pushes.length, 0, "the branch is at the session's commits already");
+        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/102/replies"], "only the reply the session didn't post");
+        assert.deepStrictEqual(
+          [only(f)[0].state, only(f)[0].pushed, only(f)[0].headline],
+          ["done", true, "Your session pushed 2 commits, answered 1 thread; 1 answer was on GitHub already"],
+        );
+        const log = nfsA.readFileSync(path.join(f.dir, "agent", "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        assert.ok(log.some((l) => l.event === "pushed" && l.data?.bySession === true), "the log says the session pushed");
       } finally {
         f.agent.stop();
       }
@@ -22314,6 +22479,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         git: worktreeGit(commonDir, A, state),
         fetchPr: async () => ({ pr: { ...mine, headOid: freshHead }, state: "OPEN", viewer: "me" }),
         gh: async (args, opts) => {
+          if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
           if (args.includes("--paginate") && args.some((a) => /pulls\/7\/commits/.test(a))) return { code: 0, stdout: prCommits.join("\n") + "\n", stderr: "" };
           if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
           posted.push(args[1]);
@@ -22356,6 +22522,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         git: worktreeGit(commonDir, A, { commits: [] }),
         fetchPr: async () => ({ pr: mine, state: "OPEN", viewer: "me" }),
         gh: async (args, opts) => {
+          if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
           if (args.includes("--paginate") && args.some((a) => /pulls\/7\/commits/.test(a))) return { code: 1, stdout: "", stderr: "HTTP 502" };
           if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
           posted.push(args[1]);
@@ -22492,6 +22659,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
           git: noCommitsGit(commonDir, A),
           fetchPr: async () => ({ pr: mine, state: "OPEN", viewer: "me" }),
           gh: async (args, opts) => {
+            if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
             if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" } }), stderr: "" };
             posted.push(args[1]);
             return { code: 0, stdout: "{}", stderr: "" };
@@ -22654,7 +22822,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(f.agent.getState().running[0].paused, true);
         await f.agent.act({ type: "resumeAgent" });
         await tickOnce();
-        assert.match(c.written, /Continue where you stopped/);
+        assert.match(c.written, /The app: continue where you stopped/);
         assert.strictEqual(f.agent.getState().running[0].paused, false);
         assert.strictEqual(only(f)[0].headline, "Reviewing");
         // One you paused yourself stays paused when the agent resumes.
@@ -23293,7 +23461,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         f.agent.stop({ keepRuns: true });
         const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
         assert.deepStrictEqual([saved.state, saved.pausedBy, saved.headline], ["working", by, "Paused"], "on disk, with by whom");
-        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /The app: continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
         const g = agentFixture({ home: f.dir, detached: w.opts });
         try {
           await until(() => g.agent.getState().running.length === 1);
@@ -23335,7 +23503,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       delete it.pausedBy;
       assert.deepStrictEqual([it.state, it.headline], ["working", "Paused"]);
       nfsA.writeFileSync(file, JSON.stringify(state));
-      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /The app: continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
       const g = agentFixture({ home: f.dir, detached: w.opts });
       try {
         await until(() => g.agent.getState().running.length === 1);
@@ -25335,6 +25503,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         setImmediate(() => c.emit("exit", 0));
       };
       const gh = async (args, opts) => {
+        if (String(args[1]).endsWith("/comments?per_page=100")) return { code: 0, stdout: "", stderr: "" }; // no reply of your session to skip
         const body = opts?.input ? JSON.parse(opts.input) : null;
         if (args[1] === "graphql") {
           if (/mutation/.test(body.query)) return writes.push(["resolve", body.variables.id]), { code: 0, stdout: "{}", stderr: "" };
