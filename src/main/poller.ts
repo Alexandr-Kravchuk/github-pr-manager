@@ -60,6 +60,7 @@ import { isStalePr } from "../shared/stale";
 import { applyActivity } from "../shared/state";
 import { UPSOURCE_HOST_LABEL } from "../shared/upsource";
 import type { UpsourceSource } from "./upsource";
+import type { TaskPrSource } from "./task-prs";
 import type {
   DashboardResponse,
   HostConfig,
@@ -126,6 +127,8 @@ export interface PollerOptions {
    * GitHub host due, or none configured. Omitted → no Upsource.
    */
   upsource?: UpsourceSource;
+  /** The listed tasks' other PRs, read in the background (`main/task-prs.ts`); only while Jira answers, which the task blocks need. */
+  taskPrs?: TaskPrSource;
   /**
    * One line per host fetch (the host, what it cost, whether its PRs changed,
    * the backoff and when it is due next) — `main.log`, so a "stale dashboard"
@@ -291,6 +294,7 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     // until some unrelated PR field happened to change.
     p.parentSummary,
     p.issueSummary,
+    p.issueStatus,
     // The epic above a subtask's task decides which cluster the PR joins.
     p.grandparentKey,
     p.grandparentSummary,
@@ -308,6 +312,7 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     prs: lite,
     errors: s.errors,
     version: s.version,
+    taskPrs: s.taskPrs,
     // Hashed so flipping the setting pushes exactly one snapshot: turning
     // tracking back on has to reach the renderer even on a tick where no PR
     // field moved, or the chip would stay missing until something else changed.
@@ -1034,6 +1039,8 @@ export class Poller {
       }
     }
 
+    if (jiraHealth) this.options.taskPrs?.kick(hosts, allPrs);
+
     // Attention-needing first; then by most recently updated.
     allPrs.sort((a, b) => {
       if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
@@ -1057,6 +1064,7 @@ export class Poller {
       fetchedAt: oldestFetchedAt ?? new Date().toISOString(),
       version: this.options.appVersion,
       jiraHealth,
+      taskPrs: this.options.taskPrs?.current(allPrs),
     };
 
     const hash = hashSnapshot(snapshot, { trackComments: settings.trackComments });

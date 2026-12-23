@@ -41,6 +41,8 @@ interface Props {
    * what decides whether the task between the PR and the heading is named.
    */
   parentGroupKey?: string | null;
+  /** Inside a task block, whose heading already carries the issue key. */
+  hideIssueKey?: boolean;
 }
 
 const ACCENT: Record<PrSignal, string> = {
@@ -141,6 +143,7 @@ export function PrCard({
   hideRepo = false,
   jiraBaseUrl = null,
   parentGroupKey = null,
+  hideIssueKey = false,
   trackComments,
 }: Props) {
   const basePr = useContext(BasePrContext).get(pr.id);
@@ -156,7 +159,7 @@ export function PrCard({
   // Most titles open with the key ("ENG-1: Fix the thing"), so once the badge
   // carries it the prefix is said twice. Dropped only when the badge is actually
   // there — without it the title is the sole place the key appears.
-  const displayTitle = jiraUrl ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
+  const displayTitle = jiraUrl || hideIssueKey ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
   const passingCount = pr.checks.filter((c) => c.state === "success").length;
   // Age badge: flag PRs that have been waiting a while without an approval — the
   // "don't let reviews rot" cue. Suppressed for drafts and already-approved PRs.
@@ -234,7 +237,7 @@ export function PrCard({
           {/* The issue key, straight to Jira, on the top line with the PR's own
               number: both say which work this is. It opens in the system browser
               rather than navigating this window. */}
-          {jiraUrl && pr.issueKey && <JiraKeyPill issueKey={pr.issueKey} url={jiraUrl} />}
+          {!hideIssueKey && jiraUrl && pr.issueKey && <JiraKeyPill issueKey={pr.issueKey} url={jiraUrl} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ClaudeButton pr={pr} trackComments={trackComments} />

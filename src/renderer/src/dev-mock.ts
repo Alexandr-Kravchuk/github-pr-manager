@@ -23,6 +23,7 @@ import type {
   JiraSource,
   PrManagerApi,
   PullRequest,
+  TaskPr,
   Settings,
 } from "../../shared/types";
 import { DEFAULT_AGENT_SETTINGS } from "../../shared/agent-defaults";
@@ -299,6 +300,7 @@ const FIXTURES: Record<string, PullRequest[]> = {
       number: 912,
       issueKey: "ENG-93374",
       issueSummary: "Retry transient network errors per operation",
+      issueStatus: "Code Review",
       parentKey: "ENG-93367",
       parentSummary: "Analyze long app creating",
       headRefName: "feature/eng-93374-retry",
@@ -311,11 +313,12 @@ const FIXTURES: Record<string, PullRequest[]> = {
     // repos is what "Group by issue" exists for, and what makes its heading
     // ("KEY · summary") visible in the browser dev mock.
     pr({
-      title: "ENG-93374: document the retry budget",
-      repo: "acme/clio-knowledge",
+      title: "ENG-93374: cover the retry budget with e2e tests",
+      repo: "acme/clio-e2e-tests",
       number: 118,
       issueKey: "ENG-93374",
       issueSummary: "Retry transient network errors per operation",
+      issueStatus: "Code Review",
       parentKey: "ENG-93367",
       parentSummary: "Analyze long app creating",
       headRefName: "feature/eng-93374-docs",
@@ -687,6 +690,16 @@ const snapshot: DashboardResponse = {
   ],
   fetchedAt: new Date().toISOString(),
   version: "dev",
+  // The tasks' PRs with no card, for the task blocks of "Group by parent task".
+  taskPrs: [
+    ["ENG-93373", "acme/clio", 905, "Read the MCP deadline from settings", true, false],
+    ["ENG-93373", "acme/clio-e2e-tests", 121, "Check the MCP deadline", false, true],
+    ["ENG-93374", "acme/clio", 899, "Extract the retry policy", true, false],
+    ["ENG-93375", "acme/clio-e2e-tests", 117, "test(schema): rename a prefixed column", true, false],
+  ].map(([issueKey, repo, number, title, merged, viewerApproved]) => ({
+    id: `task-${number}`, issueKey, repo, number, title: `${issueKey} ${title}`, merged, viewerApproved,
+    url: `https://github.com/${repo}/pull/${number}`,
+  })) as TaskPr[],
 };
 
 // `?ui=<style>` (neumorphism, softui, claymorphism, neobrutalism, bento, glassmorphism, terminal, paper, creatio) previews a look (Settings › Appearance).

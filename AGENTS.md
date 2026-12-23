@@ -822,7 +822,7 @@ already has keeps the ledger's reason
   GeoCoordinateWatcher in Windows PowerShell. Keep any such
   module Node-free — a `node:` import there breaks the renderer build (Vite fails
   to bundle it). A guard test in `tests/run-tests.cjs` asserts the compiled
-  `notify.js`, `pr-filter.js`, `issue-key.js`, `hotkeys.js`, `pr-group.js`,
+  `notify.js`, `pr-filter.js`, `issue-key.js`, `hotkeys.js`, `pr-group.js`, `task-prs.js`,
   `pr-table.js`, `view-mode.js`, `claude-launch.js`, `claude-sessions.js`,
   `settings-search.js`, `host-status.js`, `jira-status.js`, `stale.js`, `agent-defaults.js`, `agent-publish.js`,
   `agent-stream.js`, `agent-result.js`, `agent-view.js`, `agent-diagrams.js`,
@@ -1335,6 +1335,21 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   for the Board, the chip, the popover and the tray ("Claude's weekly usage at
   82% (agent cap 80%) — waits until Fri 10:00", "Daily budget reached ($20.40
   of $20)").
+- **Task blocks** (`shared/task-prs.ts`, `components/TaskBlocks.tsx`): in Roomy
+  a "group by parent task" cluster shows a block per Jira task — key, summary,
+  Jira status, one line per side (Changes, Tests) and the cards. Open changes
+  and open tests stand side by side in a block two places wide; the grid is
+  dense, so a later one-place block may fill a gap. A block stands where its
+  first PR does under the sort. Compact only puts a task's tiles next to each
+  other; "Other" and a cluster split by "then by" stay as they were. Tests are
+  told by the repository's name (`tests`, `test` or `e2e` as a word) or a
+  `test:` title (`isTestPr`). The PRs with no card (merged, or open but not
+  listed) are `DashboardResponse.taskPrs`: `main/task-prs.ts` searches titles
+  for the listed keys in the background, only while Jira answers — every 10
+  minutes, or a minute after the listed PRs change — over the organizations of
+  the host's repositories. It needs `ISSUE_ADVANCED`; on a server without it
+  the lines name listed PRs only. A heading grouped by a Jira key opens
+  that key (the epic) in Jira.
 - **Upsource reviews** (Settings › Integrations › Upsource, `Settings.upsource`)
   join the list as items of their own: `shared/upsource.ts` (Node-free) maps
   each open review you wrote or review into a `PullRequest` with

@@ -5,6 +5,8 @@ import { AgentContext } from "./components/agent-context";
 import logoUrl from "./assets/logo.png";
 import { PrBoard } from "./components/PrBoard";
 import { GroupClaudeButton } from "./components/ClaudeButton";
+import { TaskBlocks } from "./components/TaskBlocks";
+import { JiraKeyPill } from "./components/card-controls";
 import { PrCard } from "./components/PrCard";
 import { PrTable } from "./components/PrTable";
 import { PrTile } from "./components/PrTile";
@@ -61,6 +63,8 @@ import { ClaudeDesktopContext, ClaudeEnabledContext, ClaudeSessionsContext, Code
 import { WeatherBadge } from "./components/WeatherBadge";
 import { UpsourceCard, UpsourceTile } from "./components/UpsourceCard";
 import { isUpsource } from "../../shared/upsource";
+import { byTask, mergedCount } from "../../shared/task-prs";
+import { jiraBrowseUrl } from "../../shared/issue-key";
 import { startLoadingShow, startRefreshShow, type RefreshShow } from "./refresh-show";
 import { applyUiStyle } from "./ui-style";
 import { StyleOffer } from "./components/StyleOffer";
@@ -93,6 +97,7 @@ import type {
   JiraStatus,
   PublicConfig,
   PullRequest,
+  TaskPr,
   RateLimitInfo,
   UpdateStatus,
   WeatherStatus,
@@ -1704,6 +1709,15 @@ export function App() {
             // The level grouped by parent task names the cluster the cards'
             // parent hint is relative to; "Other" is no cluster.
             const parentLevel = [g, outer].find((x) => x?.mode === "parent");
+            // A cluster of the parent grouping shows its PRs by task, unless
+            // it is split again; "Other" mixes unrelated tasks and stays flat.
+            const tasks = g.mode === "parent" && g.key !== OTHER_GROUP_KEY && !g.subgroups ? (data?.taskPrs ?? []) : undefined;
+            const merged = tasks ? mergedCount(g.prs, tasks) : 0;
+            // A Jira-keyed heading opens its key in Jira, the epic's included.
+            // The pill sits between two halves of the toggle, since a button
+            // can't hold another one.
+            const keyUrl = g.mode !== "repo" && g.key !== OTHER_GROUP_KEY ? jiraBrowseUrl(jiraStatus?.baseUrl ?? null, g.key) : null;
+            const heading = keyUrl ? g.label.slice(g.key.length).replace(/^ · /, "") : g.label;
             return (
               <section key={g.id} className={sub ? (isCollapsed ? "mb-1" : "mb-4") : isCollapsed ? "mb-3" : "mb-8"}>
                 {/* "Explain all" sits right after the PR count but outside the
@@ -1712,6 +1726,20 @@ export function App() {
                     the empty rest of the row showed no pointer and no sign of
                     being clickable, so a stray click there folded the group. */}
                 <div className="flex items-center gap-2 *:pointer-events-auto">
+                  {keyUrl && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(g.id)}
+                        aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${g.label}`}
+                        aria-expanded={!isCollapsed}
+                        className={cn("cursor-pointer rounded-md hover:bg-elevated/40", sub ? "py-1" : "py-2")}
+                      >
+                        <ChevronIcon collapsed={isCollapsed} />
+                      </button>
+                      <JiraKeyPill issueKey={g.key} url={keyUrl} />
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => toggleGroup(g.id)}
@@ -1721,7 +1749,7 @@ export function App() {
                       sub ? "py-1" : "py-2",
                     )}
                   >
-                    <ChevronIcon collapsed={isCollapsed} />
+                    {!keyUrl && <ChevronIcon collapsed={isCollapsed} />}
                     {g.hostLabel && (
                       <span className="rounded bg-elevated px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-fg-subtle">
                         {g.hostLabel}
@@ -1729,15 +1757,15 @@ export function App() {
                     )}
                     {sub ? (
                       <h3 className="truncate text-sm font-medium text-fg-muted" title={g.label}>
-                        {g.label}
+                        {heading}
                       </h3>
                     ) : (
                       <h2 className="truncate text-sm font-semibold text-fg-secondary" title={g.label}>
-                        {g.label}
+                        {heading}
                       </h2>
                     )}
                     <span className="rounded-full border border-line-strong px-2 py-0.5 text-xs text-fg-muted">
-                      {g.prs.length}
+                      {merged > 0 ? `${g.prs.length} open · ${merged} merged` : g.prs.length}
                     </span>
                     {isCollapsed && <FoldedNeedsYou prs={g.prs} />}
                     {isCollapsed && attention > 0 && (
@@ -1761,6 +1789,7 @@ export function App() {
                   ) : (
                     <PrList
                       prs={g.prs}
+                      tasks={tasks}
                       mode={viewMode}
                       className={sub ? "mt-2" : "mt-3 pl-2"}
                       hideRepo={g.mode === "repo" || outer?.mode === "repo"}
@@ -1885,6 +1914,7 @@ const FLOATING_PILL =
  */
 function PrList({
   prs,
+  tasks,
   mode,
   className,
   hideRepo = false,
@@ -1896,6 +1926,8 @@ function PrList({
   onToggleIgnore,
 }: {
   prs: PullRequest[];
+  /** Set inside a parent-task cluster: the tasks' other PRs, and the cue to show the PRs by task. */
+  tasks?: TaskPr[];
   mode: ViewMode;
   className?: string;
   hideRepo?: boolean;
@@ -1916,7 +1948,7 @@ function PrList({
           className,
         )}
       >
-        {prs.map((pr) =>
+        {(tasks ? byTask(prs) : prs).map((pr) =>
           isUpsource(pr) ? (
             <UpsourceTile key={pr.id} pr={pr} hideRepo={hideRepo} onOpen={onOpen} onToggleIgnore={onToggleIgnore} />
           ) : (
@@ -1933,6 +1965,36 @@ function PrList({
       </div>
     );
   }
+  const renderCard = (pr: PullRequest) =>
+    isUpsource(pr) ? (
+      <UpsourceCard
+        key={pr.id}
+        pr={pr}
+        hideRepo={hideRepo}
+        parentGroupKey={parentGroupKey}
+        hideIssueKey={tasks !== undefined}
+        jiraBaseUrl={jiraBaseUrl}
+        onOpen={onOpen}
+        onMarkSeen={onMarkSeen}
+        onToggleIgnore={onToggleIgnore}
+      />
+    ) : (
+      <PrCard
+        key={pr.id}
+        pr={pr}
+        hideRepo={hideRepo}
+        parentGroupKey={parentGroupKey}
+        hideIssueKey={tasks !== undefined}
+        jiraBaseUrl={jiraBaseUrl}
+        trackComments={trackComments}
+        onOpen={onOpen}
+        onMarkSeen={onMarkSeen}
+        onToggleIgnore={onToggleIgnore}
+      />
+    );
+  if (tasks) {
+    return <TaskBlocks prs={prs} taskPrs={tasks} className={className} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />;
+  }
   return (
     <div
       data-pr-grid="roomy"
@@ -1941,32 +2003,7 @@ function PrList({
         className,
       )}
     >
-      {prs.map((pr) =>
-        isUpsource(pr) ? (
-          <UpsourceCard
-            key={pr.id}
-            pr={pr}
-            hideRepo={hideRepo}
-            parentGroupKey={parentGroupKey}
-            jiraBaseUrl={jiraBaseUrl}
-            onOpen={onOpen}
-            onMarkSeen={onMarkSeen}
-            onToggleIgnore={onToggleIgnore}
-          />
-        ) : (
-        <PrCard
-          key={pr.id}
-          pr={pr}
-          hideRepo={hideRepo}
-          parentGroupKey={parentGroupKey}
-          jiraBaseUrl={jiraBaseUrl}
-          trackComments={trackComments}
-          onOpen={onOpen}
-          onMarkSeen={onMarkSeen}
-          onToggleIgnore={onToggleIgnore}
-        />
-        ),
-      )}
+      {prs.map(renderCard)}
     </div>
   );
 }

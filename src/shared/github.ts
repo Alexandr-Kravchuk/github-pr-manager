@@ -1,6 +1,7 @@
 import { readApproval } from "./approval-feedback";
 import { DEFAULT_SEARCH_LIMIT, validateSearchLimit } from "./config";
 import { ISSUE_KEY_PATTERN } from "./issue-key";
+import { TASK_KEYS_PER_SEARCH, taskPrsQuery, titleIssueKey } from "./task-prs";
 import { parseDependencies, type PrRef } from "./pr-dependency";
 import type {
   CheckItem,
@@ -15,6 +16,7 @@ import type {
   ReviewDecision,
   Reviewer,
   ReviewFeedback,
+  TaskPr,
 } from "./types";
 
 /**
@@ -1779,6 +1781,50 @@ async function findDroppedTeamRequests(
     else console.warn(`[github] reviewed-by:${logins[i]} search failed for "${host.label}": ${(result.reason as Error)?.message}`);
   });
   return { found, budgets };
+}
+
+const TASK_PRS_QUERY = `query TaskPrs($q: String!) {
+  taskPrs: search(query: $q, type: ISSUE_ADVANCED, first: 100) {
+    nodes { ... on PullRequest { id number title url state repository { nameWithOwner } viewerLatestReview { state } } }
+  }
+}`;
+
+interface RawTaskPr {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  repository: { nameWithOwner: string };
+  viewerLatestReview: { state: string } | null;
+}
+
+/**
+ * The open and merged PRs of `orgs` whose title names one of `keys`, the last
+ * updated first. A PR closed without a merge is no part of the task's work.
+ */
+export async function fetchTaskPrs(host: HostConfig, orgs: string[], keys: string[]): Promise<TaskPr[]> {
+  const wanted = new Set(keys);
+  const found = new Map<string, TaskPr>();
+  for (let i = 0; i < keys.length; i += TASK_KEYS_PER_SEARCH) {
+    const data = await postSearch(host, TASK_PRS_QUERY, { q: taskPrsQuery(orgs, keys.slice(i, i + TASK_KEYS_PER_SEARCH)) });
+    const nodes = (data.taskPrs as unknown as { nodes?: Array<RawTaskPr | null> } | undefined)?.nodes ?? [];
+    for (const n of nodes) {
+      const issueKey = n?.title ? titleIssueKey(n.title) : null;
+      if (!n || !issueKey || !wanted.has(issueKey) || n.state === "CLOSED") continue;
+      found.set(n.id, {
+        id: n.id,
+        issueKey,
+        repo: n.repository.nameWithOwner,
+        number: n.number,
+        title: n.title,
+        url: n.url,
+        merged: n.state === "MERGED",
+        viewerApproved: n.viewerLatestReview?.state === "APPROVED",
+      });
+    }
+  }
+  return [...found.values()];
 }
 
 /** Classic searches in flight at once in the fallback. */

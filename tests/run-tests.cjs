@@ -96,6 +96,7 @@ for (const mod of [
   "issue-key.js",
   "hotkeys.js",
   "pr-group.js",
+  "task-prs.js",
   "pr-table.js",
   "view-mode.js",
   "claude-launch.js",
@@ -8566,7 +8567,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
       assert.ok(i >= 0 && args[i + 1] === pair[1], `missing ${pair.join(" ")}`);
     }
     assert.strictEqual(args[args.indexOf("--jql") + 1], "key in (ENG-1,ENG-2)");
-    assert.strictEqual(args[args.indexOf("--fields") + 1], "summary,parent,issuetype");
+    assert.strictEqual(args[args.indexOf("--fields") + 1], "summary,parent,issuetype,status");
   });
   test("classifyTwgRun: success, missing binary, AUTH_* codes, other errors", () => {
     assert.strictEqual(jiraTwg.classifyTwgRun(twgOk([])), null);
@@ -27243,6 +27244,120 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     assert.strictEqual(pickLocalIdentity([...names, "Developer ID Application: CREATIO EMEA LTD (CEXMT7WP8F)"], teamOf), null, "a Developer ID is electron-builder's own pick");
     assert.strictEqual(pickLocalIdentity(names, () => { throw new Error("no cert"); }), null);
   });
+
+  {
+    const tp = require(path.join(__dirname, "../dist/main/shared/task-prs.js"));
+    const src = require(path.join(__dirname, "../dist/main/main/task-prs.js"));
+    const gh = require(path.join(__dirname, "../dist/main/shared/github.js"));
+    const listed = (id, issueKey, repo, title = id) => ({ id, issueKey, repo, title, hostLabel: "GHE", issueSummary: `S ${issueKey}`, issueStatus: "Code Review" });
+    const other = (id, issueKey, repo, merged, title = id) => ({ id, issueKey, repo, title, merged, number: 1, url: "", viewerApproved: false });
+    const ids = (side) => [side.prs, side.open, side.merged].map((l) => l.map((p) => p.id));
+
+    await atest("isTestPr: a test repository or a test: title, never a word that only contains 'test'", async () => {
+      for (const [repo, title, want] of [
+        ["o/creatio-playwright-tests", "ENG-1 Fix", true],
+        ["o/api-tests", "Fix", true],
+        ["o/app-e2e", "Fix", true],
+        ["o/app", "test(import): cover it", true],
+        ["o/app", "ENG-1: test: cover it", true],
+        ["o/playwright-testkit", "Fix", false],
+        ["o/latest", "Fix", false],
+        ["tests/app", "Fix", false],
+        ["o/app", "Give the dates test the user's patterns", false],
+      ]) assert.strictEqual(tp.isTestPr({ repo, title }), want, `${repo} ${title}`);
+    });
+
+    await atest("taskBlocks: changes and tests of one task together, at the place of its first PR", async () => {
+      const prs = [listed("t1", "A-1", "o/x-tests"), listed("c2", "A-2", "o/x"), listed("c1", "A-1", "o/x")];
+      const blocks = tp.taskBlocks(prs, [
+        other("c1", "A-1", "o/x", false), // has a card
+        other("m1", "A-1", "o/x", true),
+        other("o2", "A-2", "o/x-tests", false),
+        other("z", "A-9", "o/x", true), // a task of another cluster
+      ]);
+      assert.deepStrictEqual(blocks.map((b) => b.key), ["A-1", "A-2"]);
+      assert.deepStrictEqual(ids(blocks[0].changes), [["c1"], [], ["m1"]]);
+      assert.deepStrictEqual(ids(blocks[0].tests), [["t1"], [], []]);
+      assert.deepStrictEqual(ids(blocks[1].tests), [[], ["o2"], []]);
+      assert.strictEqual(blocks[0].status, "Code Review");
+      assert.deepStrictEqual(tp.byTask(prs).map((p) => p.id), ["c1", "t1", "c2"]);
+      assert.strictEqual(tp.mergedCount(prs, [other("m1", "A-1", "o/x", true), other("z", "A-9", "o/x", true)]), 1);
+    });
+
+    await atest("taskBlocks: PRs without a key never share a block", async () => {
+      assert.strictEqual(tp.taskBlocks([listed("a", null, "o/x"), listed("b", null, "o/x")], []).length, 2);
+    });
+
+    await atest("fetchTaskPrs: ten keys a search, near misses and unmerged closed PRs dropped", async () => {
+      const realFetch = global.fetch;
+      const queries = [];
+      const node = (id, title, state, review) => ({ id, number: 1, title, url: "u", state, repository: { nameWithOwner: "o/x" }, viewerLatestReview: review ? { state: review } : null });
+      global.fetch = async (_url, init) => {
+        queries.push(JSON.parse(init.body).variables.q);
+        const nodes = queries.length > 1 ? [] : [node("m", "ENG-1 Done", "MERGED"), node("o", "test: for ENG-2", "OPEN", "APPROVED"), node("c", "ENG-1 Dropped", "CLOSED"), node("n", "ENG-100 Near miss", "MERGED"), null];
+        return { ok: true, json: async () => ({ data: { taskPrs: { nodes } } }) };
+      };
+      try {
+        const keys = Array.from({ length: 11 }, (_, i) => `ENG-${i + 1}`);
+        const got = await gh.fetchTaskPrs({ label: "GHE", graphqlUrl: "https://x/graphql", token: "t", repos: [] }, ["o", "p"], keys);
+        assert.deepStrictEqual(got.map((p) => [p.id, p.issueKey, p.merged, p.viewerApproved]), [["m", "ENG-1", true, false], ["o", "ENG-2", false, true]]);
+        assert.strictEqual(queries.length, 2);
+        assert.strictEqual(queries[1], 'is:pr in:title "ENG-11" (org:o OR org:p) sort:updated-desc');
+      } finally {
+        global.fetch = realFetch;
+      }
+    });
+
+    await atest("task PR source: rereads on a changed list after a minute, else after ten; a failure keeps the last list", async () => {
+      let t = 0, calls = 0, updates = 0, fail = false;
+      const source = src.createTaskPrSource({
+        now: () => t,
+        onUpdate: () => updates++,
+        fetchFn: async (_h, orgs) => {
+          calls++;
+          assert.deepStrictEqual(orgs, ["o", "q"]);
+          if (fail) throw new Error("down");
+          return [other("m", "A-1", "o/x", true)];
+        },
+      });
+      const hosts = [{ label: "GHE", graphqlUrl: "u", token: "t", repos: ["q/r"] }];
+      const one = [listed("a", "A-1", "o/x")];
+      const kick = async (prs) => { source.kick(hosts, prs); await source.idle(); };
+      const realWarn = console.warn;
+      console.warn = () => {};
+      try {
+        await kick([listed("n", null, "o/x")]);
+        assert.strictEqual(calls, 0, "no key, no search");
+        await kick(one);
+        await kick(one);
+        assert.deepStrictEqual([calls, updates], [1, 1]);
+        const two = [...one, listed("b", "A-1", "o/x")];
+        t = src.TASK_PRS_MIN_GAP_MS - 1;
+        await kick(two);
+        assert.strictEqual(calls, 1);
+        t += 1;
+        await kick(two);
+        assert.deepStrictEqual([calls, updates], [2, 1], "read again, nothing new to show");
+        fail = true;
+        t += src.TASK_PRS_TTL_MS;
+        await kick(two);
+        assert.strictEqual(calls, 3);
+        assert.deepStrictEqual(source.current(one).map((p) => p.id), ["m"]);
+        assert.deepStrictEqual(source.current([listed("x", "A-2", "o/x")]), [], "a key no longer listed");
+      } finally {
+        console.warn = realWarn;
+      }
+    });
+
+    await atest("hashSnapshot: a task's PR merging pushes a snapshot", async () => {
+      const { hashSnapshot } = require(path.join(__dirname, "../dist/main/main/poller.js"));
+      const base = { pullRequests: [], errors: [], rateLimits: [], fetchedAt: "", version: "" };
+      assert.notStrictEqual(
+        hashSnapshot({ ...base, taskPrs: [other("m", "A-1", "o/x", false)] }),
+        hashSnapshot({ ...base, taskPrs: [other("m", "A-1", "o/x", true)] }),
+      );
+    });
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

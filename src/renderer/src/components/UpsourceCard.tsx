@@ -75,6 +75,7 @@ interface CardProps {
   hideRepo?: boolean;
   jiraBaseUrl?: string | null;
   parentGroupKey?: string | null;
+  hideIssueKey?: boolean;
 }
 
 export function UpsourceCard({
@@ -85,13 +86,14 @@ export function UpsourceCard({
   hideRepo = false,
   jiraBaseUrl = null,
   parentGroupKey = null,
+  hideIssueKey = false,
 }: CardProps) {
   const info = pr.upsource;
   if (!info) return null;
   const stage = upsourceStage(info);
   const due = upsourceDue(info.deadline, Date.now());
   const jiraUrl = jiraBrowseUrl(jiraBaseUrl, pr.issueKey);
-  const title = jiraUrl ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
+  const title = jiraUrl || hideIssueKey ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
   const task = hiddenParentOf(pr, parentGroupKey);
   const taskLabel = task ? (task.summary ? `${task.key} · ${task.summary}` : task.key) : "";
   const age = ageDays(pr.createdAt, Date.now());
@@ -114,7 +116,7 @@ export function UpsourceCard({
         {pr.isIgnored && <span className="rounded bg-elevated px-1.5 py-0.5 text-fg-muted">Ignored</span>}
         <CopyLinkButton url={pr.url} noun="review" size="card" />
         <IgnoreButton pr={pr} noun="review" size="card" onToggleIgnore={onToggleIgnore} />
-        {jiraUrl && pr.issueKey && <JiraKeyPill issueKey={pr.issueKey} url={jiraUrl} />}
+        {!hideIssueKey && jiraUrl && pr.issueKey && <JiraKeyPill issueKey={pr.issueKey} url={jiraUrl} />}
       </div>
 
       {task && (
