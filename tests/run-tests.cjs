@@ -15203,7 +15203,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(a.handle.progress().sessionId, "real-1");
         a.handle.hint("ship it");
         const o = await Promise.race([a.handle.done, new Promise((_, rej) => setTimeout(() => rej(new Error("no end in 20 s")), 20_000))]);
-        assert.strictEqual(o.progress.result.text, "got: A note from the user while you work: ship it");
+        assert.strictEqual(o.progress.result.text, "got: A note from the user, sent from the app while you work: ship it");
         assert.deepStrictEqual([o.exitCode, o.signal, o.lost], [0, null, undefined], `stderr: ${o.stderr}`);
         assert.ok(nfsA.existsSync(path.join(procDir, "exit.json")));
       } finally {
@@ -16867,7 +16867,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 
         assert.deepStrictEqual(await f.agent.act({ type: "hint", runId, text: "look at retry.ts first" }), { ok: true });
         await tickOnce();
-        assert.match(c.written, /A note from the user while you work: look at retry\.ts first/);
+        assert.match(c.written, /A note from the user, sent from the app while you work: look at retry\.ts first/);
         assert.ok(f.agent.getState().running[0].recent.some((r) => r.text === "You: look at retry.ts first"));
 
         assert.deepStrictEqual(await f.agent.act({ type: "resume", runId }), { ok: true });
@@ -19211,6 +19211,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         const steps = [
           { kind: "reply", replyTo: 9, body: "Fixed in abc1234." },
           { kind: "reply", replyTo: 11, body: "Kept: see the test." },
+          // A mid-thread comment: its thread's first comment (12) holds your signed reply.
+          { kind: "reply", replyTo: 13, body: "Done." },
+          // The same text as an earlier round's reply: still this run's answer.
+          { kind: "reply", replyTo: 15, body: "Fixed." },
           { kind: "resolve", threadId: "PRRT_done" },
           { kind: "resolve", threadId: "PRRT_open" },
         ];
@@ -19234,15 +19238,33 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
               { id: 11, in_reply_to_id: null, login: "anna", body: "And this?" },
               // Same words by someone else, or a different answer of yours: not the queued one.
               { id: 21, in_reply_to_id: 11, login: "anna", body: "Kept: see the test." },
-            ];
+              { id: 12, in_reply_to_id: null, login: "anna", body: "Hm" },
+              { id: 13, in_reply_to_id: 12, login: "bob", body: "+1" },
+              { id: 22, in_reply_to_id: 12, login: "me", body: "Done.\n\nsig", created_at: "2026-12-23T11:00:00Z" },
+              { id: 15, in_reply_to_id: null, login: "anna", body: "Again?" },
+              { id: 23, in_reply_to_id: 15, login: "me", body: "Fixed.", created_at: "2026-12-01T10:00:00Z" },
+            ].map((r) => ({ created_at: "2026-12-23T11:00:00Z", ...r }));
             return { code: 0, stdout: rows.map((r) => JSON.stringify(r)).join("\n"), stderr: "" };
           }
           posted.push(args[1] === "graphql" ? JSON.parse(opts.input).variables.id : args[1]);
           return { code: 0, stdout: "{}", stderr: "" };
         };
-        const out = await publishMod.publishPlan(runDir, "https://github.com/a/b/pull/7", { repo: "a/b", number: 7, signature: "sig", holdApprove: false }, { viewer: "me", mine: true }, gh);
-        assert.deepStrictEqual(out, { ok: true, posted: 4, total: 4, skipped: 2 });
-        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/11/replies", "PRRT_open"]);
+        const ctx = { repo: "a/b", number: 7, signature: "sig", holdApprove: false, repliedSince: "2026-12-23T10:00:00Z" };
+        const out = await publishMod.publishPlan(runDir, "https://github.com/a/b/pull/7", ctx, { viewer: "me", mine: true }, gh);
+        assert.deepStrictEqual(out, { ok: true, posted: 6, total: 6, skipped: 3 });
+        assert.deepStrictEqual(posted, ["repos/a/b/pulls/7/comments/11/replies", "repos/a/b/pulls/7/comments/15/replies", "PRRT_open"]);
+        // Reads that fail post everything, as before; so does a run with no start time.
+        for (const [why, c, fail] of [["the reads failed", ctx, true], ["no start time", { ...ctx, repliedSince: undefined }, false]]) {
+          nfsA.rmSync(path.join(runDir, "published.json"), { force: true });
+          posted.length = 0;
+          const failing = async (args, opts = {}) =>
+            fail && (args[1] === "repos/a/b/pulls/7/comments?per_page=100" || (args[1] === "graphql" && !JSON.parse(opts.input).query.includes("pullRequest {") && !JSON.parse(opts.input).query.includes("resolveReviewThread")))
+              ? { code: 1, stdout: "", stderr: "HTTP 502" }
+              : gh(args, opts);
+          const again = await publishMod.publishPlan(runDir, "https://github.com/a/b/pull/7", c, { viewer: "me", mine: true }, failing);
+          assert.strictEqual(again.ok, true, why);
+          assert.strictEqual(posted.filter((x) => x.endsWith("/replies")).length, 4, why);
+        }
         assert.ok(publishMod.sameReplyText("a\r\nb  \n", "a\nb"));
         assert.ok(!publishMod.sameReplyText("a", "b"));
       } finally {
@@ -19252,8 +19274,13 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 
     test("agent rules: only an app message keeps the run unattended; the Board says what you can do in your session", () => {
       for (const m of [agentCore.RESUME_PROMPT, agentCore.LIMIT_RESUME_PROMPT, require(path.join(__dirname, "../dist/main/shared/agent-result.js")).answerMessage("yes", true)]) {
-        assert.match(m, /\bapp\b/, "every message the app sends says it is the app's");
+        assert.match(m, /\b(from the app|the app has started you|The app running you)\b/, "every message the app sends says it is the app's");
       }
+      assert.match(agentCore.TAKEOVER_RULE, /first message is the app's/);
+      assert.match(agentCore.TAKEOVER_RULE, /When in doubt, the limits stay/);
+      const runnerSrc = nfsA.readFileSync(path.join(__dirname, "../src/main/agent/runner.ts"), "utf8");
+      assert.match(runnerSrc, /hint: \(text\) => write\(userMessage\(`A note from the user, sent from the app/, "a Board note says it is the app's");
+      assert.match(runnerSrc, /resume: \(text = "The app: /, "the default resume says it is the app's");
       for (const scenario of ["review", "rereview", "drive", "brief", "afterMerge"]) {
         assert.ok(agentCore.agentRules(scenario, "on").includes(agentCore.TAKEOVER_RULE), scenario);
       }
@@ -22733,7 +22760,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual(f.agent.getState().running[0].paused, true);
         await f.agent.act({ type: "resumeAgent" });
         await tickOnce();
-        assert.match(c.written, /Continue where you stopped/);
+        assert.match(c.written, /The app: continue where you stopped/);
         assert.strictEqual(f.agent.getState().running[0].paused, false);
         assert.strictEqual(only(f)[0].headline, "Reviewing");
         // One you paused yourself stays paused when the agent resumes.
@@ -23372,7 +23399,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         f.agent.stop({ keepRuns: true });
         const saved = JSON.parse(nfsA.readFileSync(path.join(f.dir, "agent", "state.json"), "utf8")).items.find((i) => i.runId === runId);
         assert.deepStrictEqual([saved.state, saved.pausedBy, saved.headline], ["working", by, "Paused"], "on disk, with by whom");
-        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+        const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /The app: continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
         const g = agentFixture({ home: f.dir, detached: w.opts });
         try {
           await until(() => g.agent.getState().running.length === 1);
@@ -23414,7 +23441,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       delete it.pausedBy;
       assert.deepStrictEqual([it.state, it.headline], ["working", "Paused"]);
       nfsA.writeFileSync(file, JSON.stringify(state));
-      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /Continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
+      const resumes = () => w.inbox().filter((n) => n.endsWith(".in") && /The app: continue where you stopped/.test(nfsA.readFileSync(path.join(w.proc(), "inbox", n), "utf8"))).length;
       const g = agentFixture({ home: f.dir, detached: w.opts });
       try {
         await until(() => g.agent.getState().running.length === 1);

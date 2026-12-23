@@ -519,6 +519,7 @@ interface PrComment {
   inReplyTo: number | null;
   login: string;
   body: string;
+  createdAt: number;
 }
 
 /**
@@ -542,7 +543,8 @@ async function alreadyOnGitHub(
     if (r.code !== 0) return false;
     return (json(r.stdout) as { data?: { node?: { isResolved?: unknown } } } | null)?.data?.node?.isResolved === true;
   }
-  if (s.kind !== "reply" || !viewer) return false;
+  const since = ctx.repliedSince ? Date.parse(ctx.repliedSince) : NaN;
+  if (s.kind !== "reply" || !viewer || Number.isNaN(since)) return false;
   const all = await comments();
   if (!all) return false;
   const me = viewer.toLowerCase();
@@ -550,26 +552,27 @@ async function alreadyOnGitHub(
   const root = ctx.replyRoots?.get(s.replyTo) ?? target?.inReplyTo ?? s.replyTo;
   const signed = signedBody(s.body, ctx.signature);
   return all.some(
-    (c) => c.inReplyTo === root && c.login.toLowerCase() === me && (sameReplyText(c.body, s.body) || sameReplyText(c.body, signed)),
+    (c) => c.inReplyTo === root && c.login.toLowerCase() === me && c.createdAt >= since && (sameReplyText(c.body, s.body) || sameReplyText(c.body, signed)),
   );
 }
 
 async function readPrComments(prUrl: string, repo: string, number: number, gh: GhRunner): Promise<PrComment[] | null> {
   const r = await gh(
-    ["api", `repos/${repo}/pulls/${number}/comments?per_page=100`, "--paginate", "--jq", ".[] | {id, in_reply_to_id, login: .user.login, body}", ...hostFlag(prUrl)],
+    ["api", `repos/${repo}/pulls/${number}/comments?per_page=100`, "--paginate", "--jq", ".[] | {id, in_reply_to_id, login: .user.login, body, created_at}", ...hostFlag(prUrl)],
     {},
   );
   if (r.code !== 0) return null;
   const out: PrComment[] = [];
   for (const line of r.stdout.split("\n")) {
     if (!line.trim()) continue;
-    const c = json(line) as { id?: unknown; in_reply_to_id?: unknown; login?: unknown; body?: unknown } | null;
+    const c = json(line) as { id?: unknown; in_reply_to_id?: unknown; login?: unknown; body?: unknown; created_at?: unknown } | null;
     if (!c || typeof c.id !== "number") return null;
     out.push({
       id: c.id,
       inReplyTo: typeof c.in_reply_to_id === "number" ? c.in_reply_to_id : null,
       login: typeof c.login === "string" ? c.login : "",
       body: typeof c.body === "string" ? c.body : "",
+      createdAt: typeof c.created_at === "string" ? Date.parse(c.created_at) : NaN,
     });
   }
   return out;

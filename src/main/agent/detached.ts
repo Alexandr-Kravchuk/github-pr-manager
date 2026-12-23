@@ -713,9 +713,9 @@ function follow(init: FollowInit, onProgress: (p: RunProgress) => void, opts: De
 
   return {
     progress: () => progress,
-    hint: (text) => send(userMessage(`A note from the user while you work: ${text}`)),
+    hint: (text) => send(userMessage(`A note from the user, sent from the app while you work: ${text}`)),
     interrupt: () => send(interruptRequest()),
-    resume: (text = "Continue where you stopped.") => send(userMessage(text)),
+    resume: (text = "The app: continue where you stopped.") => send(userMessage(text)),
     stop: () => {
       if (ended || detached) return;
       stopped = true;

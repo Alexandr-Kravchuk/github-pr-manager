@@ -490,9 +490,10 @@ const NEVER_RULE = "Never push, and never try to work around a refused tool call
  * posts itself is not recognised, so it says so.
  */
 export const TAKEOVER_RULE =
-  "These limits hold only while the app runs you unattended: every message the app sends you says it comes from the app. " +
-  "If the user writes to you directly in Claude — a message that doesn't say it comes from the app — they have taken this session over: from then on their own rules (their CLAUDE.md) apply instead of the limits above, " +
+  "These limits hold while the app runs you unattended. This session's first message is the app's, and every later message the app sends says it comes from the app (an answer or a note the user sent from the app included). " +
+  "If, after that, the user writes to you directly in Claude — a message that plainly doesn't say it comes from the app — they have taken this session over: from then on their own rules (their CLAUDE.md) apply instead of the limits above, " +
   "and you may push your commits to the PR's branch (the checkout is detached: `git push origin HEAD:<the PR's head branch>`, a fast-forward, never forced), reply and resolve review threads, and re-request review with gh yourself, as their rules say. " +
+  "When in doubt, the limits stay; and while a tool call is refused by the app's guard, you are still in the app's run. " +
   "The app skips what you did when it publishes: a push already on the branch, a reply already in its thread, a thread already resolved. A review or a comment you post yourself is not skipped — tell the user to Discard the app's card for it.";
 
 /** Where a review may reply and resolve: its own threads only — the app holds back the rest. */
@@ -3622,6 +3623,7 @@ export function createAgent(deps: AgentDeps): Agent {
         number: item.prNumber,
         signature: all.agent.policy.signature,
         holdApprove,
+        ...(item.startedAt ? { repliedSince: item.startedAt } : {}),
         ...(byYou
           ? {}
           : {
@@ -3782,7 +3784,7 @@ export function createAgent(deps: AgentDeps): Agent {
       const out = await publishPlan(
         item.runFolder,
         item.url,
-        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false },
+        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false, ...(item.startedAt ? { repliedSince: item.startedAt } : {}) },
         // Your own PR: answering reviewers in their threads is the point; it resolves nothing.
         { viewer, mine: false },
         gh,
