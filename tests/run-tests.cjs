@@ -2637,17 +2637,23 @@ test("mapPr: bot approval and author's own review do not create human-feedback b
   }
 });
 test("approval feedback: only fresh author EYES on the exact review clears it", () => {
-  const feedback = { ...approvedReview, body: "Please add validation", updatedAt: "2026-10-01T10:00:00Z" };
+  const at = "2026-10-01T10:00:00Z";
+  const feedback = { ...approvedReview, body: "Please add validation", submittedAt: at, updatedAt: at, lastEditedAt: null };
   const eyes = (login, createdAt = "2026-10-01T10:01:00Z", content = "EYES") => ({ content, createdAt, user: login == null ? null : { login } });
-  for (const [label, reactions, blocked] of [
+  for (const [label, reactions, blocked, dates = {}] of [
     ["absent", [], true], ["other person", [eyes("other")], true],
     ["reviewer", [eyes("rev")], true], ["deleted actor", [eyes(null)], true],
     ["wrong emoji", [eyes("auth", undefined, "THUMBS_UP")], true],
-    ["old ack before edit", [eyes("auth", "2026-10-01T09:00:00Z")], true],
+    ["ack before the review", [eyes("auth", "2026-10-01T09:00:00Z")], true],
     ["invalid time", [eyes("auth", "invalid")], true],
     ["author", [eyes("AUTH")], false],
+    ["updatedAt moved, text not edited", [eyes("auth")], false, { updatedAt: "2026-10-01T11:00:00Z" }],
+    ["text edited after the ack", [eyes("auth")], true, { updatedAt: "2026-10-01T11:00:00Z", lastEditedAt: "2026-10-01T11:00:00Z" }],
+    ["text edited before the ack", [eyes("auth")], false, { updatedAt: "2026-10-01T11:00:00Z", lastEditedAt: "2026-10-01T10:00:30Z" }],
+    ["edit date not read", [eyes("auth")], true, { lastEditedAt: undefined }],
+    ["no date at all", [eyes("auth")], true, { submittedAt: null }],
   ]) {
-    const review = { ...feedback, reactions: { nodes: reactions } };
+    const review = { ...feedback, ...dates, reactions: { nodes: reactions } };
     const pr = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [review] } }), "GH", ["author"], "auth");
     assert.strictEqual(pr.hasUnaddressedReviewFeedback, blocked, label);
     assert.strictEqual(pr.canBeMerged, !blocked, label);
@@ -2656,7 +2662,7 @@ test("approval feedback: only fresh author EYES on the exact review clears it", 
   const acknowledged = { ...feedback, reactions: { nodes: [eyes("auth")] } };
   for (const extra of [
     { ...feedback, author: { __typename: "User", login: "other-reviewer" } },
-    { ...feedback, updatedAt: "2026-10-01T10:02:00Z" }, // replacement review has no inherited reaction
+    { ...feedback, submittedAt: "2026-10-01T10:02:00Z", updatedAt: "2026-10-01T10:02:00Z" }, // replacement review has no inherited reaction
   ]) {
     const pr = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [acknowledged, extra] } }), "GH", ["author"], "auth");
     assert.strictEqual(pr.hasUnaddressedReviewFeedback, true);
@@ -2862,7 +2868,7 @@ test("approval body: text a reviewer writes can't make reading it slow — unclo
 });
 test("mapPr: reviewFeedback names each approval with feedback — its review id, link and points; 👀 or a clean format leaves it out", () => {
   const nodes = [
-    { ...approvedReview, id: "PRR_1", url: "https://github.com/a/b/pull/1#pullrequestreview-1", submittedAt: "2026-10-01T10:00:00Z", updatedAt: "2026-10-01T10:00:00Z", body: CREATIO_MINOR },
+    { ...approvedReview, id: "PRR_1", url: "https://github.com/a/b/pull/1#pullrequestreview-1", submittedAt: "2026-10-01T10:00:00Z", updatedAt: "2026-10-01T10:00:00Z", lastEditedAt: null, body: CREATIO_MINOR },
     { ...approvedReview, author: { __typename: "User", login: "other", avatarUrl: "" }, id: "PRR_2", body: CREATIO_LENIENT },
   ];
   const pr = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes } }), "GH", ["author"], "auth");
@@ -2875,8 +2881,12 @@ test("mapPr: reviewFeedback names each approval with feedback — its review id,
   const after = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [read, nodes[1]] } }), "GH", ["author"], "auth");
   assert.deepStrictEqual([after.hasUnaddressedReviewFeedback, after.reviewFeedback], [false, []]);
   // Edited after your 👀: unread again, and the old 👀 is said to be there — it has to come off before a new one counts.
-  const edited = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [{ ...read, updatedAt: "2026-10-01T11:00:00Z" }] } }), "GH", ["author"], "auth");
+  const edited = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [{ ...read, updatedAt: "2026-10-01T11:00:00Z", lastEditedAt: "2026-10-01T11:00:00Z" }] } }), "GH", ["author"], "auth");
   assert.deepStrictEqual(edited.reviewFeedback.map((f) => [f.updatedAt, f.ackBeforeEdit]), [["2026-10-01T11:00:00Z", true]]);
+  // GitHub moves a review's own updatedAt with its text untouched (clio#2207): not a new version, so what the card showed is still what is there.
+  const moved = (node) => github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [{ ...node, updatedAt: "2026-10-01T11:00:00Z" }] } }), "GH", ["author"], "auth").reviewFeedback;
+  assert.deepStrictEqual(moved(read), []);
+  assert.deepStrictEqual(moved(nodes[0]), pr.reviewFeedback);
   // The case that started it: the reviewer's latest approval is creatio-code-review's clean re-review — nothing holds the merge.
   const latestClean = github.mapPr(rawPr({ latestOpinionatedReviews: { nodes: [{ ...approvedReview, body: CREATIO_LENIENT }] } }), "GH", ["author"], "auth");
   assert.deepStrictEqual([latestClean.hasUnaddressedReviewFeedback, latestClean.canBeMerged], [false, true]);

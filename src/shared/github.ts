@@ -114,7 +114,7 @@ fragment PrFields on PullRequest {
   # 15 is load-bearing — see the note above this fragment before changing it.
   latestOpinionatedReviews(first: 15) {
     nodes {
-      id url author { __typename login avatarUrl } state submittedAt body updatedAt
+      id url author { __typename login avatarUrl } state submittedAt body lastEditedAt
       commit { oid }
       reactions(first: 100, content: EYES) { nodes { content createdAt user { login } } }
     }
@@ -390,7 +390,8 @@ interface RawPr {
       state: string;
       submittedAt: string | null;
       body?: string;
-      updatedAt?: string;
+      /** null: never edited. Absent: the read didn't ask (`reviewTextAt`). */
+      lastEditedAt?: string | null;
       commit?: { oid: string } | null;
       reactions?: { nodes: Array<{ content: string; createdAt: string; user: { login: string } | null }> };
     }>;
@@ -619,6 +620,16 @@ function mapStack(pr: RawPr): PrStack | null {
   };
 }
 
+/**
+ * When a review got the text it has: its last edit, or its submission. Not the
+ * review's own `updatedAt`, which GitHub also moves with the text untouched, so
+ * a 👀 looked older than an edit nobody made (clio#2207). null when the read
+ * didn't carry `lastEditedAt`: it can't tell an edited review from one that isn't.
+ */
+function reviewTextAt(r: { submittedAt: string | null; lastEditedAt?: string | null }): string | null {
+  return r.lastEditedAt === undefined ? null : (r.lastEditedAt ?? r.submittedAt);
+}
+
 /** Maps a raw PR into the domain model (without activity fields — those are added by state.ts). */
 export function mapPr(
   pr: RawPr,
@@ -676,22 +687,23 @@ export function mapPr(
     if (r.state !== "APPROVED" || r.author?.__typename !== "User" || r.author.login === authorLogin) continue;
     const reading = readApproval(r.body);
     if (reading.minorOnly) {
-      reviewNotes.push({ reviewId: r.id ?? null, login: r.author.login, url: r.url ?? null, submittedAt: r.submittedAt, updatedAt: r.updatedAt ?? null, ackBeforeEdit: false, points: reading.points, excerpt: reading.excerpt });
+      reviewNotes.push({ reviewId: r.id ?? null, login: r.author.login, url: r.url ?? null, submittedAt: r.submittedAt, updatedAt: reviewTextAt(r), ackBeforeEdit: false, points: reading.points, excerpt: reading.excerpt });
       continue;
     }
     if (!reading.feedback) continue;
     const authorEyes = (r.reactions?.nodes ?? []).filter((reaction) =>
       authorLogin != null && reaction.content === "EYES" &&
       reaction.user?.login.toLowerCase() === authorLogin.toLowerCase());
+    const textAt = reviewTextAt(r);
     // Invalid/missing dates fail closed; edited feedback requires a new acknowledgement.
-    const read = authorEyes.some((reaction) => Date.parse(reaction.createdAt) >= Date.parse(r.updatedAt ?? ""));
+    const read = authorEyes.some((reaction) => Date.parse(reaction.createdAt) >= Date.parse(textAt ?? ""));
     if (read) continue;
     reviewFeedback.push({
       reviewId: r.id ?? null,
       login: r.author.login,
       url: r.url ?? null,
       submittedAt: r.submittedAt,
-      updatedAt: r.updatedAt ?? null,
+      updatedAt: textAt,
       ackBeforeEdit: authorEyes.length > 0,
       points: reading.points,
       excerpt: reading.excerpt,
