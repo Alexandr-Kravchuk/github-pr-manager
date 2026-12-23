@@ -53,11 +53,13 @@ function SideLine({ label, side }: { label: string; side: TaskSide }) {
 }
 
 /**
- * A card's place: it stretches to its row's height, but no further than a card
- * with two rows of pills, so one card beside two stacked ones isn't left half
- * empty. `min-h-fit` wins over the cap for a card whose own content is taller.
+ * A card's place: the card stretches to its row's height, but no further than a
+ * card with two rows of pills, so one card beside two stacked ones isn't left
+ * half empty. A card whose own content is taller keeps its full height. The cap
+ * sits on the card, not on this flex item: a flex item's content minimum is
+ * itself held to its max height, which cut such a card's title and last line.
  */
-const CARD_SLOT = "grid min-w-0 flex-auto max-h-[10.5rem] min-h-fit";
+const CARD_SLOT = "grid min-w-0 flex-auto *:max-h-[10.5rem] *:min-h-min";
 
 /** Only a frame: a filled panel (`rounded-xl border-line`) under the cards is glass on glass in Glassmorphism, and washes them out. */
 function Block({
