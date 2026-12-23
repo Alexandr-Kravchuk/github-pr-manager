@@ -3,7 +3,7 @@ import type { PlanStep } from "./agent-stream";
 import { resultCard } from "./agent-result";
 import { isReviewDue } from "./pr-filter";
 import { waitsForLabel } from "./pr-dependency";
-import type { AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest } from "./types";
+import type { AgentAction, AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest } from "./types";
 
 /**
  * Why the agent leaves a PR alone while a Claude session of yours holds it — the
@@ -497,12 +497,26 @@ export function staleRun(item: AgentItem, headOid: string | null | undefined): S
 /**
  * A prepared review or re-review is of a commit that is no longer the PR's
  * head: main refuses to post it (`publishItem`), so its button is a new check,
- * never the Approve or Send that could only fail.
+ * never the Approve or Send that could only fail. A head that is still the one
+ * the run was keyed on is a poll behind the review (it read a push the poll
+ * hasn't seen), not a PR that moved on.
  */
 export function reviewMoved(item: AgentItem, headOid: string | null | undefined): boolean {
   if (item.scenario !== "review" && item.scenario !== "rereview") return false;
-  const read = item.plan?.commitId ?? keyHead(item.key);
-  return Boolean(headOid && read && !sameCommit(headOid, read));
+  const keyed = keyHead(item.key);
+  const read = item.plan?.commitId ?? keyed;
+  return Boolean(headOid && read && !sameCommit(headOid, read) && !(keyed && sameCommit(headOid, keyed)));
+}
+
+/**
+ * Whether the Board reads GitHub again after a click. An approval changed
+ * GitHub's state, so the card moves now. Mark as read either way: done, the
+ * card moves; refused for feedback the card didn't show yet, it shows it. A
+ * refused Send: the PR may have a head the poll hasn't seen (`reviewMoved`).
+ */
+export function refreshesAfter(type: AgentAction["type"], ok: boolean): boolean {
+  if (type === "markFeedbackRead") return true;
+  return ok ? type === "approve" || type === "approveAgain" : type === "publish";
 }
 
 /** A stale run in a line, for its card's note: what happened and that it needs nothing from you. */

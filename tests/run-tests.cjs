@@ -17229,6 +17229,14 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       // The same head: Approve, as ever. The commit the plan names wins over the key's.
       assert.strictEqual(xOne(pr(from), [run()]).choices[0].label, "Approve");
       assert.strictEqual(xOne(pr(head), [run({ plan: { ...plan("APPROVE"), commitId: head } })]).choices[0].label, "Approve");
+      // The poll is behind the review: it read a push the snapshot hasn't seen, and main would post it.
+      const ahead = run({ plan: { ...plan("APPROVE"), commitId: head } });
+      assert.strictEqual(xOne(pr(from), [ahead]).choices[0].label, "Approve");
+      assert.strictEqual(view.agentNoticeTitle("needsYou", ahead, from), "Approval ready to send: #1");
+      assert.strictEqual(xOne(pr("c".repeat(40)), [ahead]).choices[0].label, "Re-check");
+      // A refused Send reads GitHub again; a sent one doesn't need to.
+      const again = (type) => [view.refreshesAfter(type, true), view.refreshesAfter(type, false)];
+      assert.deepStrictEqual(["publish", "approve", "approveAgain", "markFeedbackRead", "retry"].map(again), [[false, true], [true, false], [true, false], [true, true], [false, false]]);
       assert.strictEqual(xOne(pr(head), [run({ scenario: "rereview", key: `P|rereview|${from}|x`, plan: plan("COMMENT") })]).choices[0].label, "Re-check");
       // The agent does it by itself soon: said, with the button to skip the wait.
       assert.match(xOne(pr(head), [run()], { settling: { P: new Date(sNow + 600_000).toISOString() } }).now, /checks them by itself at \d\d:\d\d\.$/);
