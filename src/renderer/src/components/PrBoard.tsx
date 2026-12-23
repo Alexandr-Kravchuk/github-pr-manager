@@ -119,7 +119,7 @@ export function PrBoard({
     }
     // An approval changes GitHub's state: read it again so the card moves now.
     // Mark as read either way: done, the card moves; refused for feedback the card didn't show yet, it shows it.
-    if ((res.ok && (action.type === "approveAgain" || action.type === "approve")) || action.type === "markFeedbackRead") void window.api.refresh().catch(() => {});
+    if ((res.ok && (action.type === "approveAgain" || action.type === "approve")) || (!res.ok && action.type === "publish") || action.type === "markFeedbackRead") void window.api.refresh().catch(() => {});
     return res.ok;
   };
   const open = (e: BoardEntry) => (e.pr ? onOpen(e.pr) : openUrl(e.url));

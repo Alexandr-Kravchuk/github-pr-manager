@@ -17216,6 +17216,34 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.match(failed({ retryAt }).now, /at \d\d:\d\d\.$/);
     });
 
+    test("agent board words: a prepared review the PR moved past offers Re-check, never the Approve main would refuse", () => {
+      const from = "a".repeat(40);
+      const head = "b".repeat(40);
+      const run = (o = {}) => sIt({ scenario: "review", state: "needsYou", key: `P|review|${from}`, plan: plan("APPROVE"), ...o });
+      const pr = (headOid) => xPr({ roles: ["reviewer"], headOid });
+      const shape = (e) => e.choices.map((c) => [c.label, c.act?.type ?? c.control ?? null, Boolean(c.primary)]);
+      const e = xOne(pr(head), [run()]);
+      assert.deepStrictEqual([e.owner, e.stage.action.kind, e.stage.ready], ["you", "recheck", false]);
+      assert.deepStrictEqual(shape(e), [["Re-check", "retry", true], ["Review on GitHub myself", null, false], ["Discard", "skip", false]]);
+      assert.strictEqual(e.now, "New commits came after the agent's review (now bbbbbbb), so its approval can't go out.");
+      // The same head: Approve, as ever. The commit the plan names wins over the key's.
+      assert.strictEqual(xOne(pr(from), [run()]).choices[0].label, "Approve");
+      assert.strictEqual(xOne(pr(head), [run({ plan: { ...plan("APPROVE"), commitId: head } })]).choices[0].label, "Approve");
+      assert.strictEqual(xOne(pr(head), [run({ scenario: "rereview", key: `P|rereview|${from}|x`, plan: plan("COMMENT") })]).choices[0].label, "Re-check");
+      // The agent does it by itself soon: said, with the button to skip the wait.
+      assert.match(xOne(pr(head), [run()], { settling: { P: new Date(sNow + 600_000).toISOString() } }).now, /checks them by itself at \d\d:\d\d\.$/);
+      // Never a run main would refuse.
+      assert.deepStrictEqual(shape(xOne(pr(head), [run()], { enabled: false })), [["Review on GitHub myself", null, true], ["Discard", "skip", false]]);
+      assert.strictEqual(shape(xOne(pr(head), [run()], { ownSession: ["P"] }))[0][1], "session");
+      const clone = xOne(pr(head), [run()], { noCheckout: ["P"] }).choices[0];
+      assert.deepStrictEqual([clone.label, clone.act], ["Clone and re-check", { type: "enqueue", prId: "P", clone: true }]);
+      // Not ready for you in the chip and the tray, and no toast.
+      assert.deepStrictEqual(view.readyItems([run()], { P: head }), []);
+      assert.strictEqual(view.readyItems([run()], { P: from }).length, 1);
+      assert.strictEqual(view.agentNoticeTitle("needsYou", run(), head), null);
+      assert.strictEqual(view.agentNoticeTitle("needsYou", run(), from), "Approval ready to send: #1");
+    });
+
     test("agent board words: a prepared review says what goes out, under whose name, and what comes after", () => {
       const e = xOne(xPr({ roles: ["reviewer"] }), [sIt({ state: "needsYou", plan: plan("APPROVE"), result: { summary: "Looks right.", asks: [], findings: [{ severity: "minor", text: "a nit", where: "x.ts:1" }], authorQuestions: [], structured: true } })]);
       assert.deepStrictEqual([e.owner, e.laneLabel, e.now, e.ask], ["you", "You review", "The agent reviewed the latest commit and suggests approving.", "Read the summary, then approve — or discard it."]);

@@ -363,11 +363,13 @@ export function inLine(n: number): string {
 
 /**
  * What a card asks of you, as its one button. The first six are moves the
- * agent prepared ("ready for you"); the next four are GitHub's say-so with the
+ * agent prepared ("ready for you"), but `recheck`: a review the PR moved past;
+ * the next four are GitHub's say-so with the
  * agent not on it; `updateJira` is the quiet offer on a merged PR.
  */
 export type StageActionKind =
   | "send"
+  | "recheck"
   | "push"
   | "decide"
   | "merge"
@@ -492,6 +494,17 @@ export function staleRun(item: AgentItem, headOid: string | null | undefined): S
   return null;
 }
 
+/**
+ * A prepared review or re-review is of a commit that is no longer the PR's
+ * head: main refuses to post it (`publishItem`), so its button is a new check,
+ * never the Approve or Send that could only fail.
+ */
+export function reviewMoved(item: AgentItem, headOid: string | null | undefined): boolean {
+  if (item.scenario !== "review" && item.scenario !== "rereview") return false;
+  const read = item.plan?.commitId ?? keyHead(item.key);
+  return Boolean(headOid && read && !sameCommit(headOid, read));
+}
+
 /** A stale run in a line, for its card's note: what happened and that it needs nothing from you. */
 export function staleLine(why: StaleRun, item: AgentItem, headOid: string | null | undefined): string {
   if (why === "headMoved") {
@@ -530,6 +543,7 @@ export function resultAction(item: AgentItem, lane: BoardLane, headOid: string |
     case "review":
     case "rereview":
       if (!item.plan || item.published) return null;
+      if (reviewMoved(item, headOid)) return { kind: "recheck", label: "Re-check" };
       return { kind: "send", label: item.plan.event === "APPROVE" ? "Approve" : item.scenario === "rereview" ? "Send re-review" : "Send review" };
     case "drive": {
       // Commits in its worktree the app couldn't read: never "nothing to push", never a Send on its own.
@@ -558,7 +572,7 @@ export function resultAction(item: AgentItem, lane: BoardLane, headOid: string |
  * The moves the agent prepared for you, one per PR, oldest first: the result
  * a PR's card asks you to act on in Your move (`boardStage` rule 2) — not
  * while the agent is on the PR again, never a run that asks nothing or a
- * stale one (`heads`: each PR's head now, by PR id). What the header chip,
+ * stale one, nor a review the PR moved past (`heads`: each PR's head now, by PR id). What the header chip,
  * the tray and the popover count as "ready for you".
  */
 export function readyItems(items: readonly AgentItem[], heads?: Readonly<Record<string, string>>, setAside?: Readonly<Record<string, string>>): AgentItem[] {
@@ -574,7 +588,7 @@ export function readyItems(items: readonly AgentItem[], heads?: Readonly<Record<
     const { live, result } = stageItems(list, "");
     if (live || !result) continue;
     const action = resultAction(result, laneOfScenario(result.scenario), heads?.[result.prId] ?? null);
-    if (action && action.kind !== "updateJira") out.push(result);
+    if (action && action.kind !== "updateJira" && action.kind !== "recheck") out.push(result);
   }
   return out.sort((a, b) => (a.finishedAt ?? "").localeCompare(b.finishedAt ?? ""));
 }
@@ -838,7 +852,7 @@ export function boardStage(pr: PullRequest | null, items: readonly AgentItem[], 
   if (result) {
     const action = resultAction(result, lane, headOid);
     if (action?.kind === "updateJira") return { ...base, column: "done", action, item: result, note: result.headline, since: at(result) };
-    if (action) return { ...base, column: "you", action, ready: true, item: result, since: at(result) };
+    if (action) return { ...base, column: "you", action, ready: action.kind !== "recheck", item: result, since: at(result) };
   }
   const item = result ?? last;
   const note = stale && result ? staleLine(stale, result, headOid) : (item?.headline ?? null);
@@ -941,6 +955,7 @@ const YOU_ORDER: Record<StageActionKind, number> = {
   draftReview: 1,
   decide: 2,
   fix: 3,
+  recheck: 4,
   review: 4,
   rereview: 4,
   fixYourself: 4,
@@ -1100,6 +1115,7 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
   }
   const kind = stage.action?.kind;
   if (stage.column === "you" && item) {
+    if (kind === "recheck") return "New commits since the agent's review — it needs a re-check";
     if (kind === "send" && item.plan && item.scenario === "drive") {
       const what = (item.reasons ?? []).map((x) => REASON_NAME[x] ?? x).join(" + ") || "The agent";
       return `${what}: ${count(item.plan.replies.length, "reply", "replies")} ready to send, nothing to push`;
@@ -1197,7 +1213,7 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
  * `headOid` the PR's head now) is nobody's move, as on the Board.
  */
 export function agentNoticeTitle(kind: "needsYou" | "failed" | "finished", item: AgentItem, headOid: string | null): string | null {
-  if (kind === "needsYou" && staleRun(item, headOid)) return null;
+  if (kind === "needsYou" && (staleRun(item, headOid) || (item.plan && !item.published && reviewMoved(item, headOid)))) return null;
   const pr = `#${item.prNumber}`;
   if (kind === "failed") {
     // A run the agent planned is tried once more on its own: the toast says so, rather than asking you to.

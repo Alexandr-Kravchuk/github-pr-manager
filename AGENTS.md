@@ -924,6 +924,11 @@ already has keeps the ledger's reason
   the feedback (never on that card: such a PR is Your turn), a required
   review, behind base, open threads (the card only; for the agent the
   threads setting decides), or GitHub not calling it mergeable yet.
+  A prepared review whose PR got a new head since (`reviewMoved`: the plan's
+  `commitId`, else the key's head) offers "Re-check" (`recheck`, a `retry` on
+  the head now) in place of Approve / Send, which main would refuse; it is not
+  "ready for you" and raises no toast. A refused Send makes the Board read
+  GitHub again, so a head the poll hadn't seen turns the button too.
   Every Your-turn card has "Not now" (`notNow`,
   only the PR id goes over IPC): main stores the card's `cardKey` — the PR's
   head, `updatedAt`, CI and conflict state, and its latest run — in

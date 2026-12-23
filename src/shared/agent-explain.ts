@@ -129,7 +129,7 @@ export interface ExplainedBoard {
 const OWNER_ORDER: Record<BoardOwner, number> = { you: 0, agent: 1, others: 2, done: 3 };
 
 /** Within Your turn: a move ready in one click first, then a question or a brief, a failure, then what nothing has started on. */
-const KIND_RANK: Record<string, number> = { merge: 0, reapprove: 0, send: 1, push: 1, reask: 1, feedback: 1, draftReview: 2, decide: 2, fix: 3, review: 4, rereview: 4, fixYourself: 4, draft: 9 };
+const KIND_RANK: Record<string, number> = { merge: 0, reapprove: 0, send: 1, push: 1, reask: 1, feedback: 1, draftReview: 2, decide: 2, fix: 3, recheck: 4, review: 4, rereview: 4, fixYourself: 4, draft: 9 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const lower = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
@@ -484,6 +484,34 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
         next = approve
           ? "The author can merge once you approve. If they push again, the agent reviews the new commits."
           : "The author answers; the agent checks the answers and brings you a re-review here.";
+        break;
+      }
+      case "recheck": {
+        // The PR has a newer head than the review read: posting it would only be refused.
+        const to = pr?.headOid ? ` (now ${pr.headOid.slice(0, 7)})` : "";
+        const settlesAt = state.settling?.[prId];
+        const at = settlesAt ? new Date(settlesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null;
+        now = `New commits came after the agent's review${to}, so ${plan?.event === "APPROVE" ? "its approval" : "its draft"} can't go out.${at ? ` The agent checks them by itself at ${at}.` : ""}`;
+        ask = canStart
+          ? at
+            ? "Nothing needed — or re-check it now."
+            : "Let the agent check the PR as it is now."
+          : sessionOnIt
+            ? "Carry on in your Claude session — the agent stays off this PR while it is open."
+            : "Review the new commits on GitHub.";
+        const discard: BoardChoice = { label: "Discard", does: "Throws the old draft away.", act: { type: "skip", runId } };
+        choices = canStart
+          ? [
+              cloneFirst
+                ? { label: "Clone and re-check", primary: true, does: `${cloned} — then reviews the PR's latest commit; the new draft replaces this one.`, act: { type: "enqueue", prId, clone: true } }
+                : { label: stage.action?.label ?? "Re-check", primary: true, does: "Reviews the PR's latest commit; the new result replaces this one.", act: { type: "retry", runId } },
+              open(),
+              discard,
+            ]
+          : sessionOnIt
+            ? [toSession, open(), discard]
+            : [{ ...open(), primary: true }, discard];
+        next = canStart ? "The new result comes back here." : `The author sees your review on GitHub.${sessionOnIt ? ` ${SESSION_NEXT}` : ""}`;
         break;
       }
       case "draftReview": {
