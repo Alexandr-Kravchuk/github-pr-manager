@@ -1153,7 +1153,7 @@ export function App() {
           scrolling beneath it. */}
       <header className="titlebar sticky top-0 z-10 -mx-4 mb-2 bg-surface/70 px-4 pb-3 pt-2 backdrop-blur">
         <div className="relative flex flex-wrap items-center justify-between gap-3">
-          <div className="titlebar-lead flex items-center gap-3">
+          <div className="titlebar-lead flex grow items-center gap-3">
             <span aria-hidden className="relative h-11 w-11 shrink-0 select-none">
               <img src={logoUrl} alt="" width={44} height={44} draggable={false} />
               <span className="pointer-events-none absolute inset-0 bg-[url(./assets/logo-snow.svg)] bg-contain bg-no-repeat" />
@@ -1179,7 +1179,10 @@ export function App() {
                 <WeatherBadge weather={weather} />
               </p>
             </div>
-            {/* The PR agent as a companion: what it is doing, in one chip. */}
+            {/* The PR agent as a companion: what it is doing, in one chip. It
+                counts toward the row's wrapping with its minimum width only and
+                then grows into what is left: its live text must not push the
+                controls to a second row. */}
             <AgentContext.Provider value={agentContext}>
               <AgentCompanion
                 open={companion.open}
