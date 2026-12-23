@@ -12811,6 +12811,28 @@ test("settings search: every section is on a real tab, every tab has a section",
       assert.strictEqual(cs.describeSession({ name: "R", status: "busy", where: "desktop", prKeys: [], repoKeys: [], branch: null, routine: true }).startsWith("routine "), true);
     });
 
+    test("claude sessions: a routine's review workflow holds the PR of its args until it ends", () => {
+      const pr = "https://creatio.ghe.com/engineering/core/pull/2249";
+      const key = "creatio.ghe.com/engineering/core/pull/2249";
+      const launched = (args) =>
+        cs.agentTraffic(JSON.stringify({ type: "assistant", isSidechain: false, message: { role: "assistant", content: [
+          { type: "tool_use", id: "toolu_W", name: "Workflow", input: { name: "creatio-code-review-workflow", args } },
+        ] } })).launched;
+      const ended = (text) =>
+        cs.agentTraffic(JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content: [
+          { tool_use_id: "toolu_W", type: "tool_result", content: text },
+        ] } })).ended;
+      const task = "its base is https://github.com/a/b/pull/1";
+      const held = [{ id: "toolu_W", prKey: key }];
+      assert.deepStrictEqual(launched({ task, pr, publish: true }), held, "args.pr wins over a link before it");
+      assert.deepStrictEqual(launched(JSON.stringify({ task, pr })), held, "args written as JSON text");
+      assert.deepStrictEqual(launched(pr), held, "a bare link");
+      assert.deepStrictEqual(launched({ prs: [pr] }), held, "another workflow's args");
+      assert.deepStrictEqual(launched({ note: "/pull/" }), []);
+      assert.deepStrictEqual(ended("Workflow launched in background. Task ID: w1kehoboj"), [], "a launch has not ended");
+      assert.deepStrictEqual(ended("Workflow \"x\" not found."), ["toolu_W"], "a refused launch works on nothing");
+    });
+
     await atest("claude sessions: a live routine is on the PRs its subagents drive, busy while they work", async () => {
       const root = nfs.mkdtempSync(path.join(os.tmpdir(), "prd-routine-"));
       try {

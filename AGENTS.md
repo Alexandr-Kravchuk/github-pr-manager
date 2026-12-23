@@ -418,7 +418,8 @@ Three layers:
   which the agent's refusal ("archive it first") reads. A question asked in
   prose only, or a ✋🏻 title, sets nothing and stays `idle`. A live routine run (`scheduledTaskId`) is bound
   instead to the PRs its subagents drive right now (`agentTraffic`: an `Agent`
-  call's first PR link, until its result or its task notification), shown
+  call's first PR link, or a `Workflow` call's `args.pr` — the review routine
+  starts one workflow per PR — until its result or its task notification), shown
   `busy` while one works — the run itself sits idle waiting — and its button
   says "Routine". Those records are re-listed every 60 s and only
   the last 14 days are read — thousands pile up. While a session holds a PR, the Claude button's main part

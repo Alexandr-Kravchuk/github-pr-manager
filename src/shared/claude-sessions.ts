@@ -80,7 +80,8 @@ export function promptPrKeys(line: string): string[] {
 }
 
 const TOOL_USE_ID_RE = /<tool-use-id>(toolu_[A-Za-z0-9_]{1,100})<\/tool-use-id>/g;
-const ASYNC_LAUNCH_PREFIX = "Async agent launched";
+/** How a background launch answers at once: an `Agent` call's result, and a `Workflow` call's. */
+const ASYNC_LAUNCH_PREFIXES = ["Async agent launched", "Workflow launched in background"];
 
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -91,10 +92,29 @@ function resultText(content: unknown): string {
 }
 
 /**
+ * The PR a `Workflow` call was started for: its `args.pr` (what the
+ * creatio-code-review workflow takes), else the first PR link of its args.
+ * Claude Code writes the args as an object or as JSON text.
+ */
+function workflowPrKey(args: unknown): string | undefined {
+  let value = args;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      // Plain text, like `/creatio-code-review-workflow <PR URL>` passes.
+    }
+  }
+  const own = isRecord(value) && typeof value.pr === "string" ? extractPrKeys(value.pr)[0] : undefined;
+  return own ?? extractPrKeys(typeof value === "string" ? value : JSON.stringify(value) ?? "")[0];
+}
+
+/**
  * What one line of a routine's transcript says about the subagents it drives
  * PRs with: an `Agent` call whose prompt names a PR (`launched` — the first PR
  * link of the prompt, the one it was started for; the rest are its context,
- * a stack's base or a linked PR), and the calls that ended (`ended`) — a
+ * a stack's base or a linked PR) or a `Workflow` call whose args do (the
+ * review routine starts one per PR), and the calls that ended (`ended`) — a
  * synchronous agent's result, or the task notification of a background one.
  * A routine is bound to no PR by its prompts (`promptLinks` reads none of
  * them), so this is how a card learns a routine is working on it right now.
@@ -128,14 +148,19 @@ export function agentTraffic(line: string): { launched: Array<{ id: string; prKe
   if (isRecord(message) && Array.isArray(message.content)) {
     for (const block of message.content) {
       if (!isRecord(block)) continue;
-      if (entry.type === "assistant" && block.type === "tool_use" && (block.name === "Agent" || block.name === "Task")) {
-        const input = block.input;
-        const prompt = isRecord(input) && typeof input.prompt === "string" ? input.prompt : "";
-        const [prKey] = extractPrKeys(prompt);
+      if (
+        entry.type === "assistant" &&
+        block.type === "tool_use" &&
+        (block.name === "Agent" || block.name === "Task" || block.name === "Workflow")
+      ) {
+        const input = isRecord(block.input) ? block.input : {};
+        const prompt = typeof input.prompt === "string" ? input.prompt : "";
+        const prKey = block.name === "Workflow" ? workflowPrKey(input.args) : extractPrKeys(prompt)[0];
         if (typeof block.id === "string" && prKey) launched.push({ id: block.id, prKey });
       } else if (entry.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
-        // A background launch answers at once; the agent ends with its notification.
-        if (!resultText(block.content).startsWith(ASYNC_LAUNCH_PREFIX)) ended.push(block.tool_use_id);
+        // A background launch answers at once; it ends with its notification.
+        const text = resultText(block.content);
+        if (!ASYNC_LAUNCH_PREFIXES.some((prefix) => text.startsWith(prefix))) ended.push(block.tool_use_id);
       }
     }
   }
