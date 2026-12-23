@@ -1039,7 +1039,11 @@ export class Poller {
       }
     }
 
-    if (jiraHealth) this.options.taskPrs?.kick(hosts, allPrs);
+    // Only while Jira answers, and never on a host waiting for its budget.
+    if (jiraHealth?.state === "ok" || jiraHealth?.state === "empty") {
+      const ready = hosts.filter((h) => !isBudgetSpent(this.hostSlots.get(h.graphqlUrl)?.rateLimit ?? null, Date.now()));
+      this.options.taskPrs?.kick(ready, allPrs);
+    }
 
     // Attention-needing first; then by most recently updated.
     allPrs.sort((a, b) => {
@@ -1064,7 +1068,7 @@ export class Poller {
       fetchedAt: oldestFetchedAt ?? new Date().toISOString(),
       version: this.options.appVersion,
       jiraHealth,
-      taskPrs: this.options.taskPrs?.current(allPrs),
+      taskPrs: this.options.taskPrs?.current(hosts, allPrs),
     };
 
     const hash = hashSnapshot(snapshot, { trackComments: settings.trackComments });

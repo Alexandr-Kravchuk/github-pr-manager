@@ -1346,9 +1346,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   `test:` title (`isTestPr`). The PRs with no card (merged, or open but not
   listed) are `DashboardResponse.taskPrs`: `main/task-prs.ts` searches titles
   for the listed keys in the background, only while Jira answers — every 10
-  minutes, or a minute after the listed PRs change — over the organizations of
-  the host's repositories. It needs `ISSUE_ADVANCED`; on a server without it
-  the lines name listed PRs only. A heading grouped by a Jira key opens
+  minutes, or a minute after the listed PRs change or a read failed — over the
+  organizations of the host's repositories, never on a host whose GraphQL
+  budget is spent. It needs `ISSUE_ADVANCED`; on a server without it the lines
+  name listed PRs only. `byTask` keeps a stack one bottom-first run. A heading grouped by a Jira key opens
   that key (the epic) in Jira.
 - **Upsource reviews** (Settings › Integrations › Upsource, `Settings.upsource`)
   join the list as items of their own: `shared/upsource.ts` (Node-free) maps

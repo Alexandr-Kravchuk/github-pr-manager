@@ -8,6 +8,7 @@
  * rule in AGENTS.md).
  */
 import { ISSUE_KEY_PATTERN } from "./issue-key";
+import { orderStacks } from "./pr-group";
 import type { PullRequest, TaskPr } from "./types";
 
 const TITLE_KEY_RE = new RegExp(`\\b(${ISSUE_KEY_PATTERN})\\b`);
@@ -28,7 +29,8 @@ export const TASK_KEYS_PER_SEARCH = 10;
 export function taskPrsQuery(orgs: readonly string[], keys: readonly string[]): string {
   const anyOf = (terms: string[]) => (terms.length === 1 ? terms[0] : `(${terms.join(" OR ")})`);
   return [
-    "is:pr in:title",
+    // Leaves out the closed-unmerged ones, which would only fill the page.
+    "is:pr (is:open OR is:merged) in:title",
     anyOf(keys.map((k) => `"${k}"`)),
     anyOf(orgs.map((o) => `org:${o}`)),
     "sort:updated-desc",
@@ -94,9 +96,13 @@ export function taskBlocks(prs: readonly PullRequest[], taskPrs: readonly TaskPr
   return [...blocks.values()];
 }
 
-/** The blocks' PRs one after another, changes before tests — Compact's order, which draws no blocks. */
+/**
+ * The blocks' PRs one after another, changes before tests — Compact's order,
+ * which draws no blocks. A stack still reads bottom-up as one run, also across
+ * tasks or from tests to changes: that is the order it merges in.
+ */
 export function byTask(prs: readonly PullRequest[]): PullRequest[] {
-  return taskBlocks(prs, []).flatMap((b) => [...b.changes.prs, ...b.tests.prs]);
+  return orderStacks(taskBlocks(prs, []).flatMap((b) => [...b.changes.prs, ...b.tests.prs]));
 }
 
 /** How many merged PRs the tasks of `prs` have. */

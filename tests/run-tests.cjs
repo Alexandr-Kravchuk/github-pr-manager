@@ -8304,7 +8304,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
   await atest("buildJiraEnricher: writes each PR's summary and parent, and counts only parents as resolved", async () => {
     jira.clearJiraCaches();
     global.fetch = jiraAnswers({
-      "ENG-1": { summary: "One", parent: { key: "ENG-0", fields: { summary: "The parent task" } } },
+      "ENG-1": { summary: "One", status: { name: "Code Review" }, parent: { key: "ENG-0", fields: { summary: "The parent task" } } },
       "ENG-2": { summary: "Two", parent: { key: "ENG-0", fields: { summary: "The parent task" } } },
       "ENG-3": { summary: "Three" }, // resolves, but is not a subtask
     });
@@ -8328,6 +8328,7 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
         ["ENG-0", "ENG-0", null, null],
       );
       assert.strictEqual(prs[0].parentSummary, "The parent task");
+      assert.deepStrictEqual(prs.map((p) => p.issueStatus ?? null), ["Code Review", null, null, null]);
       // `resolved` is 2, not the 3 issues that resolved: the regression the
       // parent-only count exists to prevent, caught through the enricher's own
       // output rather than through its source text.
@@ -27291,21 +27292,96 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     await atest("fetchTaskPrs: ten keys a search, near misses and unmerged closed PRs dropped", async () => {
       const realFetch = global.fetch;
       const queries = [];
-      const node = (id, title, state, review) => ({ id, number: 1, title, url: "u", state, repository: { nameWithOwner: "o/x" }, viewerLatestReview: review ? { state: review } : null });
+      const node = (id, title, state, review) => ({ id, number: 1, title, url: "u", state, repository: { nameWithOwner: "o/x" }, latestOpinionatedReviews: { nodes: review ? [{ author: { login: review }, state: "APPROVED" }] : [] } });
       global.fetch = async (_url, init) => {
         queries.push(JSON.parse(init.body).variables.q);
-        const nodes = queries.length > 1 ? [] : [node("m", "ENG-1 Done", "MERGED"), node("o", "test: for ENG-2", "OPEN", "APPROVED"), node("c", "ENG-1 Dropped", "CLOSED"), node("n", "ENG-100 Near miss", "MERGED"), null];
-        return { ok: true, json: async () => ({ data: { taskPrs: { nodes } } }) };
+        const nodes = queries.length > 1 ? [] : [node("m", "ENG-1 Done", "MERGED"), node("o", "test: for ENG-2", "OPEN", "me"), node("r", "ENG-3 Someone approved", "OPEN", "other"), node("c", "ENG-1 Dropped", "CLOSED"), node("n", "ENG-100 Near miss", "MERGED"), null];
+        return { ok: true, json: async () => ({ data: { viewer: { login: "me" }, taskPrs: { nodes } } }) };
       };
       try {
         const keys = Array.from({ length: 11 }, (_, i) => `ENG-${i + 1}`);
         const got = await gh.fetchTaskPrs({ label: "GHE", graphqlUrl: "https://x/graphql", token: "t", repos: [] }, ["o", "p"], keys);
-        assert.deepStrictEqual(got.map((p) => [p.id, p.issueKey, p.merged, p.viewerApproved]), [["m", "ENG-1", true, false], ["o", "ENG-2", false, true]]);
+        assert.deepStrictEqual(got.map((p) => [p.id, p.issueKey, p.merged, p.viewerApproved]), [["m", "ENG-1", true, false], ["o", "ENG-2", false, true], ["r", "ENG-3", false, false]]);
         assert.strictEqual(queries.length, 2);
-        assert.strictEqual(queries[1], 'is:pr in:title "ENG-11" (org:o OR org:p) sort:updated-desc');
+        assert.strictEqual(queries[1], 'is:pr (is:open OR is:merged) in:title "ENG-11" (org:o OR org:p) sort:updated-desc');
       } finally {
         global.fetch = realFetch;
       }
+    });
+
+    await atest("fetchTaskPrs: keys that fill a page are searched again in halves", async () => {
+      const realFetch = global.fetch;
+      const asked = [];
+      global.fetch = async (_url, init) => {
+        const keys = JSON.parse(init.body).variables.q.match(/ENG-\d+/g);
+        asked.push(keys.length);
+        const nodes = keys.map((k) => ({ id: k, number: 1, title: k, url: "u", state: "MERGED", repository: { nameWithOwner: "o/x" }, latestOpinionatedReviews: { nodes: [] } }));
+        return { ok: true, json: async () => ({ data: { taskPrs: { pageInfo: { hasNextPage: keys.length > 1 || keys[0] === "ENG-1" }, nodes } } }) };
+      };
+      try {
+        const got = await gh.fetchTaskPrs({ label: "GHE", graphqlUrl: "https://x/graphql", token: "t", repos: [] }, ["o"], ["ENG-1", "ENG-2", "ENG-3"]);
+        assert.deepStrictEqual(got.map((p) => p.issueKey).sort(), ["ENG-1", "ENG-2", "ENG-3"]);
+        assert.deepStrictEqual(asked, [3, 2, 1, 1, 1], "a single key that fills a page is taken as it is");
+      } finally {
+        global.fetch = realFetch;
+      }
+    });
+
+    await atest("fetchTaskPrs: a server without advanced search is asked once", async () => {
+      const realFetch = global.fetch;
+      let calls = 0;
+      global.fetch = async () => {
+        calls++;
+        return { ok: true, json: async () => ({ errors: [{ message: "Argument 'type' has an invalid value (ISSUE_ADVANCED)" }] }) };
+      };
+      try {
+        const host = { label: "Old", graphqlUrl: "https://no-advanced.example/graphql", token: "t", repos: [] };
+        assert.deepStrictEqual(await gh.fetchTaskPrs(host, ["o"], ["ENG-1"]), []);
+        assert.deepStrictEqual(await gh.fetchTaskPrs(host, ["o"], ["ENG-1"]), []);
+        assert.strictEqual(calls, 1);
+      } finally {
+        global.fetch = realFetch;
+      }
+    });
+
+    await atest("byTask: a stack stays one bottom-first run across tasks and sides", async () => {
+      const at = (pr, position) => ({ ...pr, stack: { number: 7, position, size: 2 } });
+      const prs = [at(listed("t1", "A-1", "o/x", "test: first"), 1), at(listed("c1", "A-1", "o/x"), 2), listed("c2", "A-2", "o/x")];
+      assert.deepStrictEqual(tp.byTask(prs).map((p) => p.id), ["t1", "c1", "c2"]);
+    });
+
+    await atest("Poller: task PRs are searched after Jira answers, on hosts with budget, and reach the snapshot", async () => {
+      const poller = require(path.join(__dirname, "../dist/main/main/poller.js"));
+      const kicks = [], snapshots = [];
+      let health = { state: "ok", queried: 1, resolved: 1 };
+      const pr = (label) => ({ id: `PR_${label}`, hostLabel: label, repo: "o/x", roles: ["author"], updatedAt: "2026-11-18T09:00:00Z", totalComments: 0, unresolvedThreads: 0, failingChecks: [], pendingChecks: [], checks: [], reviewers: [], createdAt: "2026-11-01T00:00:00Z", lastCommitPushedAt: null, issueKey: "A-1" });
+      const spent = { hostLabel: "Spent", remaining: 0, cost: 1, resetAt: new Date(Date.now() + 3600000).toISOString(), fetchedAt: new Date().toISOString() };
+      const p = new poller.Poller({
+        loadSettings: () => ({ pollIntervalSeconds: 60, hosts: [], trackComments: true }),
+        toHostConfigs: () => ["Ok", "Spent"].map((label) => ({ label, graphqlUrl: `https://${label}.example/graphql`, repos: ["o/x"], token: "t" })),
+        fetchHostFn: async (h) => ({ pullRequests: [pr(h.label)], rateLimit: h.label === "Spent" ? spent : null }),
+        probeNotificationsFn: async () => ({ status: "unavailable", changed: false, pollIntervalMs: 60000 }),
+        statePath: path.join(os.tmpdir(), "prd-task-prs-state-missing.json"),
+        ignoredStatePath: path.join(os.tmpdir(), "prd-task-prs-ignored-missing.json"),
+        appVersion: "test",
+        onSnapshot: (s) => snapshots.push(s),
+        onConfigError: () => {},
+        enrichJira: async (prs) => { for (const x of prs) x.parentKey = "A-0"; return health; },
+        taskPrs: {
+          kick: (hosts, prs) => kicks.push([hosts.map((h) => h.label), prs.every((x) => x.parentKey === "A-0")]),
+          current: () => [other("m", "A-1", "o/x", true)],
+          idle: async () => {},
+        },
+      });
+      await p.refresh();
+      assert.deepStrictEqual(kicks, [[["Ok"], true]]);
+      assert.deepStrictEqual(snapshots.at(-1).taskPrs.map((t) => t.id), ["m"]);
+      for (const next of [{ ...health, state: "error" }, { ...health, state: "auth" }, null]) {
+        health = next;
+        await p.refresh();
+      }
+      assert.strictEqual(kicks.length, 1, "not while Jira is failing or off");
+      p.stop();
     });
 
     await atest("task PR source: rereads on a changed list after a minute, else after ten; a failure keeps the last list", async () => {
@@ -27342,8 +27418,12 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         t += src.TASK_PRS_TTL_MS;
         await kick(two);
         assert.strictEqual(calls, 3);
-        assert.deepStrictEqual(source.current(one).map((p) => p.id), ["m"]);
-        assert.deepStrictEqual(source.current([listed("x", "A-2", "o/x")]), [], "a key no longer listed");
+        assert.deepStrictEqual(source.current(hosts, one).map((p) => p.id), ["m"]);
+        assert.deepStrictEqual(source.current(hosts, [listed("x", "A-2", "o/x")]), [], "a key no longer listed");
+        assert.deepStrictEqual(source.current([], one), [], "a host no longer configured");
+        t += src.TASK_PRS_MIN_GAP_MS;
+        await kick(two);
+        assert.strictEqual(calls, 4, "a failed read is tried again after a minute, not ten");
       } finally {
         console.warn = realWarn;
       }
