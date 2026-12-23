@@ -246,6 +246,8 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     p.checks.length,
     p.awaitingReview,
     p.hasUnaddressedChangeRequest,
+    // Whom the Board's "Ask for review again" asks.
+    (p.answeredChangeRequests ?? []).join(","),
     // Sibling of hasUnaddressedChangeRequest and read by the notifier
     // (notify.ts) — hash it too, so a tick whose only delta is a new
     // unanswered comment still pushes a snapshot and fires the notification.

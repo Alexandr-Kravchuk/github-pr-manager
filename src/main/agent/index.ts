@@ -33,6 +33,7 @@ import {
   cardKey,
   cleanSelfReview,
   nothingToFix,
+  reviewersToAskAgain,
   isSelfReviewOnly,
   isFeedbackOnly,
   keyHead,
@@ -1762,6 +1763,69 @@ export function createAgent(deps: AgentDeps): Agent {
       return { ok: true };
     } finally {
       approvingAgain.delete(pr.id);
+    }
+  }
+
+  /** Requests a review of your PR from `logins` and logs it; GitHub's refusal, or null. */
+  async function requestReview(pr: PullRequest, logins: readonly string[], when: string): Promise<string | null> {
+    const req = reaskRequest(pr.repo, pr.number, logins);
+    const res = await gh(ghApiArgs(req, pr.url), { input: JSON.stringify(req.body) });
+    if (res.code !== 0) return ghError(res);
+    store.log({ at: stamp(), kind: "run", event: "review-asked", prId: pr.id, prNumber: pr.number, repo: pr.repo, headOid: pr.headOid ?? undefined, detail: `Asked ${logins.join(", ")} to review again ${when}` });
+    return null;
+  }
+
+  /**
+   * After a drive's fixes and answers went out: the reviewers whose change
+   * requests they answered are asked to look again. Returns the words for the
+   * card, "" when nobody is to be asked (a thread still waits for you, red CI,
+   * a conflict). Best effort: the push stands whatever happens here, and the
+   * card then offers "Ask for review again".
+   */
+  async function askAfterPush(item: AgentItemRecord): Promise<string> {
+    const read = await fresh(item, snapshotPr(item.prId)?.roles ?? ["author"]);
+    if (!read.ok || read.fresh.state !== "OPEN") return "";
+    const logins = reviewersToAskAgain(read.fresh.pr);
+    if (logins.length === 0) return "";
+    const who = logins.join(", ");
+    const error = await requestReview(read.fresh.pr, logins, "after the push").catch((e: Error) => e.message);
+    if (!error) return `, asked ${who} to review again`;
+    logRun(item, "review-not-asked", { detail: clip(error) });
+    return `; couldn't ask ${who} to review again: ${error}`;
+  }
+
+  /** PRs whose reviewers are being asked again right now — a second click waits for the first. */
+  const askingReview = new Set<string>();
+
+  /**
+   * Asks the reviewers whose change requests you answered to look again, on
+   * your click. The PR is read again first: whom to ask comes from GitHub now,
+   * and a change request that is unanswered by then refuses the click.
+   */
+  async function askReview(prId: string): Promise<AgentActionResult> {
+    const pr = snapshotPr(prId);
+    if (!pr) return { ok: false, error: "The PR isn't on the dashboard any more." };
+    if (!pr.roles.includes("author")) return { ok: false, error: "Only reviewers of your own PRs can be asked again." };
+    if (!deps.fetchPr) return { ok: false, error: "The app can't read the PR here." };
+    if (askingReview.has(prId)) return { ok: false, error: "The review is being requested already." };
+    askingReview.add(prId);
+    try {
+      let read: FreshPullRequest | null;
+      try {
+        read = await deps.fetchPr({ id: pr.id, hostLabel: pr.hostLabel, roles: pr.roles });
+      } catch (e) {
+        return { ok: false, error: `Couldn't read the PR: ${(e as Error).message}` };
+      }
+      if (!read) return { ok: false, error: "The PR is gone or out of reach." };
+      if (read.state !== "OPEN") return { ok: false, error: `The PR was ${read.state.toLowerCase()} already.` };
+      // Asked already, or reviewed again: nothing to do.
+      if (!read.pr.hasUnaddressedChangeRequest) return { ok: true };
+      const logins = reviewersToAskAgain(read.pr);
+      if (logins.length === 0) return { ok: false, error: "Something on the PR waits for you again — look at it before asking for a review." };
+      const error = await requestReview(read.pr, logins, "on your click");
+      return error ? { ok: false, error: `GitHub refused it: ${error}` } : { ok: true };
+    } finally {
+      askingReview.delete(prId);
     }
   }
 
@@ -3683,7 +3747,8 @@ export function createAgent(deps: AgentDeps): Agent {
    * right after the run. Read again first: the branch must still be at the
    * head the run started from (else someone pushed meanwhile), and the
    * commits must sit on top of it, since `git push` without --force sends a
-   * fast-forward only. Then the replies the run prepared, if any.
+   * fast-forward only. Then the replies the run prepared, if any, and a new
+   * review request to those whose change requests they answered.
    */
   async function pushItem(item: AgentItemRecord, all: Settings): Promise<AgentActionResult> {
     const refuse = (error: string): AgentActionResult => {
@@ -3778,6 +3843,7 @@ export function createAgent(deps: AgentDeps): Agent {
         return { ok: true };
       }
       headline += `, answered ${out.total} thread${out.total === 1 ? "" : "s"}`;
+      headline += await askAfterPush(item);
     }
     item.state = "done";
     item.headline = headline;
@@ -4119,6 +4185,7 @@ export function createAgent(deps: AgentDeps): Agent {
       return { ok: true };
     }
     if (action.type === "approveAgain") return approveAgain(action.prId, all);
+    if (action.type === "askReview") return askReview(action.prId);
     if (action.type === "markFeedbackRead") return markFeedbackRead(action.prId);
     if (action.type === "notNow" || action.type === "bringBack") {
       const pr = snapshot?.pullRequests.find((p) => p.id === action.prId);

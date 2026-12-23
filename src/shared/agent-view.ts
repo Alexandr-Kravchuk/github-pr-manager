@@ -381,6 +381,7 @@ export type StageActionKind =
   | "rereview"
   | "fixYourself"
   | "feedback"
+  | "askReview"
   | "draft"
   | "updateJira";
 
@@ -516,7 +517,7 @@ export function reviewMoved(item: AgentItem, headOid: string | null | undefined)
  */
 export function refreshesAfter(type: AgentAction["type"], ok: boolean): boolean {
   if (type === "markFeedbackRead") return true;
-  return ok ? type === "approve" || type === "approveAgain" : type === "publish";
+  return ok ? type === "approve" || type === "approveAgain" || type === "askReview" : type === "publish";
 }
 
 /** A stale run in a line, for its card's note: what happened and that it needs nothing from you. */
@@ -742,6 +743,16 @@ function needsWork(pr: PullRequest): boolean {
   return pr.ciState === "failure" || pr.hasConflicts || pr.hasUnaddressedChangeRequest || pr.hasUnaddressedComments;
 }
 
+/**
+ * Your PR's change requests are all answered and nothing else is broken: what
+ * is left is asking those reviewers again. Until then GitHub keeps "Changes
+ * requested" with nobody asked, and a fix run finds nothing to fix.
+ */
+export function reviewersToAskAgain(pr: PullRequest): string[] {
+  if (pr.ciState === "failure" || pr.hasConflicts || pr.hasUnaddressedComments || !pr.hasUnaddressedChangeRequest) return [];
+  return pr.answeredChangeRequests ?? [];
+}
+
 /** Your PR's "Approved with feedback" card: the 👀 is its one-click move. */
 const FEEDBACK_ACTION: StageAction = { kind: "feedback", label: "Mark as read 👀" };
 
@@ -908,6 +919,7 @@ export function boardStage(pr: PullRequest | null, items: readonly AgentItem[], 
       return card("waiting", waitedSince);
     }
     if (pr.isDraft) return card("you", pr.createdAt, { kind: "draft", label: "Open on GitHub" });
+    if (reviewersToAskAgain(pr).length > 0) return card("you", pr.updatedAt, { kind: "askReview", label: "Ask for review again" });
     if (needsWork(pr)) return card("you", pr.updatedAt, { kind: "fixYourself", label: "Open on GitHub" });
     // Approved, with feedback in the approval's text: the dashboard holds Merge
     // until you mark it read — yours, never "With reviewers".
@@ -974,6 +986,7 @@ const YOU_ORDER: Record<StageActionKind, number> = {
   rereview: 4,
   fixYourself: 4,
   feedback: 1,
+  askReview: 1,
   updateJira: 5,
   draft: 9,
 };
@@ -1191,6 +1204,7 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
       if (pr.hasUnaddressedReviewFeedback) parts.push("Approval feedback to read");
       return parts.join(" · ");
     }
+    if (kind === "askReview") return `Change request answered — ask ${reviewersToAskAgain(pr).join(", ")} to review again`;
     if (kind === "feedback") {
       const points = (pr.reviewFeedback ?? []).reduce((n, f) => n + f.points.length, 0);
       const who = feedbackFrom(pr);

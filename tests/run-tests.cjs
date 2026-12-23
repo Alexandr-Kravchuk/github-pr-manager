@@ -2491,6 +2491,35 @@ const rawPr = (overrides = {}) => ({
   ...overrides,
 });
 
+test("mapPr: a change request is answered by a new head or a later reply, with no thread waiting and none from a bot", () => {
+  const at = "2026-07-07T10:00:00Z";
+  const old = "a".repeat(40);
+  const head = "b".repeat(40);
+  const review = (o = {}) => ({ author: { __typename: "User", login: "anna", avatarUrl: "" }, state: "CHANGES_REQUESTED", submittedAt: at, commit: { oid: old }, ...o });
+  const thread = (login, createdAt) => ({ isResolved: false, comments: { nodes: [{ author: { login }, createdAt }] } });
+  const answered = (reviews, threads = [], oid = head, o = {}) =>
+    github.mapPr(
+      rawPr({
+        reviewDecision: "CHANGES_REQUESTED",
+        latestOpinionatedReviews: { nodes: reviews },
+        reviewThreads: { totalCount: threads.length, nodes: threads },
+        commits: { nodes: [{ commit: { oid, pushedDate: at, committedDate: at, statusCheckRollup: null } }] },
+        ...o,
+      }),
+      "GH",
+      ["author"],
+      "auth",
+    ).answeredChangeRequests;
+  const mine = thread("auth", "2026-07-07T11:00:00Z");
+  assert.deepStrictEqual(answered([review()], [mine]), ["anna"], "pushed and replied");
+  assert.deepStrictEqual(answered([review()], [mine], old), ["anna"], "a reply alone");
+  assert.strictEqual(answered([review()], [], old), undefined, "nothing since the review");
+  assert.strictEqual(answered([review()], [mine, thread("anna", at)]), undefined, "a thread still waits for the author");
+  assert.strictEqual(answered([review(), review({ author: { __typename: "User", login: "ivan", avatarUrl: "" }, commit: { oid: head }, submittedAt: "2026-07-07T12:00:00Z" })], [mine]), undefined, "the newer one isn't answered");
+  assert.strictEqual(answered([review({ author: { __typename: "Bot", login: "bot", avatarUrl: "" } })], [mine]), undefined);
+  assert.strictEqual(answered([review()], [mine], head, { reviewRequests: { totalCount: 1, nodes: [{ requestedReviewer: { __typename: "User", login: "anna", avatarUrl: "" } }] } }), undefined, "asked again already");
+});
+
 // --- the PR agent's inputs: head commit, size, merge methods -----------------
 async function testReviewReadiness() {
   const { fetchReviewReadiness } = require(path.join(__dirname, "../dist/main/shared/review-readiness.js"));
@@ -17112,6 +17141,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.throws(() => v(bad), /agentAction|PR id/, JSON.stringify(bad));
       }
     });
+    test("ipc: Ask for review again names only the PR — main reads whom to ask itself", () => {
+      const v = ipcAgent.validateAgentAction;
+      assert.deepStrictEqual(v({ type: "askReview", prId: "PR_kwDOA", logins: ["mallory"] }), { type: "askReview", prId: "PR_kwDOA" });
+      assert.throws(() => v({ type: "askReview", prId: 7 }));
+    });
     test("ipc: Mark as read names only the PR — main reads which approvals carry feedback itself", () => {
       const v = ipcAgent.validateAgentAction;
       assert.deepStrictEqual(v({ type: "markFeedbackRead", prId: "PR_kwDOA", reviewId: "PRR_forged" }), { type: "markFeedbackRead", prId: "PR_kwDOA" });
@@ -18025,6 +18059,24 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       // Marked read: GitHub's own state places it again.
       const read = { ...pr, hasUnaddressedReviewFeedback: false, reviewFeedback: [], canBeMerged: true };
       assert.deepStrictEqual(where(stage(read)).slice(1, 3), ["you", "merge"]);
+    });
+
+    test("agent board words: answered change requests offer Ask for review again, not another fix run (github-pr-manager#134)", () => {
+      const pr = xPr({ awaitingReview: false, hasUnaddressedChangeRequest: true, answeredChangeRequests: ["anna"], reviewers: [{ login: "anna", reviewState: "changes_requested" }] });
+      assert.deepStrictEqual(where(stage(pr)), ["mine", "you", "askReview", "Ask for review again", false]);
+      assert.strictEqual(view.stageLine(stage(pr), pr), "Change request answered — ask anna to review again");
+      const e = xOne(pr);
+      assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act?.type ?? null, Boolean(c.primary)]), [
+        ["Ask for review again", "askReview", true],
+        ["Let the agent check again", "enqueue", false],
+        ["Open on GitHub", null, false],
+      ]);
+      assert.deepStrictEqual(xOne(pr, [], { enabled: false }).choices.map((c) => c.label), ["Ask for review again", "Open on GitHub"]);
+      // Unanswered, or something else is broken: the fix card.
+      for (const o of [{ answeredChangeRequests: undefined }, { ciState: "failure" }, { hasConflicts: true }, { hasUnaddressedComments: true }])
+        assert.strictEqual(stage({ ...pr, ...o }).action.kind, "fixYourself", JSON.stringify(o));
+      assert.strictEqual(stage({ ...pr, hasUnaddressedChangeRequest: false, answeredChangeRequests: undefined, awaitingReview: true }).column, "waiting");
+      assert.deepStrictEqual([view.refreshesAfter("askReview", true), view.refreshesAfter("askReview", false)], [true, false]);
     });
 
     test("agent board words: an approved PR of yours that still waits says what holds it, not 'Waiting for reviewers'", () => {
@@ -21598,6 +21650,58 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       }
     });
 
+    await atest("agent drive: Push & reply asks the reviewers it answered to look again — after the replies, only when nothing waits for you, and never at the push's cost", async () => {
+      const A = "a".repeat(40);
+      const B = "2".repeat(40);
+      const run = async ({ after, askCode = 0 }) => {
+        const mine = { ...reviewPr({ role: "author" }), headOid: A, ciState: "failure", hasUnaddressedChangeRequest: true, headRefName: "feature/x", baseRefName: "main" };
+        const commonDir = nfsA.mkdtempSync(path.join(os.tmpdir(), "prd-common-"));
+        nfsA.writeFileSync(path.join(commonDir, "config"), "[core]\n");
+        const base = noCommitsGit(commonDir, B);
+        const order = [];
+        const f = agentFixture({
+          pr: mine,
+          script: answerThreads([101]),
+          captureScript: captureJs,
+          git: async (all) => {
+            if (all.includes("push")) return order.push("push"), "";
+            if (all.includes("log")) return `${B}\tfix: it\n`;
+            return base(all);
+          },
+          fetchPr: async () => ({ pr: order.includes("push") ? { ...mine, headOid: B, ciState: "pending", ...after } : mine, state: "OPEN", viewer: "me" }),
+          gh: async (args, opts) => {
+            if (!opts) return { code: 0, stdout: JSON.stringify({ pull_request_url: "https://api.github.com/repos/a/b/pulls/7", user: { login: "colleague" }, in_reply_to_id: null }), stderr: "" };
+            const asks = args[1].endsWith("/requested_reviewers");
+            order.push(asks ? `ask ${JSON.parse(opts.input).reviewers.join(",")}` : "reply");
+            return asks && askCode ? { code: askCode, stdout: "", stderr: "HTTP 422" } : { code: 0, stdout: "{}", stderr: "" };
+          },
+        });
+        try {
+          f.agent.onSnapshot(f.snapshot);
+          await until(() => only(f).some((i) => i.state === "needsYou"));
+          const item = only(f)[0];
+          assert.strictEqual(actionLabel(item), "Push & reply");
+          nfsA.mkdirSync(item.worktree, { recursive: true });
+          assert.deepStrictEqual(await f.agent.act({ type: "push", runId: item.runId }), { ok: true });
+          return { order, state: only(f)[0].state, headline: only(f)[0].headline, logged: readLog(f).map((l) => l.event).filter((e) => /^review-(not-)?asked$/.test(e)) };
+        } finally {
+          f.agent.stop();
+        }
+      };
+      assert.deepStrictEqual(await run({ after: { answeredChangeRequests: ["colleague"] } }), {
+        order: ["push", "reply", "ask colleague"],
+        state: "done",
+        headline: "Pushed 1 commit, answered 1 thread, asked colleague to review again",
+        logged: ["review-asked"],
+      });
+      // Another thread still waits for you: nobody is asked.
+      assert.deepStrictEqual(await run({ after: { hasUnaddressedComments: true } }), { order: ["push", "reply"], state: "done", headline: "Pushed 1 commit, answered 1 thread", logged: [] });
+      // GitHub refuses the request: the push stands, and the card says so.
+      const refused = await run({ after: { answeredChangeRequests: ["colleague"] }, askCode: 1 });
+      assert.deepStrictEqual([refused.state, refused.logged], ["done", ["review-not-asked"]]);
+      assert.match(refused.headline, /answered 1 thread; couldn't ask colleague to review again: /);
+    });
+
     // --- "Open in Claude": the card follows the session you continued -------------
     const followup = require(path.join(__dirname, "../dist/main/shared/agent-followup.js"));
     const realTranscript = nfsA.readFileSync(path.join(__dirname, "fixtures", "transcript-resumed-session.jsonl"), "utf8");
@@ -24400,6 +24504,51 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert.strictEqual((await f.agent.act({ type: "approveAgain", prId: "PR_GONE" })).ok, false);
       } finally {
         f.agent.stop();
+      }
+    });
+    await atest("agent: Ask for review again requests whom GitHub names now, and nothing once something waits for you", async () => {
+      const mine = (o = {}) => ({ ...reviewPr({ role: "author", requestedOfMe: false }), hasUnaddressedChangeRequest: true, answeredChangeRequests: ["anna"], ...o });
+      let fresh = mine();
+      let state = "OPEN";
+      let code = 0;
+      const posted = [];
+      const f = agentFixture({
+        pr: mine(),
+        script: keepWorking,
+        fetchPr: async () => ({ pr: fresh, state, viewer: "me" }),
+        gh: async (args, opts) => {
+          if (/requested_reviewers$/.test(args[1])) posted.push([args[1], JSON.parse(opts.input)]);
+          return { code, stdout: "{}", stderr: code ? "HTTP 422" : "" };
+        },
+      });
+      const ask = (prId = "PR_R") => f.agent.act({ type: "askReview", prId });
+      try {
+        f.agent.onSnapshot(f.snapshot);
+        fresh = mine({ answeredChangeRequests: undefined, hasUnaddressedComments: true });
+        assert.match((await ask()).error, /waits for you again/);
+        fresh = mine({ hasUnaddressedChangeRequest: false, answeredChangeRequests: undefined });
+        assert.deepStrictEqual(await ask(), { ok: true }, "asked already");
+        fresh = mine();
+        state = "MERGED";
+        assert.match((await ask()).error, /merged already/);
+        state = "OPEN";
+        assert.strictEqual((await ask("PR_GONE")).ok, false);
+        assert.deepStrictEqual(posted, [], "nothing went out on any of them");
+        fresh = mine({ answeredChangeRequests: ["anna", "ivan"] });
+        assert.deepStrictEqual(await ask(), { ok: true });
+        assert.deepStrictEqual(posted, [["repos/a/b/pulls/7/requested_reviewers", { reviewers: ["anna", "ivan"] }]]);
+        assert.strictEqual(readLog(f).find((l) => l.event === "review-asked").detail, "Asked anna, ivan to review again on your click");
+        code = 1;
+        assert.match((await ask()).error, /GitHub refused it/);
+      } finally {
+        f.agent.stop();
+      }
+      const other = agentFixture({ pr: mine({ roles: ["reviewer"] }), script: keepWorking, fetchPr: async () => ({ pr: mine(), state: "OPEN", viewer: "me" }) });
+      try {
+        other.agent.onSnapshot(other.snapshot);
+        assert.match((await other.agent.act({ type: "askReview", prId: "PR_R" })).error, /Only reviewers of your own PRs/);
+      } finally {
+        other.agent.stop();
       }
     });
     await atest("agent: Mark as read puts 👀 only on the approvals the card showed — new or edited ones since refuse the click; an old 👀 comes off first", async () => {

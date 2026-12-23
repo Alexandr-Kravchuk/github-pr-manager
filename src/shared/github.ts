@@ -725,10 +725,23 @@ export function mapPr(
       .map((n) => n.requestedReviewer?.login)
       .filter((login): login is string => Boolean(login)),
   );
-  const hasUnaddressedChangeRequest = pr.latestOpinionatedReviews.nodes.some(
+  const changeRequests = pr.latestOpinionatedReviews.nodes.filter(
     (r) =>
       r.state === "CHANGES_REQUESTED" && r.author != null && !pendingReviewers.has(r.author.login),
   );
+  const hasUnaddressedChangeRequest = changeRequests.length > 0;
+  // Each of them answered: only a new review request moves the ball back, and
+  // GitHub never makes one by itself.
+  const headNow = pr.commits.nodes[0]?.commit.oid ?? null;
+  const changeRequestsAnswered =
+    changeRequests.length > 0 &&
+    !hasUnaddressedComments &&
+    changeRequests.every(
+      (r) =>
+        r.author?.__typename === "User" &&
+        ((headNow != null && r.commit?.oid != null && r.commit.oid !== headNow) ||
+          (authorRepliedAt !== null && r.submittedAt !== null && authorRepliedAt > r.submittedAt)),
+    );
   const awaitingReview = pr.reviewRequests.totalCount > 0;
 
   // defaultBranchRef is null only on an empty repository; treat that as
@@ -945,6 +958,7 @@ export function mapPr(
     reviewers,
     awaitingReview,
     hasUnaddressedChangeRequest,
+    ...(changeRequestsAnswered ? { answeredChangeRequests: changeRequests.map((r) => r.author!.login) } : {}),
     hasUnaddressedComments,
     hasUnaddressedReviewFeedback,
     reviewFeedback,
