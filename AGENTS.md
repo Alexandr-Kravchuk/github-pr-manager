@@ -469,7 +469,14 @@ Three layers:
   refusal that says so) and the PR agent's nine: `agent-explain.ts` (the
   Board in plain words — each card's owner (you, the agent, others, nobody),
   what is happening, what is needed from you, what to read, every button with
-  what it does, and what comes next; `explainBoard` orders them) and
+  what it does, and what comes next; `explainBoard` orders them; with Jira set
+  up, Your-turn cards of one parent task (`parentGroupKeys`) that are equally
+  ready (`rankOf`) sit together under the task's heading, at the place of the
+  one waiting longest, and its cards at another readiness are only a "N more in
+  KEY" link (`yourTurn` blocks): a one-click move never sinks under a review
+  nobody started. The Board draws them as one flat keyed list, the frame slice
+  by slice, since a card moved into a nested group would remount and lose a
+  half-typed answer) and
   `agent-defaults.ts`
   (the Agent tab's defaults and bounds: off until switched on, then every
   scenario On — the settings the agent is run with day to day, so a fresh

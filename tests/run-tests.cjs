@@ -17164,6 +17164,34 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.ok(choice(offered, "Merge").act.runId);
     });
 
+    test("agent board: equally ready Your-turn cards of one parent task sit together, a readier one stays on top with a link", () => {
+      const asked = (id, min, o = {}) => xPr({ id, roles: ["reviewer"], requestedOfMe: true, createdAt: sAgo(min), updatedAt: sAgo(min), lastCommitPushedAt: sAgo(min), ...o });
+      const under = (issueKey) => ({ issueKey, parentKey: "ENG-10", parentSummary: "Addon layers", grandparentKey: null });
+      const prs = [
+        asked("old", 600, under("ENG-12")),
+        asked("other", 480, { issueKey: "ENG-20", parentKey: null }),
+        asked("noKey", 300, { issueKey: null, parentKey: null }),
+        asked("new", 180, under("ENG-13")),
+        xPr({ id: "ready", canBeMerged: true, awaitingReview: false, ...under("ENG-11") }),
+      ];
+      const board = (list, byTask) => ex.explainBoard(list, prs, xState([]), { today: sToday, byTask });
+      const shape = (b) => b.yourTurn.map((x) => [x.task?.label ?? null, x.cards.map((e) => e.prId), x.more && [x.more.count, x.more.prId]]);
+      const b = board(prs, true);
+      assert.deepStrictEqual(shape(b), [
+        [null, ["ready"], [2, "old"]],
+        ["ENG-10 · Addon layers", ["old", "new"], [1, "ready"]],
+        [null, ["other"], null],
+        [null, ["noKey"], null],
+      ]);
+      assert.deepStrictEqual(b.entries.map((e) => e.prId), ["ready", "old", "new", "other", "noKey"], "the entries follow the blocks");
+      // Without Jira the order is by readiness and wait alone.
+      const plain = board(prs, false);
+      assert.deepStrictEqual(plain.entries.map((e) => e.prId), ["ready", "old", "other", "noKey", "new"]);
+      assert.ok(plain.yourTurn.every((x) => !x.task && !x.more && x.cards.length === 1));
+      // A filter that leaves one card of the task leaves no heading and no link to a hidden card.
+      assert.deepStrictEqual(shape(board([prs[0], prs[1]], true)), [[null, ["old"], null], [null, ["other"], null]]);
+    });
+
     test("agent board words: Your turn first and readiest first, then the agent's, the others', done", () => {
       const prs = [
         xPr({ id: "R", roles: ["reviewer"], requestedOfMe: true }),
