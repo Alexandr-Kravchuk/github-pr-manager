@@ -55,11 +55,14 @@ function SideLine({ label, side }: { label: string; side: TaskSide }) {
 /**
  * A card's place: the card stretches to its row's height, but no further than a
  * card with two rows of pills, so one card beside two stacked ones isn't left
- * half empty. A card whose own content is taller keeps its full height. The cap
- * sits on the card, not on this flex item: a flex item's content minimum is
- * itself held to its max height, which cut such a card's title and last line.
+ * half empty. A card whose own content is taller keeps its full height: the
+ * minimum has to be on the card itself, which clips its overflow and so would
+ * shrink below its content, losing its title or its last line.
  */
 const CARD_SLOT = "grid min-w-0 flex-auto *:max-h-[10.5rem] *:min-h-min";
+
+/** A side's cards in a column: the places are capped like the cards, so spare height stays below them, not between them. */
+const CARD_COLUMN = "flex flex-1 flex-col gap-2.5 *:max-h-[10.5rem] *:min-h-min";
 
 /** Only a frame: a filled panel (`rounded-xl border-line`) under the cards is glass on glass in Glassmorphism, and washes them out. */
 function Block({
@@ -112,7 +115,7 @@ function Block({
               <div className="px-0.5">
                 <SideLine label={label} side={side} />
               </div>
-              <div className="flex flex-1 flex-col gap-2.5">{side.prs.map(slot)}</div>
+              <div className={CARD_COLUMN}>{side.prs.map(slot)}</div>
             </div>
           ))}
         </div>
