@@ -629,7 +629,11 @@ export interface ReviewFeedback {
   /** The review on GitHub. */
   url: string | null;
   submittedAt: string | null;
-  /** Its last edit — "Mark as read" marks only the version the card showed. */
+  /**
+   * When its text was last written: its last edit, or its submission
+   * (`reviewTextAt` in `github.ts`). "Mark as read" marks only the version the
+   * card showed.
+   */
   updatedAt: string | null;
   /** You put 👀 on it before its last edit: that 👀 counts for nothing, and is taken off before a new one. */
   ackBeforeEdit: boolean;

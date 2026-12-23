@@ -913,7 +913,9 @@ already has keeps the ledger's reason
   feedback" lists each approval's points and offers "Mark as read 👀"
   (`markFeedbackRead`, only the PR id over IPC: main reads the PR again and
   puts EYES only on what the card showed — the snapshot's `reviewFeedback`,
-  by review id and `updatedAt`; a review new or edited since refuses the
+  by review id and `updatedAt`, the time of its text: `lastEditedAt`, else
+  `submittedAt`, never GitHub's own `updatedAt` of the review, which moves
+  without an edit; a review new or edited since refuses the
   whole click and the Board reads the PR again, since the 👀 says "I read
   this"; your 👀 from before a review's last edit is taken off first
   (`ackBeforeEdit`), as GitHub doesn't give a reaction twice; logged as
