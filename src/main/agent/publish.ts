@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { ApproveHold } from "../../shared/agent-view";
-import { diffLinesOf, heldLabel, isUsableWrapperPath, planRequests, postedSteps, type DiffLines, readPlanLines, verdictConsented, type HeldWrite, type PublishContext, type PublishRequest, type PublishStep, type PublishSub } from "../../shared/agent-publish";
+import { diffLinesOf, heldLabel, signedBody, isUsableWrapperPath, planRequests, postedSteps, type DiffLines, readPlanLines, verdictConsented, type HeldWrite, type PublishContext, type PublishRequest, type PublishStep, type PublishSub } from "../../shared/agent-publish";
 import { launcherEnv } from "../../shared/claude-launch";
 import { PLAN_FILE, type CaptureRun } from "./capture";
 
@@ -186,7 +186,7 @@ function readDone(runDir: string): number {
 }
 
 /** `changed`: the plan is not the one you were shown (edited in the session since) — nothing was posted. */
-export type PublishOutcome = { ok: true; posted: number; total: number; consentHeld?: "APPROVE" | "REQUEST_CHANGES"; resultHeld?: ApproveHold; unboundHeld?: true } |{ ok: false; error: string; posted: number; total: number; changed?: boolean };
+export type PublishOutcome = { ok: true; posted: number; total: number; /** Writes your session already made on GitHub, not posted again (`alreadyOnGitHub`). */ skipped?: number; consentHeld?: "APPROVE" | "REQUEST_CHANGES"; resultHeld?: ApproveHold; unboundHeld?: true } |{ ok: false; error: string; posted: number; total: number; changed?: boolean };
 
 const THREAD_PR_QUERY =
   "query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread { isResolved pullRequest { number repository { nameWithOwner } } comments(first:1){ nodes{ url author{ login } } } } } }";
@@ -506,6 +506,75 @@ export async function threadIdsByFirstComment(prUrl: string, repo: string, numbe
   return out;
 }
 
+const THREAD_RESOLVED_QUERY = "query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread { isResolved } } }";
+
+/** A comment body as compared for "the same reply": line ends and surrounding space don't count. */
+export function sameReplyText(a: string, b: string): boolean {
+  const norm = (t: string) => t.replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").trim();
+  return norm(a) === norm(b);
+}
+
+interface PrComment {
+  id: number;
+  inReplyTo: number | null;
+  login: string;
+  body: string;
+}
+
+/**
+ * Whether a write of the plan is on GitHub already: you took the run's
+ * session over in Claude and replied or resolved there yourself, and the
+ * queued copy would post it twice. A reply is there when the thread already
+ * holds a reply by you with the same text (signed or not); a resolve when the
+ * thread is resolved. Anything that can't be read is not there — the write
+ * goes out as before. `comments` reads the PR's review comments once.
+ */
+async function alreadyOnGitHub(
+  s: PublishStep,
+  ctx: PublishContext,
+  viewer: string | null,
+  prUrl: string,
+  gh: GhRunner,
+  comments: () => Promise<PrComment[] | null>,
+): Promise<boolean> {
+  if (s.kind === "resolve") {
+    const r = await gh(["api", "graphql", "--input", "-", ...hostFlag(prUrl)], { input: JSON.stringify({ query: THREAD_RESOLVED_QUERY, variables: { id: s.threadId } }) });
+    if (r.code !== 0) return false;
+    return (json(r.stdout) as { data?: { node?: { isResolved?: unknown } } } | null)?.data?.node?.isResolved === true;
+  }
+  if (s.kind !== "reply" || !viewer) return false;
+  const all = await comments();
+  if (!all) return false;
+  const me = viewer.toLowerCase();
+  const target = all.find((c) => c.id === s.replyTo);
+  const root = ctx.replyRoots?.get(s.replyTo) ?? target?.inReplyTo ?? s.replyTo;
+  const signed = signedBody(s.body, ctx.signature);
+  return all.some(
+    (c) => c.inReplyTo === root && c.login.toLowerCase() === me && (sameReplyText(c.body, s.body) || sameReplyText(c.body, signed)),
+  );
+}
+
+async function readPrComments(prUrl: string, repo: string, number: number, gh: GhRunner): Promise<PrComment[] | null> {
+  const r = await gh(
+    ["api", `repos/${repo}/pulls/${number}/comments?per_page=100`, "--paginate", "--jq", ".[] | {id, in_reply_to_id, login: .user.login, body}", ...hostFlag(prUrl)],
+    {},
+  );
+  if (r.code !== 0) return null;
+  const out: PrComment[] = [];
+  for (const line of r.stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const c = json(line) as { id?: unknown; in_reply_to_id?: unknown; login?: unknown; body?: unknown } | null;
+    if (!c || typeof c.id !== "number") return null;
+    out.push({
+      id: c.id,
+      inReplyTo: typeof c.in_reply_to_id === "number" ? c.in_reply_to_id : null,
+      login: typeof c.login === "string" ? c.login : "",
+      body: typeof c.body === "string" ? c.body : "",
+    });
+  }
+  return out;
+}
+
 /**
  * Posts a run's plan: every write in order, the count of those that landed
  * kept on disk after each one. Called again after a failure, it starts at the
@@ -567,10 +636,23 @@ export async function publishPlan(
     const rooted = { ...ctx, replyRoots };
     requests = [...planRequests(steps, rooted), ...planRequests(extra, rooted)];
   }
+  // The steps behind the requests, one for one: what a session you took over may have done itself.
+  const posted = [...postedSteps(steps, ctx), ...postedSteps(extra, ctx)];
+  const ghCtx = replyRoots.size > 0 ? { ...ctx, replyRoots } : ctx;
+  let commentsRead: Promise<PrComment[] | null> | null = null;
+  const comments = () => (commentsRead ??= readPrComments(prUrl, ctx.repo, ctx.number, gh));
+  let skipped = 0;
   for (let i = done; i < requests.length; i++) {
     const req = requests[i];
     const revoked = revokedVerdict(req);
     if (revoked) return { ok: false, error: "Automatic " + revoked + " was turned off in Settings while publishing. Publish the rest yourself.", posted: done, total: requests.length };
+    const step = posted[i];
+    if (step && (await alreadyOnGitHub(step, ghCtx, targets.viewer, prUrl, gh, comments))) {
+      skipped++;
+      done = i + 1;
+      fs.writeFileSync(path.join(runDir, PROGRESS_FILE), JSON.stringify({ done }));
+      continue;
+    }
     const r = await gh(ghApiArgs(req, prUrl), { input: JSON.stringify(req.body) });
     if (r.code !== 0) return { ok: false, error: `${req.label}: ${ghError(r)}`, posted: done, total: requests.length };
     done = i + 1;
@@ -579,5 +661,5 @@ export async function publishPlan(
   const consentHeld = requests.find((r) => r.consentHeld)?.consentHeld;
   const resultHeld = requests.find((r) => r.resultHeld)?.resultHeld;
   const unboundHeld = requests.some((r) => r.unboundHeld);
-  return { ok: true, posted: done, total: requests.length, ...(consentHeld ? { consentHeld } : {}), ...(resultHeld ? { resultHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
+  return { ok: true, posted: done, total: requests.length, ...(skipped > 0 ? { skipped } : {}), ...(consentHeld ? { consentHeld } : {}), ...(resultHeld ? { resultHeld } : {}), ...(unboundHeld ? { unboundHeld: true as const } : {}) };
 }

@@ -31,6 +31,14 @@ import { groupLabel, parentGroupKeys } from "./pr-group";
 import type { AgentAction, AgentItem, AgentState, PullRequest } from "./types";
 
 /** Whose move it is: yours, the agent's, someone else's (the author, reviewers), or nobody's. */
+/**
+ * What the Board says under "Your session … holds this PR": the session is
+ * yours once you write to it, so the agent's limits are gone there
+ * (`TAKEOVER_RULE` in `main/agent/index.ts`) — finish it there, or archive it.
+ */
+export const SESSION_HELD_HINT =
+  "Write to it and it follows your own rules: it can push, reply, resolve threads and re-request review itself — what it already did, the app won't post again. Archive it once you are done, and the agent takes the PR again.";
+
 export type BoardOwner = "you" | "agent" | "others" | "done";
 
 export interface BoardChoice {

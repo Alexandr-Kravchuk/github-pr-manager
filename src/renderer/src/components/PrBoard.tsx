@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 // Node-free (see AGENTS.md): the Board in plain words, the queue, the summary line.
-import { autoStartIn, explainBoard, type BoardChoice, type BoardEntry, type BoardOwner, type YourTurnBlock } from "../../../shared/agent-explain";
+import { autoStartIn, explainBoard, SESSION_HELD_HINT, type BoardChoice, type BoardEntry, type BoardOwner, type YourTurnBlock } from "../../../shared/agent-explain";
 import { agentSummary, dollars, queueOrder, refreshesAfter, todayKey, type QueueBlock } from "../../../shared/agent-view";
 import { SETTING_FOCUS_KEY } from "../setting-focus";
 import type { AgentBoundKey } from "../../../shared/agent-defaults";
@@ -704,6 +704,7 @@ function SessionHeld({ e, run, notice }: { e: BoardEntry; run: Run; notice: stri
       <p className="text-sm text-fg">
         {e.heldBySession}. Your session {session ? <span className="font-semibold">“{session.name}”</span> : "in Claude"} holds this PR, so the agent waits.
       </p>
+      <p className="text-xs text-fg-muted">{SESSION_HELD_HINT}</p>
       <div className="flex flex-wrap items-center gap-2">
         {e.choices.map((c) => (
           <ChoiceButton key={c.label} choice={c} item={e.item} pr={e.pr} run={run} big />
