@@ -892,8 +892,9 @@ already has keeps the ledger's reason
   keeps "Changes requested" there, and "Let the agent fix it" only found
   nothing to fix, run after run (github-pr-manager#134). "Push & reply" makes
   that request by itself once its replies are out (`askAfterPush`, by the same
-  rule on a fresh read; best effort, the button stays for a failure and for
-  your own pushes). Red CI, a conflict or
+  rule on a fresh read, only to reviewers in whose threads it answered; best
+  effort, the button stays for the rest). The plan starts no comments drive on
+  such a PR (`plannedDriveReasons`); a run you ask for still may. Red CI, a conflict or
   a bot's change request keeps the fix card.
   Your PR approved with feedback in the approval's text
   (`hasUnaddressedReviewFeedback`, which keeps `canBeMerged` false until you

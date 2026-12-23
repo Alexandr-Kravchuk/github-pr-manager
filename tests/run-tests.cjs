@@ -2512,6 +2512,7 @@ test("mapPr: a change request is answered by a new head or a later reply, with n
     ).answeredChangeRequests;
   const mine = thread("auth", "2026-07-07T11:00:00Z");
   assert.deepStrictEqual(answered([review()], [mine]), ["anna"], "pushed and replied");
+  assert.deepStrictEqual(answered([review()], []), ["anna"], "a push alone");
   assert.deepStrictEqual(answered([review()], [mine], old), ["anna"], "a reply alone");
   assert.strictEqual(answered([review()], [], old), undefined, "nothing since the review");
   assert.strictEqual(answered([review()], [mine, thread("anna", at)]), undefined, "a thread still waits for the author");
@@ -18064,7 +18065,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     test("agent board words: answered change requests offer Ask for review again, not another fix run (github-pr-manager#134)", () => {
       const pr = xPr({ awaitingReview: false, hasUnaddressedChangeRequest: true, answeredChangeRequests: ["anna"], reviewers: [{ login: "anna", reviewState: "changes_requested" }] });
       assert.deepStrictEqual(where(stage(pr)), ["mine", "you", "askReview", "Ask for review again", false]);
-      assert.strictEqual(view.stageLine(stage(pr), pr), "Change request answered — ask anna to review again");
+      assert.strictEqual(view.stageLine(stage(pr), pr), "New commits or replies since the change request — ask anna to review again");
       const e = xOne(pr);
       assert.deepStrictEqual(e.choices.map((c) => [c.label, c.act?.type ?? null, Boolean(c.primary)]), [
         ["Ask for review again", "askReview", true],
@@ -18072,6 +18073,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["Open on GitHub", null, false],
       ]);
       assert.deepStrictEqual(xOne(pr, [], { enabled: false }).choices.map((c) => c.label), ["Ask for review again", "Open on GitHub"]);
+      const held = xOne(pr, [], { ownSession: [pr.id] });
+      assert.deepStrictEqual(held.choices.map((c) => [c.label, Boolean(c.primary)]), [["Open your Claude session", true], ["Ask for review again", false], ["Open on GitHub", false]]);
+      const uncloned = choice(xOne(pr, [], { noCheckout: [pr.id] }), "Clone and check again");
+      assert.deepStrictEqual([uncloned.act.type, uncloned.act.clone], ["enqueue", true]);
       // Unanswered, or something else is broken: the fix card.
       for (const o of [{ answeredChangeRequests: undefined }, { ciState: "failure" }, { hasConflicts: true }, { hasUnaddressedComments: true }])
         assert.strictEqual(stage({ ...pr, ...o }).action.kind, "fixYourself", JSON.stringify(o));
@@ -21696,6 +21701,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       });
       // Another thread still waits for you: nobody is asked.
       assert.deepStrictEqual(await run({ after: { hasUnaddressedComments: true } }), { order: ["push", "reply"], state: "done", headline: "Pushed 1 commit, answered 1 thread", logged: [] });
+      // A change request the run didn't answer is left to your click.
+      assert.deepStrictEqual((await run({ after: { answeredChangeRequests: ["colleague", "ivan"] } })).order, ["push", "reply", "ask colleague"]);
+      assert.deepStrictEqual((await run({ after: { answeredChangeRequests: ["ivan"] } })).order, ["push", "reply"]);
       // GitHub refuses the request: the push stands, and the card says so.
       const refused = await run({ after: { answeredChangeRequests: ["colleague"] }, askCode: 1 });
       assert.deepStrictEqual([refused.state, refused.logged], ["done", ["review-not-asked"]]);
@@ -24505,6 +24513,17 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       } finally {
         f.agent.stop();
       }
+    });
+    test("agent policy: answered change requests start no comments drive by themselves; red CI still does, and a run you ask for works on them", () => {
+      const s = agentOn({ scenarios: { driveComments: { mode: "on" }, driveCi: { mode: "on" }, selfReview: { mode: "off" } } });
+      const mine = (o = {}) => ({ ...reviewPr({ role: "author", requestedOfMe: false }), hasUnaddressedChangeRequest: true, reviewDecision: "CHANGES_REQUESTED", canBeMerged: false, ...o });
+      const reasons = (pr) => policy.planJobs([pr], s, noSessions).jobs.map((j) => j.reasons);
+      assert.deepStrictEqual(reasons(mine()), [["comments"]]);
+      const answered = mine({ answeredChangeRequests: ["anna"] });
+      assert.deepStrictEqual(reasons(answered), []);
+      assert.ok([...policy.planJobs([answered], s, noSessions).idle.values()].join().includes("ask anna to review again"), `the reason says what is missing: ${[...policy.planJobs([answered], s, noSessions).idle.values()]}`);
+      assert.deepStrictEqual(reasons(mine({ answeredChangeRequests: ["anna"], ciState: "failure" })), [["ci"]]);
+      assert.deepStrictEqual(policy.askedDriveReasons(answered, s), ["comments"]);
     });
     await atest("agent: Ask for review again requests whom GitHub names now, and nothing once something waits for you", async () => {
       const mine = (o = {}) => ({ ...reviewPr({ role: "author", requestedOfMe: false }), hasUnaddressedChangeRequest: true, answeredChangeRequests: ["anna"], ...o });

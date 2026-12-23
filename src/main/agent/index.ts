@@ -1776,16 +1776,29 @@ export function createAgent(deps: AgentDeps): Agent {
   }
 
   /**
-   * After a drive's fixes and answers went out: the reviewers whose change
-   * requests they answered are asked to look again. Returns the words for the
-   * card, "" when nobody is to be asked (a thread still waits for you, red CI,
-   * a conflict). Best effort: the push stands whatever happens here, and the
+   * After a drive's fixes and answers went out: the reviewers in whose threads
+   * it answered are asked to look again. Not one whose change request the run
+   * didn't answer — a new head alone doesn't say it was addressed, so that one
+   * is left to your click. Returns the words for the card, "" when nobody is
+   * to be asked (a thread still waits for you, red CI, a conflict). Best effort: the push stands whatever happens here, and the
    * card then offers "Ask for review again".
    */
-  async function askAfterPush(item: AgentItemRecord): Promise<string> {
+  async function askAfterPush(item: AgentItemRecord, replyTo: readonly number[]): Promise<string> {
     const read = await fresh(item, snapshotPr(item.prId)?.roles ?? ["author"]);
     if (!read.ok || read.fresh.state !== "OPEN") return "";
-    const logins = reviewersToAskAgain(read.fresh.pr);
+    const candidates = reviewersToAskAgain(read.fresh.pr);
+    if (candidates.length === 0) return "";
+    const answered = new Set<string>();
+    for (const id of new Set(replyTo)) {
+      const r = await gh(["api", `repos/${item.repo}/pulls/comments/${id}`, ...hostFlag(item.url)]).catch(() => null);
+      try {
+        const login = r?.code === 0 ? (JSON.parse(r.stdout) as { user?: { login?: string } | null }).user?.login : undefined;
+        if (login) answered.add(login.toLowerCase());
+      } catch {
+        // Unreadable: that reviewer is left to your click.
+      }
+    }
+    const logins = candidates.filter((l) => answered.has(l.toLowerCase()));
     if (logins.length === 0) return "";
     const who = logins.join(", ");
     const error = await requestReview(read.fresh.pr, logins, "after the push").catch((e: Error) => e.message);
@@ -3843,7 +3856,7 @@ export function createAgent(deps: AgentDeps): Agent {
         return { ok: true };
       }
       headline += `, answered ${out.total} thread${out.total === 1 ? "" : "s"}`;
-      headline += await askAfterPush(item);
+      headline += await askAfterPush(item, item.plan.replies.map((r) => r.replyTo));
     }
     item.state = "done";
     item.headline = headline;

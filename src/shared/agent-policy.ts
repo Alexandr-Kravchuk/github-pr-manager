@@ -1,5 +1,5 @@
 import { brokenLayerBelow, STACK_REBASE_HINT } from "./agent-stack";
-import { localClock, MERGE_HOLDS, OWN_SESSION_WHY, SETTLING_WHY } from "./agent-view";
+import { localClock, MERGE_HOLDS, OWN_SESSION_WHY, reviewersToAskAgain, SETTLING_WHY } from "./agent-view";
 import type { AgentRunKind, AgentScenario, AgentSettings, PullRequest } from "./types";
 
 export type { AgentScenario };
@@ -275,6 +275,16 @@ export function driveReasons(pr: PullRequest, s: AgentSettings): DriveReason[] {
 }
 
 /**
+ * What the plan drives your PR for by itself: change requests that were all
+ * answered are no work — only the review request is missing, which the Board
+ * offers — or each new head would start a run with nothing to fix, over that card.
+ */
+function plannedDriveReasons(pr: PullRequest, s: AgentSettings): DriveReason[] {
+  const out = driveReasons(pr, s);
+  return pr.answeredChangeRequests?.length ? out.filter((r) => r !== "comments") : out;
+}
+
+/**
  * What a run you ask for on your PR works on — a button, Run again, a run the
  * app's closing cut short: what the plan would drive it for now, and with
  * nothing of that a self-review. An approval's feedback only with
@@ -410,7 +420,7 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
         continue;
       }
       // Your own PRs: driven to green when something is wrong, a Merge button once they're ready.
-      const reasons = driveReasons(pr, s);
+      const reasons = plannedDriveReasons(pr, s);
       if (reasons.length > 0) {
         if (pr.isDraft) {
           skip("Yours — a draft; the agent drives it once it is ready for review");
@@ -431,7 +441,7 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
         }
         // In a stack, the lowest broken layer first: what breaks a layer usually
         // comes from below, and a fix there rebases this one anyway.
-        const below = brokenLayerBelow(pr, prs, (p) => p.roles.includes("author") && !p.isDraft && (p.hasConflicts || driveReasons(p, s).length > 0));
+        const below = brokenLayerBelow(pr, prs, (p) => p.roles.includes("author") && !p.isDraft && (p.hasConflicts || plannedDriveReasons(p, s).length > 0));
         if (below) {
           skip(`Yours — #${below.number} below it in the stack comes first`);
           continue;
@@ -473,7 +483,8 @@ export function planJobs(prs: readonly PullRequest[], s: AgentSettings, ctx: Pla
           });
           continue;
         }
-        const why = `${blocker.charAt(0).toLowerCase()}${blocker.slice(1)}`;
+        const toAsk = reviewersToAskAgain(pr);
+        const why = toAsk.length > 0 ? `ask ${toAsk.join(", ")} to review again` : `${blocker.charAt(0).toLowerCase()}${blocker.slice(1)}`;
         skip(noSelf === "self-reviewed at this head" ? `Yours — self-reviewed; ${why}` : `Yours — ${why}`);
         continue;
       }

@@ -781,7 +781,7 @@ export function explainCard(card: StageCard, lane: "mine" | "review", state: Age
       }
       case "askReview": {
         const who = pr ? reviewersToAskAgain(pr).join(", ") : "the reviewer";
-        now = `You answered the changes ${who} asked for, but no new review is requested.`;
+        now = `There are new commits or replies of yours since ${who} asked for changes, but no new review is requested.`;
         ask = `Ask ${who} to review again.`;
         choices = [
           ...(sessionOnIt ? [toSession] : []),

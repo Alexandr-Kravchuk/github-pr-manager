@@ -1204,7 +1204,7 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
       if (pr.hasUnaddressedReviewFeedback) parts.push("Approval feedback to read");
       return parts.join(" · ");
     }
-    if (kind === "askReview") return `Change request answered — ask ${reviewersToAskAgain(pr).join(", ")} to review again`;
+    if (kind === "askReview") return `New commits or replies since the change request — ask ${reviewersToAskAgain(pr).join(", ")} to review again`;
     if (kind === "feedback") {
       const points = (pr.reviewFeedback ?? []).reduce((n, f) => n + f.points.length, 0);
       const who = feedbackFrom(pr);
