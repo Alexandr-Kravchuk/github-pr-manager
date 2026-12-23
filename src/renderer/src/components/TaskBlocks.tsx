@@ -52,6 +52,13 @@ function SideLine({ label, side }: { label: string; side: TaskSide }) {
   );
 }
 
+/**
+ * A card's place: it stretches to its row's height, but no further than a card
+ * with two rows of pills, so one card beside two stacked ones isn't left half
+ * empty. `min-h-fit` wins over the cap for a card whose own content is taller.
+ */
+const CARD_SLOT = "grid min-w-0 flex-auto max-h-[10.5rem] min-h-fit";
+
 /** Only a frame: a filled panel (`rounded-xl border-line`) under the cards is glass on glass in Glassmorphism, and washes them out. */
 function Block({
   block,
@@ -69,6 +76,11 @@ function Block({
   const paired = changes.prs.length > 0 && tests.prs.length > 0;
   const cards = [...changes.prs, ...tests.prs];
   const jiraUrl = jiraBrowseUrl(jiraBaseUrl, block.key);
+  const slot = (pr: PullRequest) => (
+    <div key={pr.id} className={CARD_SLOT}>
+      {renderCard(pr)}
+    </div>
+  );
   const wide = only ? "col-span-full" : cards.length > 1 ? "md:col-span-2" : "";
   return (
     <section
@@ -98,7 +110,7 @@ function Block({
               <div className="px-0.5">
                 <SideLine label={label} side={side} />
               </div>
-              <div className="grid flex-1 gap-2.5">{side.prs.map(renderCard)}</div>
+              <div className="flex flex-1 flex-col gap-2.5">{side.prs.map(slot)}</div>
             </div>
           ))}
         </div>
@@ -109,7 +121,7 @@ function Block({
             <SideLine label="Tests" side={tests} />
           </div>
           <div className={cn("grid flex-1 gap-2.5", cards.length > 1 && "md:grid-cols-2", only && cards.length > 2 && "2xl:grid-cols-3")}>
-            {cards.map(renderCard)}
+            {cards.map(slot)}
           </div>
         </>
       )}
