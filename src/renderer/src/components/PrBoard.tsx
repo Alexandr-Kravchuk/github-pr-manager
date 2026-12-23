@@ -149,6 +149,7 @@ export function PrBoard({
         onClearFilters={onClearFilters}
         notice={notice && !yours.some((e) => e.prId === notice.prId) ? notice.text : null}
         run={run}
+        showRuns={!split}
       />
 
       <div className={cn(split && "grid grid-cols-[minmax(0,1fr)_34rem] items-start gap-6")}>
@@ -372,6 +373,7 @@ function Overview({
   onClearFilters,
   notice,
   run,
+  showRuns,
 }: {
   state: AgentState;
   yours: number;
@@ -383,6 +385,8 @@ function Overview({
   onClearFilters?: () => void;
   notice: string | null;
   run: Run;
+  /** List the working runs here: off in two columns, where "The agent is on it" is already at the top beside Your turn. */
+  showRuns: boolean;
 }) {
   const sum = agentSummary(state);
   const working = agent.filter((e) => e.item?.state === "working").length;
@@ -412,7 +416,7 @@ function Overview({
           </button>
         )}
       </div>
-      <LiveRuns agent={agent} />
+      {showRuns && <LiveRuns agent={agent} />}
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-fg-subtle">
         {!state.enabled ? (
           <span>The agent is off — the Board still shows whose move each PR is; switch it on in Settings › Agent.</span>
@@ -844,7 +848,7 @@ function scrollToRun(e: BoardEntry): void {
 }
 
 /**
- * The runs that work right now, inside the summary panel: the panel is the top
+ * The runs that work right now, inside the summary panel of the one-column Board: the panel is the top
  * of the Board, so what the agent is doing shows without scrolling past every
  * Your-turn card. The title scrolls to the PR's row in "The agent is on it".
  */
@@ -941,7 +945,9 @@ function StatusRow({ e, state, first, run, onOpen, compact = false }: { e: Board
         : "Done";
   // The row's own extras: watch a run, move one up the line.
   const extra: BoardChoice[] = [];
-  if (item?.state === "working" && state.headerChip) extra.push({ label: "Watch", does: "The plan, the log, and a note to the agent.", act: undefined });
+  const canWatch = item?.state === "working" && state.headerChip;
+  // In the two-column Board this row is the run's only one, so Watch stays on it rather than behind More.
+  if (canWatch && !compact) extra.push({ label: "Watch", does: "The plan, the log, and a note to the agent.", act: undefined });
   const choices = [...extra, ...e.choices];
   // Before the card's last choice, "Don't run it".
   if (item?.state === "queued" && first && first !== item.runId) choices.splice(-1, 0, { label: "Run it next", does: "Puts it at the front of the line.", act: { type: "moveQueued", runId: item.runId, before: first } });
@@ -972,6 +978,11 @@ function StatusRow({ e, state, first, run, onOpen, compact = false }: { e: Board
       <div className={cn("mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-fg-muted", compact ? "pl-5" : "pl-[8.25rem] max-sm:pl-5")}>
         <span className="min-w-0">{e.now}</span>
         <RunProgress e={e} />
+        {canWatch && compact && (
+          <button type="button" className={cn(BTN, "ml-auto")} onClick={() => openCompanion(item.runId)} title="The plan, the log, and a note to the agent.">
+            Watch
+          </button>
+        )}
       </div>
       {more && (
         <div className={cn("mt-2 space-y-2", compact ? "pl-5" : "pl-[8.25rem] max-sm:pl-5")}>
