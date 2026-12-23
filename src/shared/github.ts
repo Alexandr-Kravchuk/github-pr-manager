@@ -732,14 +732,23 @@ export function mapPr(
   const hasUnaddressedChangeRequest = changeRequests.length > 0;
   // Each of them answered: only a new review request moves the ball back, and
   // GitHub never makes one by itself.
-  const headNow = pr.commits.nodes[0]?.commit.oid ?? null;
+  const headCommit = pr.commits.nodes[0]?.commit;
+  const headNow = headCommit?.oid ?? null;
+  // The new head must also be newer than the review: one pushed while the
+  // reviewer was still writing answers nothing (like `myReReviewDue`).
+  const headPushedAt = headCommit?.pushedDate ?? headCommit?.committedDate ?? null;
   const changeRequestsAnswered =
     changeRequests.length > 0 &&
     !hasUnaddressedComments &&
     changeRequests.every(
       (r) =>
         r.author?.__typename === "User" &&
-        ((headNow != null && r.commit?.oid != null && r.commit.oid !== headNow) ||
+        ((headNow != null &&
+          r.commit?.oid != null &&
+          r.commit.oid !== headNow &&
+          headPushedAt != null &&
+          r.submittedAt != null &&
+          headPushedAt > r.submittedAt) ||
           (authorRepliedAt !== null && r.submittedAt !== null && authorRepliedAt > r.submittedAt)),
     );
   const awaitingReview = pr.reviewRequests.totalCount > 0;

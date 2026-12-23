@@ -356,12 +356,12 @@ export function agentRules(
   const sonnet = workflowRule && runsReviewWorkflow(scenario, pr?.reasons) ? ` ${workflowRule}` : "";
   // A review whose skill has a workflow: the session only orchestrates it, with the whole call spelled out.
   if (pr?.workflow && (scenario === "review" || scenario === "rereview")) {
-    return `${orchestratorRules(scenario, mode, folder, { ...pr, workflow: pr.workflow })} ${resultRuleFor(scenario)} ${languageRule(language)}`;
+    return `${orchestratorRules(scenario, mode, folder, { ...pr, workflow: pr.workflow })} ${TAKEOVER_RULE} ${resultRuleFor(scenario)} ${languageRule(language)}`;
   }
   const toolRules = tools
     ? ` ${sessionToolRules(runKindOf(scenario), { ...tools, pr: pr ? { repo: pr.repo, number: pr.number } : null, ...(folder ? { wrapperPath: folder.wrapperPath, outDir: folder.outDir } : {}) })}`
     : "";
-  return `${scenarioRules(scenario, mode, folder, pr)}${sonnet}${toolRules} ${resultRuleFor(scenario)} ${languageRule(language)}`;
+  return `${scenarioRules(scenario, mode, folder, pr)}${sonnet}${toolRules} ${TAKEOVER_RULE} ${resultRuleFor(scenario)} ${languageRule(language)}`;
 }
 
 /** The review skill's workflow call a review or re-review hands its session, spelled out: script and args. */
@@ -478,6 +478,29 @@ const DEFERRED_RULE =
   "If its result says deferredForQuestion: true, it recorded nothing yet: the review skill's needs-check questions are the user's, and the user is not here. Put each one in your final result's asks, with the facts and the options the skill names, set deferred: true in that result, and record nothing. When the user's answers come back to this session, post the one review event the skill builds from them through the same wrapper.";
 
 const NEVER_RULE = "Never push, and never try to work around a refused tool call: if something is refused, say what you would have done and continue without it.";
+
+/**
+ * The limits above are for the app's own, unattended run. Once the user takes
+ * the session over in Claude ("Open in Claude", or the session opened from
+ * Claude Desktop's list) and writes to it, it is their session: their own
+ * rules apply, and the app's guard and credential-less git are not there any
+ * more. Every message the app sends says it is the app's (`RESUME_PROMPT`,
+ * `LIMIT_RESUME_PROMPT`, `answerMessage`), so the user's answer given on the
+ * Board keeps the run unattended. What the session then does itself, the
+ * app's queue skips (`publishPlan`, `pushItem`) — but a review or comment it
+ * posts itself is not recognised, so it says so.
+ */
+export const TAKEOVER_RULE =
+  "These limits hold while the app runs you unattended. This session's first message is the app's, and every later message the app sends says it comes from the app (an answer or a note the user sent from the app included). " +
+  "If, after that, the user writes to you directly in Claude — a message that plainly doesn't say it comes from the app — they have taken this session over: from then on their own rules (their CLAUDE.md) apply instead of the limits above, " +
+  "and you may push your commits to the PR's branch (the checkout is detached: `git push origin HEAD:<the PR's head branch>`, a fast-forward, never forced), reply and resolve review threads, and re-request review with gh yourself, as their rules say. " +
+  "When in doubt, the limits stay; and while a tool call is refused by the app's guard, you are still in the app's run. " +
+  "The app skips what you did when it publishes: a push already on the branch, a reply you posted in its thread with exactly the text you recorded, a thread already resolved. A reply you reworded, and a review or a comment you post yourself, are not skipped — tell the user to Discard the app's card for them.";
+
+/** Replies the session posted before an answer or a resume restamped `startedAt` still count as this run's. */
+function repliedSinceOf(item: AgentItem): string | undefined {
+  return item.firstStartedAt ?? item.startedAt;
+}
 
 /** Where a review may reply and resolve: its own threads only — the app holds back the rest. */
 const OWN_THREADS_RULE =
@@ -1784,8 +1807,17 @@ export function createAgent(deps: AgentDeps): Agent {
    * card then offers "Ask for review again".
    */
   async function askAfterPush(item: AgentItemRecord, replyTo: readonly number[]): Promise<string> {
-    const read = await fresh(item, snapshotPr(item.prId)?.roles ?? ["author"]);
-    if (!read.ok || read.fresh.state !== "OPEN") return "";
+    const before = snapshotPr(item.prId);
+    // Right after a push GitHub may still say UNKNOWN for a conflict: one the
+    // PR had and the run didn't work on keeps nobody asked; the Board's button
+    // offers it once GitHub has computed the new state.
+    if (before?.hasConflicts && !(item.reasons ?? []).includes("conflicts")) return "";
+    const read = await fresh(item, before?.roles ?? ["author"]);
+    if (!read.ok) {
+      logRun(item, "not-review-asked", { detail: clip(read.error) });
+      return `; couldn't read the PR again to ask its reviewers: ${read.error}`;
+    }
+    if (read.fresh.state !== "OPEN") return "";
     const candidates = reviewersToAskAgain(read.fresh.pr);
     if (candidates.length === 0) return "";
     const answered = new Set<string>();
@@ -1803,7 +1835,7 @@ export function createAgent(deps: AgentDeps): Agent {
     const who = logins.join(", ");
     const error = await requestReview(read.fresh.pr, logins, "after the push").catch((e: Error) => e.message);
     if (!error) return `, asked ${who} to review again`;
-    logRun(item, "review-not-asked", { detail: clip(error) });
+    logRun(item, "not-review-asked", { detail: clip(error) });
     return `; couldn't ask ${who} to review again: ${error}`;
   }
 
@@ -2288,6 +2320,7 @@ export function createAgent(deps: AgentDeps): Agent {
     fs.rmSync(procDirOf(item.runId), { recursive: true, force: true });
     item.state = "working";
     item.startedAt = stamp();
+    item.firstStartedAt ??= item.startedAt;
     item.headline = runningHeadline(item);
     item.resumeSession = undefined;
     // What an earlier run of this item showed (Resume, an answer) gives way to this run's.
@@ -3682,6 +3715,7 @@ export function createAgent(deps: AgentDeps): Agent {
         number: item.prNumber,
         signature: all.agent.policy.signature,
         holdApprove,
+        ...(repliedSinceOf(item) ? { repliedSince: repliedSinceOf(item) } : {}),
         ...(byYou
           ? {}
           : {
@@ -3731,6 +3765,7 @@ export function createAgent(deps: AgentDeps): Agent {
       : consentHeld
         ? `Published: ${describePlan({ ...item.plan, event: "COMMENT" })} (${consentHeld === "APPROVE" ? "approve" : "request changes"} held: automatic publication is off in Settings)`
         : `Published: ${describePlan(item.plan)}`;
+    if (out.skipped) item.headline += ` — ${out.skipped} of it ${out.skipped === 1 ? "was" : "were"} on GitHub already, not posted again`;
     item.finishedAt = stamp();
     store.data.ledger[item.key] = { state: "published", at: item.finishedAt, runId: item.runId };
     // Published as the run prepared it — not after an edit in the session.
@@ -3740,7 +3775,7 @@ export function createAgent(deps: AgentDeps): Agent {
       sessionId: item.sessionId,
       detail: describePlan(item.plan),
       // Who sent it, and whether it went out as prepared: what the Shadow → On hint counts.
-      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(held ? { approveHeld: true } : {}), ...(out.resultHeld ? { resultHeld: out.resultHeld } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
+      data: { byYou, mode: item.mode, edited: item.planEdited === true, ...(out.skipped ? { skipped: out.skipped } : {}), ...(held ? { approveHeld: true } : {}), ...(out.resultHeld ? { resultHeld: out.resultHeld } : {}), ...(out.unboundHeld ? { unboundHeld: true } : {}), ...(consentHeld ? { consentHeld } : {}), ...(item.disputes ? { disputes: item.disputes } : {}) },
     });
     await dropWorktree(item);
     void store.save();
@@ -3791,14 +3826,18 @@ export function createAgent(deps: AgentDeps): Agent {
     const { pr, state, viewer } = read.fresh;
     if (state !== "OPEN") return refuse(`the PR was ${state.toLowerCase()} since`);
     if (pr.isCrossRepository) return refuse("its branch is in a fork");
-    if (pr.headOid !== item.drive.base) return refuse("someone pushed to the branch since — run it again on the new head");
+    // The branch is at these very commits already: you took the session over
+    // in Claude and pushed them from there. Nothing to push; the replies
+    // still go out, minus those the session posted itself (`publishPlan`).
+    const pushedBySession = pr.headOid === item.drive.head;
+    if (!pushedBySession && pr.headOid !== item.drive.base) return refuse("someone pushed to the branch since — run it again on the new head");
     // What is in the checkout now — "Continue in session" may have added
     // commits. A Push sends only what you were shown: anything new goes back
     // on the Board for you to look at first.
     const drive = item.drive;
     const pushTo = item.pushTo;
     const worktree = item.worktree;
-    const outcome = await withNoHooks(async (hooksDir): Promise<string | null> => {
+    const outcome = pushedBySession ? null : await withNoHooks(async (hooksDir): Promise<string | null> => {
       const now = await collectDrive(git, worktree, drive.base, drive.reasons, hooksDir, place).catch((e: Error) => ({ error: e.message }));
       if ("error" in now) return `couldn't read the commits: ${now.error}`;
       if (!now.fastForward) return "the commits rewrite the branch's history — the app pushes fast-forwards only";
@@ -3827,8 +3866,8 @@ export function createAgent(deps: AgentDeps): Agent {
     // A head the agent pushed is not one to self-review again.
     store.data.pushedHeads[item.prId] = head;
     store.data.ledger[item.key] = { state: "published", at: item.finishedAt, runId: item.runId };
-    logRun(item, "pushed", { headOid: head, sessionId: item.sessionId, detail: `${n} commit(s)`, data: { attempt: store.data.drive[item.prId].attempts, mode: item.mode } });
-    let headline = `Pushed ${n} commit${n === 1 ? "" : "s"}`;
+    logRun(item, "pushed", { headOid: head, sessionId: item.sessionId, detail: `${n} commit(s)${pushedBySession ? ", pushed by your session" : ""}`, data: { attempt: store.data.drive[item.prId].attempts, mode: item.mode, ...(pushedBySession ? { bySession: true } : {}) } });
+    let headline = pushedBySession ? `Your session pushed ${n} commit${n === 1 ? "" : "s"}` : `Pushed ${n} commit${n === 1 ? "" : "s"}`;
     // The open layers above a stacked PR are off its new head now: GitHub
     // doesn't rebase them on a push, and the agent never rebases.
     const above = stackLayer(pr)?.above ?? [];
@@ -3838,7 +3877,7 @@ export function createAgent(deps: AgentDeps): Agent {
       const out = await publishPlan(
         item.runFolder,
         item.url,
-        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false },
+        { repo: item.repo, number: item.prNumber, signature: all.agent.policy.signature, holdApprove: false, ...(repliedSinceOf(item) ? { repliedSince: repliedSinceOf(item) } : {}) },
         // Your own PR: answering reviewers in their threads is the point; it resolves nothing.
         { viewer, mine: false },
         gh,
@@ -3855,7 +3894,9 @@ export function createAgent(deps: AgentDeps): Agent {
         announce(item, "failed");
         return { ok: true };
       }
-      headline += `, answered ${out.total} thread${out.total === 1 ? "" : "s"}`;
+      const sent = out.total - (out.skipped ?? 0);
+      if (sent > 0) headline += `, answered ${sent} thread${sent === 1 ? "" : "s"}`;
+      if (out.skipped) headline += `${sent > 0 ? ";" : ","} ${out.skipped} ${out.skipped === 1 ? "answer was" : "answers were"} on GitHub already`;
       headline += await askAfterPush(item, item.plan.replies.map((r) => r.replyTo));
     }
     item.state = "done";

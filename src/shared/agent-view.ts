@@ -749,7 +749,7 @@ function needsWork(pr: PullRequest): boolean {
  * requested" with nobody asked, and a fix run finds nothing to fix.
  */
 export function reviewersToAskAgain(pr: PullRequest): string[] {
-  if (pr.ciState === "failure" || pr.hasConflicts || pr.hasUnaddressedComments || !pr.hasUnaddressedChangeRequest) return [];
+  if (pr.isDraft || pr.ciState === "failure" || pr.hasConflicts || pr.hasUnaddressedComments || !pr.hasUnaddressedChangeRequest) return [];
   return pr.answeredChangeRequests ?? [];
 }
 

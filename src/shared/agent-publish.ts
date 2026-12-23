@@ -252,6 +252,12 @@ export interface PublishContext {
   /** An approve becomes a plain comment (Settings › Agent › hold approve while another reviewer's change request is open). */
   holdApprove: boolean;
   /**
+   * When the run started: a reply of yours with the same text counts as one
+   * your session already posted only when it is newer than this — an earlier
+   * round's "Fixed." is not this run's answer. Unset: no reply is skipped.
+   */
+  repliedSince?: string;
+  /**
    * Read the current opt-ins before automatic GitHub writes: a verdict without
    * its opt-in goes out as a comment. Absent for a Publish you clicked, which
    * is its own authorization.

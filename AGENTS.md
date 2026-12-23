@@ -682,6 +682,17 @@ already has keeps the ledger's reason
   not a subagent's, not a turn still going), and what is left is read
   again — the replies recorded through the run's wrapper, a drive's commits
   on top of the run's head (only while git's fingerprint still matches).
+  A session you take over is yours: every run's rules end with `TAKEOVER_RULE` —
+  the limits hold while the app runs it, and every message the app sends says it
+  is the app's (`RESUME_PROMPT`, `LIMIT_RESUME_PROMPT`, `answerMessage`), so the
+  first message you write yourself lets it push, reply, resolve and re-request
+  review by your own rules (the guard and the credential-less git are gone in a
+  resumed session anyway). The app then skips what it did: Push on a branch
+  already at the drive's head pushes nothing ("Your session pushed N
+  commits"), and `publishPlan` reads the thread before each queued reply (your
+  reply with the same text, signed or not, is there → skipped) and resolve
+  (resolved → skipped); a read that fails posts as before. A review or comment
+  the session posts itself is not matched — the rule tells it to say so.
   Nothing asked and nothing left to send or push closes the card; a turn
   without the block changes nothing; a card that left Your move is no
   longer followed. A refused action's message shows

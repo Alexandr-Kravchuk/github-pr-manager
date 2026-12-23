@@ -1282,6 +1282,8 @@ export interface AgentItem {
   headline: string;
   queuedAt: string;
   startedAt?: string;
+  /** When this item's session first started; an answer or a resume restamps `startedAt`, never this. Reply dedup counts from it. */
+  firstStartedAt?: string;
   finishedAt?: string;
   sessionId?: string;
   worktree?: string;
