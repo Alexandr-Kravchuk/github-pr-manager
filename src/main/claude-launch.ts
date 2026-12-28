@@ -503,7 +503,7 @@ export async function launchGroup(
   key: string,
   candidates: readonly PullRequest[],
   settings: ClaudeSettings,
-  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string; publisher?: ReviewPublisher; plugins?: PluginsReader },
+  opts: { openUrl: (url: string) => Promise<void>; promptDirectory?: string; publisher?: ReviewPublisher; plugins?: PluginsReader; agentReviewed?: (pr: PullRequest) => boolean },
 ): Promise<ClaudeGroupLaunchResult> {
   if (!settings.enabled) return { ok: false, error: "Claude integration is off — turn it on in Settings." };
   if (kind === "review") {
@@ -516,14 +516,16 @@ export async function launchGroup(
       error: "Review all starts nested sessions, which only Claude Desktop can do. Choose Claude Desktop in Settings → Claude.",
     };
   }
-  const prs = groupLaunchPrs(kind, key, candidates);
+  const prs = groupLaunchPrs(kind, key, candidates, opts.agentReviewed);
   if (!prs) {
     return {
       ok: false,
       error:
         kind === "explain"
           ? "Fewer than two of these PRs are still open on the dashboard."
-          : "None of these PRs waits for your review any more.",
+          : kind === "review"
+            ? "None of these PRs waits for your review any more, or the agent has already reviewed them."
+            : "None of these PRs waits for your review any more.",
     };
   }
   // One projects-root scan per repository, since each scan reads every

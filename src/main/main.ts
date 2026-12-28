@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session, shell } from "electron";
 
-import { agentNoticeTitle, agentTakesToast, agentTrayLine } from "../shared/agent-view";
+import { agentGaveVerdict, agentNoticeTitle, agentTakesToast, agentTrayLine } from "../shared/agent-view";
 import { ConfigError, defaultSettings, getGhStatus, ghHostnameFromUrl, pickAppId, resolveGhToken, toHostConfigs, toPublicConfig } from "../shared/config";
 import { closePullRequest, fetchPullRequest } from "../shared/github";
 import { planPolling } from "../shared/idle-gate";
@@ -1021,9 +1021,11 @@ function registerIpc(): void {
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
+      const agentState = agent?.getState();
       const result = await launchGroup(kind, key, prs, settings.claude, {
         openUrl: (url) => shell.openExternal(url),
         publisher: reviewPublisher,
+        agentReviewed: (pr) => agentState?.enabled === true && agentGaveVerdict(agentState.items, pr),
       });
       if (result.ok && kind !== "codexReview") setTimeout(() => void refreshClaudeSessions(), 2_000);
       return result;

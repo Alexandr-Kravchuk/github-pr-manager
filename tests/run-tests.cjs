@@ -11929,6 +11929,11 @@ test("settings search: every section is on a real tab, every tab has a section",
       );
       assert.deepStrictEqual(cl.groupLaunchPrs("review", "ENG-1", [pr(1)]).map((p) => p.id), ["p1"], "one due PR is enough");
       assert.strictEqual(cl.groupLaunchPrs("review", "ENG-1", [pr(2, { roles: ["author"] })]), null);
+      const seen = (p) => p.id === "p1";
+      assert.deepStrictEqual(cl.groupLaunchPrs("review", "ENG-1", mixed, seen).map((p) => p.id), ["p4"], "the agent's verdict on p1 already waits for you");
+      assert.strictEqual(cl.groupLaunchPrs("review", "ENG-1", [pr(1)], seen), null);
+      assert.deepStrictEqual(cl.groupLaunchPrs("codexReview", "ENG-1", mixed, seen).map((p) => p.id), ["p1", "p4"], "Codex stays a second opinion");
+      assert.deepStrictEqual(cl.groupLaunchPrs("explain", "ENG-1", [pr(1), pr(3)], seen).map((p) => p.id), ["p1", "p3"]);
       const many = Array.from({ length: cl.MAX_GROUP_PRS + 5 }, (_, i) => pr(i));
       assert.strictEqual(cl.groupLaunchPrs("explain", "ENG-1", many).length, cl.MAX_GROUP_PRS);
       assert.strictEqual(cl.groupLaunchPrs("review", "ENG-1", many).length, cl.MAX_GROUP_PRS);
@@ -12210,6 +12215,8 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(terminal.ok ? "" : terminal.error, /only Claude Desktop/);
         const notDue = await launcher.launchGroup("review", "ENG-7", [at("acme/ui", 4, { roles: ["author"] })], settings, { openUrl });
         assert.match(notDue.ok ? "" : notDue.error, /waits for your review/);
+        const reviewed = await launcher.launchGroup("review", "ENG-7", prs, settings, { openUrl, agentReviewed: () => true });
+        assert.match(reviewed.ok ? "" : reviewed.error, /agent has already reviewed/, "main leaves them out too, whatever the renderer sent");
         const off = await launcher.launchGroup("explain", "ENG-7", prs, { ...settings, enabled: false }, { openUrl });
         assert.strictEqual(off.ok, false);
         const one = await launcher.launchGroup("explain", "ENG-7", prs.slice(0, 1), settings, { openUrl });
@@ -12267,6 +12274,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(assignment.reviewInstructions, /if it has, or cannot be verified, post nothing and report that to the parent session/);
         assert.doesNotMatch(assignment.reviewInstructions, /review the new head/);
         const refused = await launcher.launchGroup("codexReview", "ENG-7", candidates.slice(3), settings, { openUrl, promptDirectory: root });
+        assert.doesNotMatch(refused.ok ? "" : refused.error, /agent has already/, "Codex never leaves out what the agent reviewed");
         assert.strictEqual(refused.ok, false);
         assert.strictEqual(opened.length, 1);
 
@@ -12369,6 +12377,7 @@ test("settings search: every section is on a real tab, every tab has a section",
     test("main.js wiring: claude:launchGroup validates, then reads the PRs from the snapshot", () => {
       const src = require("node:fs").readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
       assert.match(src, /"claude:launchGroup"[\s\S]{0,300}validateGroupLaunchArgs[\s\S]{0,300}githubSnapshot\(\)/);
+      assert.match(src, /"claude:launchGroup"[\s\S]{0,1500}agentReviewed: [^\n]*enabled === true[^\n]*agentGaveVerdict/);
     });
   }
 
@@ -17833,6 +17842,34 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const plain = held({ verdictHeld: undefined, headline: "Published: approve" });
       assert.strictEqual(view.heldVerdictRun([plain], pr), null);
       assert.strictEqual(view.approvableReview(plain, pr), false, "a review that went out with its verdict is never approved again");
+    });
+
+    test("agentGaveVerdict: the agent's latest review of this head has its verdict waiting for you — Review all leaves the PR out", () => {
+      const pr = xPr({ id: "P", headOid: "h", roles: ["reviewer"], requestedOfMe: true });
+      const clean = { summary: "s", asks: [], authorQuestions: [], structured: true, findings: [] };
+      const run = (o = {}) => sIt({ runId: "r1", key: "P|review|h", scenario: "review", state: "done", headline: "Reviewed — nothing to post", result: clean, startedAt: sAgo(60), ...o });
+      const yes = [
+        ["clean, nothing to post", [run()]],
+        ["prepared, waits for Send", [run({ state: "needsYou", plan: plan("APPROVE") })]],
+        ["posted with its verdict held", [run({ published: true, verdictHeld: "REQUEST_CHANGES", plan: plan("COMMENT") })]],
+      ];
+      for (const [why, items] of yes) assert.strictEqual(view.agentGaveVerdict(items, pr), true, why);
+      const no = [
+        ["never reviewed", []],
+        ["a review of an older head", [run({ key: "P|review|old" })]],
+        ["another PR's review", [run({ prId: "Q" })]],
+        ["a failed run", [run({ state: "error" })]],
+        ["cut short", [run({ state: "needsYou", interrupted: true, result: undefined })]],
+        ["one that runs again now", [run(), run({ runId: "r2", state: "working", startedAt: sAgo(1) })]],
+      ];
+      for (const [why, items] of no) assert.strictEqual(view.agentGaveVerdict(items, pr), false, why);
+      // The run started on the old head and read a push before the dashboard polled it: its plan names the new one.
+      const ahead = run({ key: "P|review|old", state: "needsYou", plan: { ...plan("APPROVE"), commitId: "h" } });
+      assert.strictEqual(view.agentGaveVerdict([ahead], pr), true, "the plan is for this head, whatever the key says");
+      assert.strictEqual(view.agentGaveVerdict([ahead], { ...pr, headOid: "h2" }), false, "neither the key nor the plan is this head");
+      assert.strictEqual(view.agentGaveVerdict([ahead, run({ runId: "r2", state: "working", startedAt: sAgo(1) })], pr), false, "a later run of this head is on it");
+      const held = run({ published: true, verdictHeld: "REQUEST_CHANGES", plan: plan("COMMENT") });
+      assert.strictEqual(view.agentGaveVerdict([held], { ...pr, viewerReviewedHead: true }), false, "you gave your own verdict on this head and were asked again");
     });
 
     test("agent board: a held verdict stays yours after GitHub took the comment as your answer and dropped the request (clio#2043)", () => {

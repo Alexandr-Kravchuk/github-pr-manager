@@ -718,13 +718,35 @@ export function heldVerdictOf(item: AgentItem): "APPROVE" | "REQUEST_CHANGES" | 
   return m ? (m[1] === "approve" ? "APPROVE" : "REQUEST_CHANGES") : null;
 }
 
+/**
+ * Whether the agent's review of the PR's current head already gave you its
+ * verdict, so "Review all" leaves the PR out: a clean one your approval may
+ * rest on, one posted with its verdict held, or one that waits for you (to
+ * send, or to answer its questions). The next move is yours on the PR's card;
+ * a push makes a new head, and the PR counts again.
+ */
+export function agentGaveVerdict(items: readonly AgentItem[], pr: PullRequest): boolean {
+  const own = items.filter((i) => i.prId === pr.id);
+  // A held verdict is yours to give only until one of yours stands on this head, as on the Board.
+  if (approvableRun(own, pr) || (!pr.viewerReviewedHead && heldVerdictRun(own, pr))) return true;
+  // By the commit the review read, like the card's own button (`reviewMoved`): a push the
+  // run read before the dashboard polled it leaves the older head in the run's key.
+  const latest = latestReviewOfHead(own, pr, (i) => !reviewMoved(i, pr.headOid));
+  // A run cut short is `needsYou` too, but gave no verdict.
+  return latest?.state === "needsYou" && !latest.interrupted;
+}
+
 /** The latest review run of the PR's head (`approvableRun` says why "latest" is by start), not one closed as housekeeping. */
-function latestReviewOfHead(items: readonly AgentItem[], pr: PullRequest): AgentItem | null {
+function latestReviewOfHead(
+  items: readonly AgentItem[],
+  pr: PullRequest,
+  ofHead: (item: AgentItem) => boolean = (i) => keyHead(i.key) === pr.headOid,
+): AgentItem | null {
   if (!pr.headOid) return null;
   const began = (i: AgentItem) => i.startedAt ?? i.queuedAt;
   let latest: AgentItem | null = null;
   for (const i of items) {
-    if ((i.scenario !== "review" && i.scenario !== "rereview") || keyHead(i.key) !== pr.headOid) continue;
+    if ((i.scenario !== "review" && i.scenario !== "rereview") || !ofHead(i)) continue;
     // A discarded draft keeps `startedAt` (`closeAs`): what it found still stands against the earlier review.
     if (isQuiet(i) && !i.startedAt) continue;
     if (!latest || began(i) > began(latest)) latest = i;

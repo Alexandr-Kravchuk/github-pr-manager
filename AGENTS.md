@@ -227,7 +227,10 @@ Three layers:
   and either a formal review link or a chat-only reason. The deep link carries
   paths to the assignment and script, so it stays short for large groups.
   All three send only the kind, the key and the PR ids; main picks the PRs again
-  (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR)
+  (`groupLaunchPrs` — review takes `isReviewDue` only, so never your own PR,
+  and Claude's Review all leaves out a PR whose head the agent already gave
+  its verdict on (`agentGaveVerdict`), while Codex's keeps it as a second
+  opinion)
   and runs in the checkout of the repository most of them belong to; Review
   all also names, for each PR from another repository, that PR's own
   checkout (`in <folder>:`, started through `start_session`'s `cwd`), since a
