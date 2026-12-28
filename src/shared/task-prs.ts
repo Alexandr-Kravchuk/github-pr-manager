@@ -105,6 +105,18 @@ export function byTask(prs: readonly PullRequest[]): PullRequest[] {
   return orderStacks(taskBlocks(prs, []).flatMap((b) => [...b.changes.prs, ...b.tests.prs]));
 }
 
+/**
+ * How many places of the grid a block takes: one per card in its widest row, so
+ * a card is as wide as in any other block. Three only for a cluster's one block
+ * (`only`) with cards on one side; two sides always stand in two columns.
+ */
+export function blockPlaces({ changes, tests }: TaskBlock, only: boolean): 1 | 2 | 3 {
+  const cards = changes.prs.length + tests.prs.length;
+  if (cards < 2) return 1;
+  const paired = changes.prs.length > 0 && tests.prs.length > 0;
+  return only && !paired && cards > 2 ? 3 : 2;
+}
+
 /** How many merged PRs the tasks of `prs` have. */
 export function mergedCount(prs: readonly PullRequest[], taskPrs: readonly TaskPr[]): number {
   return taskBlocks(prs, taskPrs).reduce((n, b) => n + b.changes.merged.length + b.tests.merged.length, 0);

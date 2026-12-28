@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { jiraBrowseUrl } from "../../../shared/issue-key";
-import { taskBlocks, type TaskBlock, type TaskSide } from "../../../shared/task-prs";
+import { blockPlaces, taskBlocks, type TaskBlock, type TaskSide } from "../../../shared/task-prs";
 import type { PullRequest, TaskPr } from "../../../shared/types";
 import { cn } from "../format";
 import { JiraKeyPill } from "./card-controls";
@@ -63,8 +63,8 @@ const CARD_SLOT = "grid min-w-0 *:min-h-[var(--task-card-h,0px)]";
  * Sets `--task-card-h` on the cluster's grid to its tallest card's own height.
  * CSS can't: the cards sit in different rows and blocks. Measured again when
  * the cards' content changes (a card also re-renders by itself, on a session or
- * the agent) and when the grid's width does, which rewraps the pills. Neither
- * observer sees the height set here, so it can't set itself off.
+ * the agent), and when the grid's width, the look or a loaded font rewraps the
+ * pills. No observer sees the height set here, so it can't set itself off.
  */
 function useEvenCards() {
   const ref = useRef<HTMLDivElement>(null);
@@ -82,6 +82,9 @@ function useEvenCards() {
     measure();
     const content = new MutationObserver(measure);
     content.observe(grid, { childList: true, characterData: true, subtree: true });
+    const look = new MutationObserver(measure);
+    look.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui"] });
+    document.fonts.addEventListener("loadingdone", measure);
     let width = grid.clientWidth;
     const size = new ResizeObserver(() => {
       if (grid.clientWidth === width) return;
@@ -91,6 +94,8 @@ function useEvenCards() {
     size.observe(grid);
     return () => {
       content.disconnect();
+      look.disconnect();
+      document.fonts.removeEventListener("loadingdone", measure);
       size.disconnect();
     };
   }, []);
@@ -119,9 +124,8 @@ function Block({
       {renderCard(pr)}
     </div>
   );
-  // A place per card in a row, so a card is as wide as in any other block.
-  const threeWide = only && !paired && cards.length > 2;
-  const wide = cn(cards.length > 1 && "md:col-span-2", threeWide && "2xl:col-span-3");
+  const places = blockPlaces(block, only);
+  const wide = cn(places > 1 && "md:col-span-2", places > 2 && "2xl:col-span-3");
   return (
     <section
       aria-label={block.key ?? undefined}
@@ -160,7 +164,7 @@ function Block({
             <SideLine label="Changes" side={changes} />
             <SideLine label="Tests" side={tests} />
           </div>
-          <div className={cn("grid content-start gap-2.5", cards.length > 1 && "md:grid-cols-2", threeWide && "2xl:grid-cols-3")}>
+          <div className={cn("grid content-start gap-2.5", places > 1 && "md:grid-cols-2", places > 2 && "2xl:grid-cols-3")}>
             {cards.map(slot)}
           </div>
         </>

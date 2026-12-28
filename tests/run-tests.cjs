@@ -27738,6 +27738,14 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.strictEqual(tp.mergedCount(prs, [other("m1", "A-1", "o/x", true), other("z", "A-9", "o/x", true)]), 1);
     });
 
+    await atest("blockPlaces: a card keeps its width; only a cluster's one block goes three wide", async () => {
+      const places = (changes, tests, only) =>
+        tp.blockPlaces({ changes: { prs: Array(changes).fill({}) }, tests: { prs: Array(tests).fill({}) } }, only);
+      assert.deepStrictEqual([1, 2, 3, 4].map((n) => places(n, 0, true)), [1, 2, 3, 3]);
+      assert.deepStrictEqual([1, 2, 3, 4].map((n) => places(0, n, false)), [1, 2, 2, 2]);
+      assert.deepStrictEqual([places(1, 1, true), places(3, 1, true), places(3, 1, false)], [2, 2, 2]);
+    });
+
     await atest("taskBlocks: PRs without a key never share a block", async () => {
       assert.strictEqual(tp.taskBlocks([listed("a", null, "o/x"), listed("b", null, "o/x")], []).length, 2);
     });
