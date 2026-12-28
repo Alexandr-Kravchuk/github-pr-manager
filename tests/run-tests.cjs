@@ -17863,6 +17863,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["one that runs again now", [run(), run({ runId: "r2", state: "working", startedAt: sAgo(1) })]],
       ];
       for (const [why, items] of no) assert.strictEqual(view.agentGaveVerdict(items, pr), false, why);
+      // The run started on the old head and read a push before the dashboard polled it: its plan names the new one.
+      const ahead = run({ key: "P|review|old", state: "needsYou", plan: { ...plan("APPROVE"), commitId: "h" } });
+      assert.strictEqual(view.agentGaveVerdict([ahead], pr), true, "the plan is for this head, whatever the key says");
+      assert.strictEqual(view.agentGaveVerdict([ahead], { ...pr, headOid: "h2" }), false, "neither the key nor the plan is this head");
+      assert.strictEqual(view.agentGaveVerdict([ahead, run({ runId: "r2", state: "working", startedAt: sAgo(1) })], pr), false, "a later run of this head is on it");
       const held = run({ published: true, verdictHeld: "REQUEST_CHANGES", plan: plan("COMMENT") });
       assert.strictEqual(view.agentGaveVerdict([held], { ...pr, viewerReviewedHead: true }), false, "you gave your own verdict on this head and were asked again");
     });
