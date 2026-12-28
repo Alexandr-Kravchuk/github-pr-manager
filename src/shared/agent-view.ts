@@ -718,6 +718,19 @@ export function heldVerdictOf(item: AgentItem): "APPROVE" | "REQUEST_CHANGES" | 
   return m ? (m[1] === "approve" ? "APPROVE" : "REQUEST_CHANGES") : null;
 }
 
+/**
+ * Whether the agent's review of the PR's current head already gave you its
+ * verdict, so "Review all" leaves the PR out: a clean one your approval may
+ * rest on, one posted with its verdict held, or one that waits for you (to
+ * send, or to answer its questions). The next move is yours on the PR's card;
+ * a push makes a new head, and the PR counts again.
+ */
+export function agentGaveVerdict(items: readonly AgentItem[], pr: PullRequest): boolean {
+  const own = items.filter((i) => i.prId === pr.id);
+  if (approvableRun(own, pr) ?? heldVerdictRun(own, pr)) return true;
+  return latestReviewOfHead(own, pr)?.state === "needsYou";
+}
+
 /** The latest review run of the PR's head (`approvableRun` says why "latest" is by start), not one closed as housekeeping. */
 function latestReviewOfHead(items: readonly AgentItem[], pr: PullRequest): AgentItem | null {
   if (!pr.headOid) return null;

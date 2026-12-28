@@ -532,17 +532,23 @@ export const JIRA_KEY_RE = new RegExp(`^${JIRA_KEY_PATTERN}$`);
  *    at least two — one PR has its own Explain;
  *  - `review` and `codexReview`: the ones your review is due on (`isReviewDue`, the card's
  *    "Review" and the `To review` segment), so it never reviews your own PR,
- *    a draft or one nobody asked you about; at least one.
+ *    a draft or one nobody asked you about; at least one. `review` also skips
+ *    the ones `agentReviewed` names (`agentGaveVerdict`): the agent's verdict
+ *    on that head already waits for you. Codex keeps them, as a second opinion.
  */
 export function groupLaunchPrs<T extends Pick<PullRequest, "isDraft" | "roles" | "myReReviewDue" | "source">>(
   kind: GroupLaunchAction,
   key: string,
   all: readonly T[],
+  agentReviewed: (pr: T) => boolean = () => false,
 ): T[] | null {
   if (!JIRA_KEY_RE.test(key)) return null;
   // A Jira group can hold Upsource reviews; Claude reads GitHub PRs only.
   const prs = all.filter((p) => p.source !== "upsource");
-  const picked = kind === "explain" ? prs.filter((p) => !p.isDraft) : prs.filter(isReviewDue);
+  const picked =
+    kind === "explain"
+      ? prs.filter((p) => !p.isDraft)
+      : prs.filter((p) => isReviewDue(p) && !(kind === "review" && agentReviewed(p)));
   if (picked.length < (kind === "explain" ? 2 : 1)) return null;
   return kind === "codexReview" ? picked : picked.slice(0, MAX_GROUP_PRS);
 }

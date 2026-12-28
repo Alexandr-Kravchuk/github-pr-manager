@@ -18,6 +18,7 @@ import {
   type GroupLaunchAction,
   type GroupLaunchKind,
 } from "../../../shared/claude-launch";
+import { agentGaveVerdict } from "../../../shared/agent-view";
 import {
   describeSession,
   GROUP_STATUS_TEXT,
@@ -31,6 +32,7 @@ import {
 } from "../../../shared/claude-sessions";
 import { cn } from "../format";
 import { forgetAnswer, isAnswered, markAnswered, needsYouVersion, subscribeNeedsYou, subscribeShown, windowShown } from "../needs-you";
+import { AgentContext } from "./agent-context";
 import { useAnchoredMenu } from "./anchored-menu";
 import { ClaudeDesktopContext, ClaudeEnabledContext, ClaudeSessionsContext, CodexAvailableContext } from "./claude-context";
 
@@ -540,7 +542,8 @@ function ClaudeMark({ size }: { size: number }) {
  * part shows its status in that kind's words (`GROUP_STATUS_TEXT`) and a click
  * switches to it; otherwise it starts "Explain all". The arrow lists the
  * running Claude sessions and the launch actions. Renders nothing while the integration is
- * off or the group offers neither action (`groupLaunchPrs`).
+ * off or the group offers no action (`groupLaunchPrs`). "Review all" leaves
+ * out the PRs whose head the agent already gave its verdict on.
  */
 export function GroupClaudeButton({
   groupKey,
@@ -557,7 +560,12 @@ export function GroupClaudeButton({
   const [state, run] = useLaunchState();
   const menu = useAnchoredMenu<HTMLSpanElement>(SESSIONS_MENU_WIDTH_PX);
   const explainPrs = useMemo(() => groupLaunchPrs("explain", groupKey, prs), [groupKey, prs]);
-  const reviewPrs = useMemo(() => groupLaunchPrs("review", groupKey, prs), [groupKey, prs]);
+  const agent = useContext(AgentContext).state;
+  const agentItems = agent?.enabled ? agent.items : null;
+  const reviewPrs = useMemo(
+    () => groupLaunchPrs("review", groupKey, prs, (p) => agentItems !== null && agentGaveVerdict(agentItems, p)),
+    [groupKey, prs, agentItems],
+  );
   const codexPrs = useMemo(() => groupLaunchPrs("codexReview", groupKey, prs), [groupKey, prs]);
   const launch = useCallback(
     (kind: GroupLaunchAction) => {
@@ -567,7 +575,7 @@ export function GroupClaudeButton({
     [run, groupKey, explainPrs, reviewPrs, codexPrs],
   );
 
-  if (!enabled || (!explainPrs && !reviewPrs)) return null;
+  if (!enabled || (!explainPrs && !reviewPrs && !codexPrs)) return null;
   const drafts = prs.filter((p) => p.isDraft).length;
   const explainLabel = explainPrs
     ? `Start Claude to explain the ${explainPrs.length} open PRs of ${groupKey} together` +
@@ -575,7 +583,9 @@ export function GroupClaudeButton({
       (drafts > 0 ? `; ${drafts} draft${drafts === 1 ? "" : "s"} left out` : "")
     : `${groupKey} has fewer than two open PRs to explain together`;
   const reviewLabel = !reviewPrs
-    ? `None of the PRs of ${groupKey} waits for your review`
+    ? codexPrs
+      ? "The agent already reviewed every PR here that waits for your review — its verdict is on each card"
+      : `None of the PRs of ${groupKey} waits for your review`
     : !desktop
       ? "Review all starts one nested session per PR, which only Claude Desktop can do — choose Claude Desktop in Settings → Claude"
       : `Start Claude Desktop to review the ${reviewPrs.length} PR${reviewPrs.length === 1 ? "" : "s"} of ${groupKey} ` +
@@ -586,7 +596,7 @@ export function GroupClaudeButton({
   const choose = sessions.length > 1;
   // With no session the main part starts what the group offers, Explain first.
   const mainKind: GroupLaunchKind = explainPrs ? "explain" : "review";
-  const mainDisabled = !current && mainKind === "review" && !desktop;
+  const mainDisabled = !current && mainKind === "review" && (!reviewPrs || !desktop);
   const label = choose
     ? `${sessions.length} Claude sessions on this group — click to choose one. Shown: ${words(shown!)}: ${describeSession(shown!)}.`
     : current
