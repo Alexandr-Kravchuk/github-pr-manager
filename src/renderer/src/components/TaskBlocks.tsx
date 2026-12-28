@@ -60,6 +60,14 @@ function SideLine({ label, side }: { label: string; side: TaskSide }) {
 const CARD_SLOT = "grid min-w-0 *:min-h-[var(--task-card-h,0px)]";
 
 /**
+ * The gap between a block's card columns: the grid's own gap (0.625rem) plus
+ * the padding and border of two frames, which is what lies between the cards of
+ * two neighbouring blocks. With it a card is as wide in a wide block as in a
+ * narrow one, and stands in the grid's own column.
+ */
+const CARD_COLUMN_GAP = "gap-x-[calc(1.875rem+2px)]";
+
+/**
  * Sets `--task-card-h` on the cluster's grid to its tallest card's own height.
  * CSS can't: the cards sit in different rows and blocks. Measured again when
  * the cards' content changes (a card also re-renders by itself, on a session or
@@ -148,7 +156,7 @@ function Block({
         )}
       </div>
       {paired ? (
-        <div className="row-span-2 grid gap-x-2.5 gap-y-1.5 md:grid-cols-2 md:grid-rows-subgrid">
+        <div className={cn("row-span-2 grid gap-y-1.5 md:grid-cols-2 md:grid-rows-subgrid", CARD_COLUMN_GAP)}>
           {([["Changes", changes], ["Tests", tests]] as const).map(([label, side]) => (
             <div key={label} className="row-span-2 grid min-w-0 grid-rows-subgrid">
               <div className="px-0.5">
@@ -164,7 +172,7 @@ function Block({
             <SideLine label="Changes" side={changes} />
             <SideLine label="Tests" side={tests} />
           </div>
-          <div className={cn("grid content-start gap-2.5", places > 1 && "md:grid-cols-2", places > 2 && "2xl:grid-cols-3")}>
+          <div className={cn("grid content-start gap-y-2.5", CARD_COLUMN_GAP, places > 1 && "md:grid-cols-2", places > 2 && "2xl:grid-cols-3")}>
             {cards.map(slot)}
           </div>
         </>
