@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { jiraBrowseUrl } from "../../../shared/issue-key";
+import { hiddenParentOf } from "../../../shared/pr-group";
 import { blockPlaces, taskBlocks, type TaskBlock, type TaskSide } from "../../../shared/task-prs";
 import type { PullRequest, TaskPr } from "../../../shared/types";
 import { cn } from "../format";
@@ -22,34 +23,46 @@ function TaskPrLink({ pr }: { pr: TaskPr }) {
   );
 }
 
-/** One side in a line: how many of its PRs are open here, and links to those that have no card. */
+/** One side in a line: links to its PRs that have no card here. The cards below speak for themselves. */
 function SideLine({ label, side }: { label: string; side: TaskSide }) {
   const rest = side.merged.slice(MERGED_SHOWN);
   const empty = side.prs.length + side.open.length + side.merged.length === 0;
+  const open = [
+    { word: "open", prs: side.open.filter((pr) => !pr.viewerApproved) },
+    { word: "open, approved by you", prs: side.open.filter((pr) => pr.viewerApproved) },
+  ].filter((g) => g.prs.length > 0);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
       <span className="font-semibold text-fg-muted">{label}</span>
       {empty && <span>none</span>}
-      {side.prs.length > 0 && <span className="text-amber-700 dark:text-amber-300">{side.prs.length} open</span>}
-      {side.open.map((pr) => (
-        <span key={pr.id} className="inline-flex gap-1 text-amber-700 dark:text-amber-300">
-          <TaskPrLink pr={pr} />
-          {pr.viewerApproved ? "open, approved by you" : "open, not in this list"}
+      {open.map((g) => (
+        <span key={g.word} title="Open, not in this list" className="inline-flex flex-wrap gap-x-1.5 text-amber-700 dark:text-amber-300">
+          {g.prs.map((pr) => (
+            <TaskPrLink key={pr.id} pr={pr} />
+          ))}
+          {g.word}
         </span>
       ))}
       {side.merged.length > 0 && (
-        <>
-          <span className="text-violet-700 dark:text-violet-300">✓ merged</span>
+        <span className="inline-flex flex-wrap gap-x-1.5">
+          <span title="Merged" aria-label="Merged" className="text-violet-700 dark:text-violet-300">
+            ✓
+          </span>
           {side.merged.slice(0, MERGED_SHOWN).map((pr) => (
             <TaskPrLink key={pr.id} pr={pr} />
           ))}
           {rest.length > 0 && (
             <span title={rest.map((p) => `${p.repo} #${p.number} ${p.title}`).join("\n")}>+{rest.length}</span>
           )}
-        </>
+        </span>
       )}
     </div>
   );
+}
+
+/** A side that is only cards has nothing to say in a line of its own. */
+function onlyCards(side: TaskSide): boolean {
+  return side.prs.length > 0 && side.open.length + side.merged.length === 0;
 }
 
 /**
@@ -114,12 +127,14 @@ function useEvenCards() {
 function Block({
   block,
   only,
+  parentGroupKey,
   jiraBaseUrl,
   renderCard,
 }: {
   block: TaskBlock;
   /** The cluster's one block: three or more cards may go three in a row. */
   only: boolean;
+  parentGroupKey: string | null;
   jiraBaseUrl: string | null;
   renderCard: (pr: PullRequest) => ReactNode;
 }) {
@@ -127,6 +142,11 @@ function Block({
   const paired = changes.prs.length > 0 && tests.prs.length > 0;
   const cards = [...changes.prs, ...tests.prs];
   const jiraUrl = jiraBrowseUrl(jiraBaseUrl, block.key);
+  // The task between this block's and the cluster's heading: the same for every
+  // PR of the block, so it is said here once and not on each card.
+  const parent = cards.map((pr) => hiddenParentOf(pr, parentGroupKey)).find((p) => p !== null);
+  const parentUrl = parent ? jiraBrowseUrl(jiraBaseUrl, parent.key) : null;
+  const parentLabel = parent ? (parent.summary ? `${parent.key} · ${parent.summary}` : parent.key) : "";
   const slot = (pr: PullRequest) => (
     <div key={pr.id} data-card-slot className={CARD_SLOT}>
       {renderCard(pr)}
@@ -139,7 +159,8 @@ function Block({
       aria-label={block.key ?? undefined}
       className={cn("row-span-3 mb-2.5 grid min-w-0 grid-rows-subgrid gap-y-1.5 rounded-2xl border border-line p-2.5", wide)}
     >
-      <div className="flex min-w-0 items-center gap-2 px-0.5">
+      <div className="min-w-0 px-0.5">
+      <div className="flex min-w-0 items-center gap-2">
         {block.key &&
           (jiraUrl ? (
             <JiraKeyPill issueKey={block.key} url={jiraUrl} />
@@ -155,6 +176,22 @@ function Block({
           </span>
         )}
       </div>
+      {parent &&
+        (parentUrl ? (
+          <button
+            type="button"
+            onClick={() => window.api.openExternal(parentUrl).catch(() => {})}
+            title={`Part of ${parentLabel} — open in Jira`}
+            className="mt-1 block max-w-full truncate text-left text-xs text-fg-subtle hover:text-sky-600 hover:underline dark:hover:text-sky-300"
+          >
+            ↳ {parentLabel}
+          </button>
+        ) : (
+          <div title={`Part of ${parentLabel}`} className="mt-1 truncate text-xs text-fg-subtle">
+            ↳ {parentLabel}
+          </div>
+        ))}
+      </div>
       {paired ? (
         <div className={cn("row-span-2 grid gap-y-1.5 md:grid-cols-2 md:grid-rows-subgrid", CARD_COLUMN_GAP)}>
           {([["Changes", changes], ["Tests", tests]] as const).map(([label, side]) => (
@@ -169,8 +206,8 @@ function Block({
       ) : (
         <>
           <div className="flex flex-wrap content-start gap-x-5 gap-y-0.5 px-0.5">
-            <SideLine label="Changes" side={changes} />
-            <SideLine label="Tests" side={tests} />
+            {!onlyCards(changes) && <SideLine label="Changes" side={changes} />}
+            {!onlyCards(tests) && <SideLine label="Tests" side={tests} />}
           </div>
           <div className={cn("grid content-start gap-y-2.5", CARD_COLUMN_GAP, places > 1 && "md:grid-cols-2", places > 2 && "2xl:grid-cols-3")}>
             {cards.map(slot)}
@@ -192,12 +229,14 @@ function Block({
 export function TaskBlocks({
   prs,
   taskPrs,
+  parentGroupKey,
   className,
   jiraBaseUrl,
   renderCard,
 }: {
   prs: PullRequest[];
   taskPrs: readonly TaskPr[];
+  parentGroupKey: string | null;
   className?: string;
   jiraBaseUrl: string | null;
   renderCard: (pr: PullRequest) => ReactNode;
@@ -211,7 +250,7 @@ export function TaskBlocks({
       className={cn("grid grid-flow-row-dense gap-x-2.5 md:grid-cols-2 2xl:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-5", className)}
     >
       {blocks.map((b) => (
-        <Block key={b.id} block={b} only={blocks.length === 1} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />
+        <Block key={b.id} block={b} only={blocks.length === 1} parentGroupKey={parentGroupKey} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />
       ))}
     </div>
   );

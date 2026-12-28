@@ -94,7 +94,7 @@ export function UpsourceCard({
   const due = upsourceDue(info.deadline, Date.now());
   const jiraUrl = jiraBrowseUrl(jiraBaseUrl, pr.issueKey);
   const title = jiraUrl || hideIssueKey ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
-  const task = hiddenParentOf(pr, parentGroupKey);
+  const task = hideIssueKey ? null : hiddenParentOf(pr, parentGroupKey); // a task block's heading names it
   const taskLabel = task ? (task.summary ? `${task.key} · ${task.summary}` : task.key) : "";
   const age = ageDays(pr.createdAt, Date.now());
 

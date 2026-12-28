@@ -1033,6 +1033,7 @@ export function App() {
     groups !== null && groups.length > 0 && groups.every((g) => collapsed.has(g.id));
 
   // Every PR on the Roomy/Compact list with its group, for the "need you" pill.
+  const severalHosts = useMemo(() => new Set(sorted.map((pr) => pr.hostLabel)).size > 1, [sorted]);
   const listedPrs = useMemo<ListedPr[]>(
     () =>
       groups
@@ -1792,6 +1793,7 @@ export function App() {
                       tasks={tasks}
                       mode={viewMode}
                       className={sub ? "mt-2" : "mt-3 pl-2"}
+                      showHost={severalHosts}
                       hideRepo={g.mode === "repo" || outer?.mode === "repo"}
                       parentGroupKey={
                         parentLevel && parentLevel.key !== OTHER_GROUP_KEY ? parentLevel.key : null
@@ -1811,6 +1813,7 @@ export function App() {
         <PrList
           prs={sorted}
           mode={viewMode}
+          showHost={severalHosts}
           jiraBaseUrl={jiraStatus?.baseUrl ?? null}
           trackComments={trackComments}
           onOpen={openPr}
@@ -1917,6 +1920,7 @@ function PrList({
   tasks,
   mode,
   className,
+  showHost = false,
   hideRepo = false,
   parentGroupKey = null,
   jiraBaseUrl,
@@ -1930,6 +1934,8 @@ function PrList({
   tasks?: TaskPr[];
   mode: ViewMode;
   className?: string;
+  /** Roomy cards name their host: the list mixes several. */
+  showHost?: boolean;
   hideRepo?: boolean;
   /** The "group by parent task" cluster this grid renders, or null outside one. */
   parentGroupKey?: string | null;
@@ -1982,6 +1988,7 @@ function PrList({
       <PrCard
         key={pr.id}
         pr={pr}
+        showHost={showHost}
         hideRepo={hideRepo}
         parentGroupKey={parentGroupKey}
         hideIssueKey={tasks !== undefined}
@@ -1993,7 +2000,7 @@ function PrList({
       />
     );
   if (tasks) {
-    return <TaskBlocks prs={prs} taskPrs={tasks} className={className} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />;
+    return <TaskBlocks prs={prs} taskPrs={tasks} parentGroupKey={parentGroupKey} className={className} jiraBaseUrl={jiraBaseUrl} renderCard={renderCard} />;
   }
   return (
     <div

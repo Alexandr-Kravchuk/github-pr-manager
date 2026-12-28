@@ -26,7 +26,7 @@ const COLUMN_TONE: Record<BoardColumn, string> = {
   done: "text-emerald-700 dark:text-emerald-300",
 };
 
-interface AgentWord {
+export interface AgentWord {
   stage: BoardStage;
   item: AgentItem;
   /** The column's name in the PR's lane: "Your move", "With the author". */
@@ -91,8 +91,7 @@ export function useAgentWord(pr: PullRequest): AgentWord | null {
 }
 
 /** The line under a Roomy card. Nothing at all while the agent has nothing to say about this PR. */
-export function AgentStatusLine({ pr }: { pr: PullRequest }) {
-  const word = useAgentWord(pr);
+export function AgentStatusLine({ word }: { word: AgentWord | null }) {
   const { state, openCompanion, focusItem } = useContext(AgentContext);
   if (!word) return null;
   const { item, stage } = word;
@@ -100,12 +99,15 @@ export function AgentStatusLine({ pr }: { pr: PullRequest }) {
   // A move the agent prepared says what it is — "Approve →", "Push 2 fixes →" — not just "Open":
   // its button is on the Board's card, where you see what goes out before it does.
   const move = stage.column === "you" && stage.ready && stage.action ? stage.action.label : null;
+  // The button beside it already says a bare "Approve".
+  const text = move && word.text === move ? "" : move && word.text.startsWith(`${move} — `) ? word.text.slice(move.length + 3) : word.text;
   return (
-    <div className="mt-2 flex items-center gap-2 border-t border-line pt-2 text-xs">
+    // `mt-auto`: a card in a grid row is as tall as the tallest one, and this is its last line.
+    <div className="mt-auto flex items-center gap-2 border-t border-line pt-2 text-xs">
       <span aria-hidden className={cn("inline-block size-2 shrink-0 rounded-full", word.dot)} />
       <span className={cn("shrink-0 font-medium", word.tone)}>{word.column}</span>
       <span className="min-w-0 flex-1 truncate text-fg-muted" title={word.text}>
-        {word.text}
+        {text}
       </span>
       {(stage.column === "you" || stage.column === "agent") && (
         <button
