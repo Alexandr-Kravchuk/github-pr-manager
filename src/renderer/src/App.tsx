@@ -1737,7 +1737,7 @@ export function App() {
                       >
                         <ChevronIcon collapsed={isCollapsed} />
                       </button>
-                      <JiraKeyPill issueKey={g.key} url={keyUrl} />
+                      <JiraKeyPill issueKey={g.key} url={keyUrl} top={g.mode === "parent"} />
                     </>
                   )}
                   <button

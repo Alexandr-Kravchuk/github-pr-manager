@@ -1388,7 +1388,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   organizations of the host's repositories, never on a host whose GraphQL
   budget is spent. It needs `ISSUE_ADVANCED`; on a server without it the lines
   name listed PRs only. `byTask` keeps a stack one bottom-first run. A heading grouped by a Jira key opens
-  that key (the epic) in Jira.
+  that key (the epic) in Jira; the parent grouping's key pill is teal, a task's
+  indigo. Blocks share their rows through subgrid (title, lines, cards), so the
+  cards of a row start level, and every card of a cluster is as tall as its
+  tallest one (`useEvenCards` measures it into `--task-card-h`).
 - **Upsource reviews** (Settings › Integrations › Upsource, `Settings.upsource`)
   join the list as items of their own: `shared/upsource.ts` (Node-free) maps
   each open review you wrote or review into a `PullRequest` with
