@@ -727,8 +727,11 @@ export function heldVerdictOf(item: AgentItem): "APPROVE" | "REQUEST_CHANGES" | 
  */
 export function agentGaveVerdict(items: readonly AgentItem[], pr: PullRequest): boolean {
   const own = items.filter((i) => i.prId === pr.id);
-  if (approvableRun(own, pr) ?? heldVerdictRun(own, pr)) return true;
-  return latestReviewOfHead(own, pr)?.state === "needsYou";
+  // A held verdict is yours to give only until one of yours stands on this head, as on the Board.
+  if (approvableRun(own, pr) || (!pr.viewerReviewedHead && heldVerdictRun(own, pr))) return true;
+  const latest = latestReviewOfHead(own, pr);
+  // A run cut short is `needsYou` too, but gave no verdict.
+  return latest?.state === "needsYou" && !latest.interrupted;
 }
 
 /** The latest review run of the PR's head (`approvableRun` says why "latest" is by start), not one closed as housekeeping. */

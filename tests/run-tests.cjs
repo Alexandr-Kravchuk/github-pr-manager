@@ -12274,6 +12274,7 @@ test("settings search: every section is on a real tab, every tab has a section",
         assert.match(assignment.reviewInstructions, /if it has, or cannot be verified, post nothing and report that to the parent session/);
         assert.doesNotMatch(assignment.reviewInstructions, /review the new head/);
         const refused = await launcher.launchGroup("codexReview", "ENG-7", candidates.slice(3), settings, { openUrl, promptDirectory: root });
+        assert.doesNotMatch(refused.ok ? "" : refused.error, /agent has already/, "Codex never leaves out what the agent reviewed");
         assert.strictEqual(refused.ok, false);
         assert.strictEqual(opened.length, 1);
 
@@ -17858,10 +17859,12 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         ["a review of an older head", [run({ key: "P|review|old" })]],
         ["another PR's review", [run({ prId: "Q" })]],
         ["a failed run", [run({ state: "error" })]],
-        ["cut short", [run({ interrupted: true })]],
+        ["cut short", [run({ state: "needsYou", interrupted: true, result: undefined })]],
         ["one that runs again now", [run(), run({ runId: "r2", state: "working", startedAt: sAgo(1) })]],
       ];
       for (const [why, items] of no) assert.strictEqual(view.agentGaveVerdict(items, pr), false, why);
+      const held = run({ published: true, verdictHeld: "REQUEST_CHANGES", plan: plan("COMMENT") });
+      assert.strictEqual(view.agentGaveVerdict([held], { ...pr, viewerReviewedHead: true }), false, "you gave your own verdict on this head and were asked again");
     });
 
     test("agent board: a held verdict stays yours after GitHub took the comment as your answer and dropped the request (clio#2043)", () => {

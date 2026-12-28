@@ -523,7 +523,9 @@ export async function launchGroup(
       error:
         kind === "explain"
           ? "Fewer than two of these PRs are still open on the dashboard."
-          : "None of these PRs waits for your review any more, or the agent has already reviewed them.",
+          : kind === "review"
+            ? "None of these PRs waits for your review any more, or the agent has already reviewed them."
+            : "None of these PRs waits for your review any more.",
     };
   }
   // One projects-root scan per repository, since each scan reads every
