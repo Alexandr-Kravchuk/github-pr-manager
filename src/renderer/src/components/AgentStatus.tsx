@@ -1,7 +1,7 @@
 import { useContext } from "react";
 
 // Node-free (see AGENTS.md): where the PR stands on the Board, in the Board's words.
-import { boardStage, COLUMN_TITLES, inLine, queueOrder, runFor, stageLine, stepLabel, todayKey, workLine, type BoardColumn, type BoardStage } from "../../../shared/agent-view";
+import { besideButton, boardStage, COLUMN_TITLES, inLine, queueOrder, runFor, stageLine, stepLabel, todayKey, workLine, type BoardColumn, type BoardStage } from "../../../shared/agent-view";
 import type { AgentItem, PullRequest } from "../../../shared/types";
 import { cn } from "../format";
 import { AgentContext } from "./agent-context";
@@ -99,8 +99,7 @@ export function AgentStatusLine({ word }: { word: AgentWord | null }) {
   // A move the agent prepared says what it is — "Approve →", "Push 2 fixes →" — not just "Open":
   // its button is on the Board's card, where you see what goes out before it does.
   const move = stage.column === "you" && stage.ready && stage.action ? stage.action.label : null;
-  // The button beside it already says a bare "Approve".
-  const text = move && word.text === move ? "" : move && word.text.startsWith(`${move} — `) ? word.text.slice(move.length + 3) : word.text;
+  const text = move ? besideButton(word.text, move) : word.text;
   return (
     // `mt-auto`: a card in a grid row is as tall as the tallest one, and this is its last line.
     <div className="mt-auto flex items-center gap-2 border-t border-line pt-2 text-xs">

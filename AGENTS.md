@@ -1376,7 +1376,9 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
 - **A Roomy card says each thing once** (`PrCard.tsx`): a coloured pill is a
   problem or news, a normal state is quiet or absent. While the agent's line says
   "Your move", the `Reviewer` / `Reviewed` / `Back to you` / `Review required`
-  pills are left out; without that line one of them stays. Green CI is "✓ CI"
+  pills are left out; without that line one of them stays (`turnPills` in
+  `shared/pr-filter.ts`; the amber "Required review pending" is a problem and
+  always stays). Green CI is "✓ CI"
   (names on hover), failing and pending checks keep their badges. The age stands
   by the author, the last update is in its tooltip. Copy, ignore and review
   readiness show on hover or keyboard focus, and the host only when the list
