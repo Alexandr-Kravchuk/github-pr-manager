@@ -147,13 +147,19 @@ export function TileHoverActions({
  * renders it only when a real URL exists (`jiraBrowseUrl`), so a user without
  * Jira sees no dead badge.
  */
-export function JiraKeyPill({ issueKey, url }: { issueKey: string; url: string }) {
+/** `top`: the key a parent-task group is named after (usually the epic), in a colour of its own. */
+export function JiraKeyPill({ issueKey, url, top = false }: { issueKey: string; url: string; top?: boolean }) {
   return (
     <button
       type="button"
       onClick={() => window.api.openExternal(url).catch(() => {})}
       title={`Open ${issueKey} in Jira`}
-      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/25 hover:underline dark:text-indigo-300"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium hover:underline",
+        top
+          ? "border-teal-500/60 bg-teal-500/25 text-teal-800 hover:bg-teal-500/35 dark:text-teal-200"
+          : "border-indigo-500/40 bg-indigo-500/15 text-indigo-700 hover:bg-indigo-500/25 dark:text-indigo-300",
+      )}
     >
       {issueKey} ↗
     </button>

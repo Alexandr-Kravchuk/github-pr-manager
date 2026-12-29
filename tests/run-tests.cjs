@@ -4906,6 +4906,36 @@ for (const [roles, expected] of [
     assert.strictEqual(prFilter.isPassiveReviewed({ roles }), expected));
 }
 
+// --- a Roomy card says whose turn it is once -----------------------------------
+for (const [what, pr, yourMove, expected] of [
+  ["asked of you", { roles: ["reviewer"] }, false, { role: "reviewer", backToYou: false, reviewRequired: false }],
+  ["came back to you", { roles: ["reviewed"], returnedToMe: true }, false, { role: null, backToYou: true, reviewRequired: false }],
+  ["only reviewed", { roles: ["reviewed"] }, false, { role: "reviewed", backToYou: false, reviewRequired: false }],
+  ["your own PR", { roles: ["author"] }, false, { role: null, backToYou: false, reviewRequired: true }],
+  ["the agent's line says it, asked of you", { roles: ["reviewer"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, only reviewed", { roles: ["reviewed"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, your own PR", { roles: ["author"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, came back to you", { roles: ["reviewer"], returnedToMe: true }, true, { role: null, backToYou: false, reviewRequired: false }],
+]) {
+  test(`turnPills: ${what}`, () =>
+    assert.deepStrictEqual(prFilter.turnPills({ returnedToMe: false, requiredReviewPending: false, ...pr }, yourMove), expected));
+}
+test("turnPills: an approval branch protection doesn't accept yet stays visible, whoever's turn it is", () => {
+  for (const pr of [{ roles: ["reviewer"], returnedToMe: false }, { roles: ["reviewed"], returnedToMe: true }, { roles: ["author"], returnedToMe: false }]) {
+    for (const yourMove of [false, true]) {
+      assert.strictEqual(prFilter.turnPills({ ...pr, requiredReviewPending: true }, yourMove).reviewRequired, true);
+    }
+  }
+});
+test("besideButton: a move's words don't repeat its button", () => {
+  const { besideButton } = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
+  assert.strictEqual(besideButton("Approve", "Approve"), "");
+  assert.strictEqual(besideButton("Send review — Request changes · 1 comment", "Send review"), "Request changes · 1 comment");
+  assert.strictEqual(besideButton("Approve · 2 comments", "Approve"), "2 comments");
+  assert.strictEqual(besideButton("Your call: keep the old key?", "Your call"), "keep the old key?");
+  assert.strictEqual(besideButton("Approved with feedback", "Approve"), "Approved with feedback");
+});
+
 // --- pr-filter: the role selector, including the passive `reviewed` role ------
 // A PR you already reviewed carries `reviewed`; being re-requested adds
 // `reviewer` back alongside it. The segments do not overlap: a PR asked of you
@@ -27773,6 +27803,14 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.strictEqual(blocks[0].status, "Code Review");
       assert.deepStrictEqual(tp.byTask(prs).map((p) => p.id), ["c1", "t1", "c2"]);
       assert.strictEqual(tp.mergedCount(prs, [other("m1", "A-1", "o/x", true), other("z", "A-9", "o/x", true)]), 1);
+    });
+
+    await atest("blockPlaces: a card keeps its width; only a cluster's one block goes three wide", async () => {
+      const places = (changes, tests, only) =>
+        tp.blockPlaces({ changes: { prs: Array(changes).fill({}) }, tests: { prs: Array(tests).fill({}) } }, only);
+      assert.deepStrictEqual([1, 2, 3, 4].map((n) => places(n, 0, true)), [1, 2, 3, 3]);
+      assert.deepStrictEqual([1, 2, 3, 4].map((n) => places(0, n, false)), [1, 2, 2, 2]);
+      assert.deepStrictEqual([places(1, 1, true), places(3, 1, true), places(3, 1, false)], [2, 2, 2]);
     });
 
     await atest("taskBlocks: PRs without a key never share a block", async () => {

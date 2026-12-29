@@ -329,6 +329,23 @@ const FIXTURES: Record<string, PullRequest[]> = {
       awaitingReview: true,
       hasNoReviews: true,
     }),
+    // A second open change of that task: its cards stack in the block's Changes
+    // column, and all the epic's cards are still equally tall.
+    pr({
+      title: "ENG-93374: log each retried operation",
+      repo: "acme/clio-ui",
+      number: 913,
+      issueKey: "ENG-93374",
+      issueSummary: "Retry transient network errors per operation",
+      issueStatus: "Code Review",
+      parentKey: "ENG-93367",
+      parentSummary: "Analyze long app creating",
+      headRefName: "feature/eng-93374-log",
+      roles: ["reviewer"],
+      author: { login: "teammate", avatarUrl: "https://avatars.githubusercontent.com/u/9919?v=4" },
+      awaitingReview: true,
+      hasNoReviews: true,
+    }),
     pr({
       title: "ENG-93375: modify-entity-schema-column honors the static prefix",
       repo: "acme/clio",

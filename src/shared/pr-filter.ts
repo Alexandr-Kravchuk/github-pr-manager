@@ -217,6 +217,26 @@ export function isPassiveReviewed(pr: Pick<PullRequest, "roles">): boolean {
 }
 
 /**
+ * Which pills a Roomy card carries for whose turn it is. The card says that
+ * once: the agent's line does while it reads "Your move" (`yourMove`), else one
+ * pill. `reviewRequired` is GitHub's plain "Review required", a normal state —
+ * but an approval that branch protection still doesn't accept has the same
+ * review decision and is a problem, so it always stays.
+ */
+export function turnPills(
+  pr: Pick<PullRequest, "roles" | "returnedToMe" | "requiredReviewPending">,
+  yourMove: boolean,
+): { role: "reviewer" | "reviewed" | null; backToYou: boolean; reviewRequired: boolean } {
+  const quiet = yourMove || pr.returnedToMe;
+  const role = quiet ? null : pr.roles.includes("reviewer") ? "reviewer" : isPassiveReviewed(pr) ? "reviewed" : null;
+  return {
+    role,
+    backToYou: pr.returnedToMe && !yourMove,
+    reviewRequired: Boolean(pr.requiredReviewPending) || !(quiet || role),
+  };
+}
+
+/**
  * Whether a PR survives the two reveal chips. Drafts and ignored PRs are hidden
  * by default. An ignored PR — a draft too — is revealed by `Ignored` only: you
  * muted it, and `Drafts` is for your work in progress, not for bringing muted

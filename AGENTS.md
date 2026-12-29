@@ -1376,9 +1376,21 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   for the Board, the chip, the popover and the tray ("Claude's weekly usage at
   82% (agent cap 80%) — waits until Fri 10:00", "Daily budget reached ($20.40
   of $20)").
+- **A Roomy card says each thing once** (`PrCard.tsx`): a coloured pill is a
+  problem or news, a normal state is quiet or absent. While the agent's line says
+  "Your move", the `Reviewer` / `Reviewed` / `Back to you` / `Review required`
+  pills are left out; without that line one of them stays (`turnPills` in
+  `shared/pr-filter.ts`; the amber "Required review pending" is a problem and
+  always stays). Green CI is "✓ CI"
+  (names on hover), failing and pending checks keep their badges. The age stands
+  by the author, the last update is in its tooltip. Copy, ignore and review
+  readiness show on hover or keyboard focus, and the host only when the list
+  mixes several (`showHost`).
 - **Task blocks** (`shared/task-prs.ts`, `components/TaskBlocks.tsx`): in Roomy
   a "group by parent task" cluster shows a block per Jira task — key, summary,
-  Jira status, one line per side (Changes, Tests) and the cards. Open changes
+  Jira status, the task above it when the cluster's heading skips over that one
+  (`hiddenParentOf`, said here once instead of on each card), one line per side
+  (Changes, Tests) naming its PRs that have no card, and the cards. Open changes
   and open tests stand side by side in a block two places wide; the grid is
   dense, so a later one-place block may fill a gap. A block stands where its
   first PR does under the sort. Compact only puts a task's tiles next to each
@@ -1391,7 +1403,10 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   organizations of the host's repositories, never on a host whose GraphQL
   budget is spent. It needs `ISSUE_ADVANCED`; on a server without it the lines
   name listed PRs only. `byTask` keeps a stack one bottom-first run. A heading grouped by a Jira key opens
-  that key (the epic) in Jira.
+  that key (the epic) in Jira; the parent grouping's key pill is teal, a task's
+  indigo. Blocks share their rows through subgrid (title, lines, cards), so the
+  cards of a row start level, and every card of a cluster is as tall as its
+  tallest one (`useEvenCards` measures it into `--task-card-h`).
 - **Upsource reviews** (Settings › Integrations › Upsource, `Settings.upsource`)
   join the list as items of their own: `shared/upsource.ts` (Node-free) maps
   each open review you wrote or review into a `PullRequest` with

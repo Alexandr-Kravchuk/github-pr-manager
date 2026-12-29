@@ -2,7 +2,7 @@ import { useContext } from "react";
 import { DraftWatermark } from "./DraftWatermark";
 
 import { jiraBrowseUrl, stripLeadingIssueKey } from "../../../shared/issue-key";
-import { isPassiveReviewed, prSignal, type PrSignal } from "../../../shared/pr-filter";
+import { prSignal, turnPills, type PrSignal } from "../../../shared/pr-filter";
 import { basePrTitle, hiddenParentOf } from "../../../shared/pr-group";
 import { repoShortName } from "../../../shared/pr-table";
 import type { PullRequest, ReviewDecision, Reviewer } from "../../../shared/types";
@@ -16,7 +16,7 @@ import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StackBadge } from "./StackBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
-import { AgentStatusLine } from "./AgentStatus";
+import { AgentStatusLine, useAgentWord } from "./AgentStatus";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { CopyLinkButton, IgnoreButton, JiraKeyPill } from "./card-controls";
 
@@ -28,6 +28,8 @@ interface Props {
   onToggleIgnore: (pr: PullRequest) => void;
   /** Hide the host/repo line (redundant inside a per-repo group). */
   hideRepo?: boolean;
+  /** Name the host: only when the list mixes several, else it is the same word on every card. */
+  showHost?: boolean;
   /** Mirrors the `trackComments` setting — see `prSignal`. */
   trackComments: boolean;
   /**
@@ -41,7 +43,7 @@ interface Props {
    * what decides whether the task between the PR and the heading is named.
    */
   parentGroupKey?: string | null;
-  /** Inside a task block, whose heading already carries the issue key. */
+  /** Inside a task block, whose heading already carries the issue key and the task above it. */
   hideIssueKey?: boolean;
 }
 
@@ -141,6 +143,7 @@ export function PrCard({
   onMarkSeen,
   onToggleIgnore,
   hideRepo = false,
+  showHost = false,
   jiraBaseUrl = null,
   parentGroupKey = null,
   hideIssueKey = false,
@@ -150,7 +153,7 @@ export function PrCard({
   const review = reviewLabel(pr.reviewDecision);
   // Under an epic heading a subtask's PR would say nothing of the task it
   // belongs to; this line names it, linked to Jira when a site is set.
-  const task = hiddenParentOf(pr, parentGroupKey);
+  const task = hideIssueKey ? null : hiddenParentOf(pr, parentGroupKey);
   const taskUrl = task ? jiraBrowseUrl(jiraBaseUrl, task.key) : null;
   const taskLabel = task ? (task.summary ? `${task.key} · ${task.summary}` : task.key) : "";
   // Null unless both a site and a parsed key exist — the badge is the link, so
@@ -160,12 +163,13 @@ export function PrCard({
   // carries it the prefix is said twice. Dropped only when the badge is actually
   // there — without it the title is the sole place the key appears.
   const displayTitle = jiraUrl || hideIssueKey ? stripLeadingIssueKey(pr.title, pr.issueKey) : pr.title;
-  const passingCount = pr.checks.filter((c) => c.state === "success").length;
-  // Age badge: flag PRs that have been waiting a while without an approval — the
-  // "don't let reviews rot" cue. Suppressed for drafts and already-approved PRs.
+  const passed = pr.checks.filter((c) => c.state === "success");
+  // The card says once that it is your move: the agent's line when it does,
+  // else one pill. A normal state gets no pill of its own beside either.
+  const word = useAgentWord(pr);
+  const turn = turnPills(pr, word?.stage.column === "you");
   const ageDays = daysSince(pr.createdAt);
-  // A stale PR says its age in its own, louder pill — one age is enough.
-  const showAge = !pr.isStale && !pr.isDraft && !pr.hasHumanApproval && ageDays >= 3;
+  const times = `Opened ${relativeTime(pr.createdAt)} · updated ${relativeTime(pr.updatedAt)} (${new Date(pr.updatedAt).toLocaleString()})`;
 
   return (
     <div
@@ -173,7 +177,7 @@ export function PrCard({
       className={cn(
         // Hover darkens every side but the left: that one is the accent stripe,
         // and a plain `hover:border-*` colour repaints it grey.
-        "relative isolate flex flex-col overflow-hidden rounded-lg border border-line border-l-4 bg-surface p-4 shadow-tile transition-colors hover:border-y-line-strong hover:border-r-line-strong",
+        "group/card relative isolate flex flex-col overflow-hidden rounded-lg border border-line border-l-4 bg-surface p-4 shadow-tile transition-colors hover:border-y-line-strong hover:border-r-line-strong",
         accentClass(pr, trackComments),
         // Revealed by the Ignored chip: on screen, but not part of the workload
         // the header counts — so it reads as set aside rather than as normal.
@@ -189,7 +193,7 @@ export function PrCard({
             <span className="shrink-0 text-sm font-semibold tabular-nums text-fg-secondary">#{pr.number}</span>
           ) : (
             <>
-              <span className="rounded bg-elevated px-1.5 py-0.5 text-fg-muted">{pr.hostLabel}</span>
+              {showHost && <span className="rounded bg-elevated px-1.5 py-0.5 text-fg-muted">{pr.hostLabel}</span>}
               {/* The number is the PR's identity — it must survive a long repo
                   name, so only the repo part truncates and #number stays put. */}
               <span className="flex min-w-0 items-center gap-1" title={`${pr.repo} #${pr.number}`}>
@@ -232,8 +236,13 @@ export function PrCard({
               </span>
             )
           )}
-          <CopyLinkButton url={pr.url} noun="PR" size="card" />
-          <IgnoreButton pr={pr} noun="PR" size="card" onToggleIgnore={onToggleIgnore} />
+          {/* Shown on hover, on keyboard focus and while the readiness dialog is
+              open; they keep their room, so nothing on the line moves. */}
+          <span className="inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/card:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+            <CopyLinkButton url={pr.url} noun="PR" size="card" />
+            <IgnoreButton pr={pr} noun="PR" size="card" onToggleIgnore={onToggleIgnore} />
+            <ReviewReadinessButton pr={pr} compact />
+          </span>
           {/* The issue key, straight to Jira, on the top line with the PR's own
               number: both say which work this is. It opens in the system browser
               rather than navigating this window. */}
@@ -273,7 +282,7 @@ export function PrCard({
         {displayTitle}
       </button>
 
-      {/* Meta: author, roles, review decision, comments, new activity */}
+      {/* Meta: author and age, then only what is a problem or news; the reviewers at the end */}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         {pr.author && (
           <AuthorButton
@@ -291,12 +300,19 @@ export function PrCard({
           </AuthorButton>
         )}
 
+        {/* A stale PR says its age in its own, louder pill — one age is enough. */}
+        {!pr.isStale && (
+          <span title={times} className="text-xs text-fg-subtle">
+            {relativeTime(pr.createdAt)}
+          </span>
+        )}
+
         {pr.roles.includes("author") && (
           <span className={cn(pill, "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300")}>
             Author
           </span>
         )}
-        {pr.roles.includes("reviewer") && (
+        {turn.role === "reviewer" && (
           <span
             className={cn(
               pill,
@@ -310,7 +326,7 @@ export function PrCard({
             request ("Reviewer") or your own PR ("Author") already says why it's
             here. Same predicate the attention flag uses, so badge and accent
             always agree. */}
-        {isPassiveReviewed(pr) && (
+        {turn.role === "reviewed" && (
           <span
             title="You already reviewed this PR — GitHub cleared the review request, so it stays here to keep it on your radar, not because someone is waiting on you"
             className={cn(pill, "border-slate-500/40 bg-slate-500/15 text-fg-muted")}
@@ -343,7 +359,7 @@ export function PrCard({
           </span>
         )}
 
-        {review &&
+        {review && (pr.reviewDecision !== "REVIEW_REQUIRED" || turn.reviewRequired) &&
           (pr.requiredReviewPending ? (
             <span
               className={cn(pill, "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40")}
@@ -357,7 +373,7 @@ export function PrCard({
 
         <WaitsForBadge pr={pr} variant="pill" />
 
-        {pr.returnedToMe && (
+        {turn.backToYou && (
           <span
             title="New changes since you last looked — back in your court to re-review"
             className={cn(
@@ -369,18 +385,9 @@ export function PrCard({
           </span>
         )}
 
-        {showAge && (
-          <span
-            title={`Opened ${ageDays} days ago, still unapproved`}
-            className={cn(pill, "border-line-strong bg-elevated text-fg-muted")}
-          >
-            ⏳ {ageDays}d
-          </span>
-        )}
-
         {pr.isStale && (
           <span
-            title={`Open for ${ageDays} days — past the stale threshold`}
+            title={`Open for ${ageDays} days — past the stale threshold\n${times}`}
             className={cn(pill, "border-stone-500/40 bg-stone-500/15 text-stone-700 dark:text-stone-300")}
           >
             🕸 Stale · {ageDays}d
@@ -419,8 +426,8 @@ export function PrCard({
             </button>
           </span>
         )}
-        {/* CI with the other tags: failures first, then pending; when all is
-            green, the passed ones. No checks at all, no tag. */}
+        {/* CI: failures first, then pending, by name. All green is one quiet
+            word whose tooltip names the checks. No checks at all, no tag. */}
         {pr.checks.length > 0 && (
           <>
             {/* Several checks in one state are one badge (shared/check-groups.ts). */}
@@ -432,47 +439,35 @@ export function PrCard({
               ),
             )}
 
-            {/* All green: the passed checks as a badge like the others ("12 checks passed"). */}
             {pr.failingChecks.length === 0 &&
               pr.pendingChecks.length === 0 &&
-              (pr.ciState === "success" && passingCount > 0 ? (
-                collapseChecks(pr.checks.filter((c) => c.state === "success")).map((item) =>
-                  item.kind === "one" ? (
-                    <CheckBadge key={`c-success-${item.check.name}`} check={item.check} />
-                  ) : (
-                    <CheckGroupBadge key="g-success" item={item} url={`${pr.url}/checks`} />
-                  ),
-                )
+              (pr.ciState === "success" && passed.length > 0 ? (
+                <a
+                  href={`${pr.url}/checks`}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={passed.map((c) => c.name).join("\n")}
+                  className="text-xs text-emerald-700 hover:underline dark:text-emerald-300"
+                >
+                  ✓ CI
+                </a>
               ) : (
                 <span className="text-xs text-fg-subtle">CI: no failures</span>
               ))}
           </>
         )}
-        <ReviewReadinessButton pr={pr} />
-      </div>
-
-      {/* Pinned to the card's bottom edge (`mt-auto`: a card in a grid row is
-          as tall as the tallest one): the reviewers, and when the PR last
-          changed in the corner — then the agent's line, the card's last.
-          The avatar rings say who has not reviewed yet, so no separate
-          "Waiting for" pill repeats it. */}
-      <div className="mt-auto flex items-center justify-between gap-2">
-        {pr.reviewers.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-fg-subtle">Reviewers:</span>
+        {/* The avatar rings say who has not reviewed yet, so no "Waiting for" pill repeats it. */}
+        {pr.reviewers.length > 0 && (
+          <div role="group" aria-label="Reviewers" className="ml-auto flex flex-wrap items-center gap-1.5">
             {pr.reviewers.map((r) => (
               <ReviewerBadge key={r.login} r={r} />
             ))}
           </div>
-        ) : (
-          <span />
         )}
-        <span className="shrink-0 text-xs text-fg-subtle" title={new Date(pr.updatedAt).toLocaleString()}>
-          {relativeTime(pr.updatedAt)}
-        </span>
       </div>
+
       {/* What the PR agent is doing with it — the card's last row, where the eye ends; nothing while it has nothing here. */}
-      <AgentStatusLine pr={pr} />
+      <AgentStatusLine word={word} />
     </div>
   );
 }
