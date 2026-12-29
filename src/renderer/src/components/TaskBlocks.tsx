@@ -86,6 +86,8 @@ const CARD_COLUMN_GAP = "gap-x-[calc(1.875rem+2px)]";
  * the cards' content changes (a card also re-renders by itself, on a session or
  * the agent), and when the grid's width, the look or a loaded font rewraps the
  * pills. No observer sees the height set here, so it can't set itself off.
+ * The grid keeps its own height while the cards are measured without theirs: a
+ * page that got shorter for that moment would scroll up and stay there.
  */
 function useEvenCards() {
   const ref = useRef<HTMLDivElement>(null);
@@ -93,12 +95,14 @@ function useEvenCards() {
     const grid = ref.current;
     if (!grid) return;
     const measure = () => {
+      grid.style.minHeight = `${grid.offsetHeight}px`;
       grid.style.removeProperty("--task-card-h");
       let tallest = 0;
       for (const card of grid.querySelectorAll<HTMLElement>("[data-card-slot] > *")) {
         tallest = Math.max(tallest, card.offsetHeight);
       }
       grid.style.setProperty("--task-card-h", `${tallest}px`);
+      grid.style.minHeight = "";
     };
     measure();
     const content = new MutationObserver(measure);

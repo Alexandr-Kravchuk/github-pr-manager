@@ -4910,9 +4910,12 @@ for (const [roles, expected] of [
 for (const [what, pr, yourMove, expected] of [
   ["asked of you", { roles: ["reviewer"] }, false, { role: "reviewer", backToYou: false, reviewRequired: false }],
   ["came back to you", { roles: ["reviewed"], returnedToMe: true }, false, { role: null, backToYou: true, reviewRequired: false }],
-  ["only reviewed", { roles: ["reviewed"] }, false, { role: "reviewed", backToYou: false, reviewRequired: true }],
+  ["only reviewed", { roles: ["reviewed"] }, false, { role: "reviewed", backToYou: false, reviewRequired: false }],
   ["your own PR", { roles: ["author"] }, false, { role: null, backToYou: false, reviewRequired: true }],
-  ["the agent's line says it", { roles: ["reviewer"], returnedToMe: true }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, asked of you", { roles: ["reviewer"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, only reviewed", { roles: ["reviewed"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, your own PR", { roles: ["author"] }, true, { role: null, backToYou: false, reviewRequired: false }],
+  ["the agent's line says it, came back to you", { roles: ["reviewer"], returnedToMe: true }, true, { role: null, backToYou: false, reviewRequired: false }],
 ]) {
   test(`turnPills: ${what}`, () =>
     assert.deepStrictEqual(prFilter.turnPills({ returnedToMe: false, requiredReviewPending: false, ...pr }, yourMove), expected));
@@ -4928,6 +4931,7 @@ test("besideButton: a move's words don't repeat its button", () => {
   const { besideButton } = require(path.join(__dirname, "../dist/main/shared/agent-view.js"));
   assert.strictEqual(besideButton("Approve", "Approve"), "");
   assert.strictEqual(besideButton("Send review — Request changes · 1 comment", "Send review"), "Request changes · 1 comment");
+  assert.strictEqual(besideButton("Approve · 2 comments", "Approve"), "2 comments");
   assert.strictEqual(besideButton("Your call: keep the old key?", "Your call"), "keep the old key?");
   assert.strictEqual(besideButton("Approved with feedback", "Approve"), "Approved with feedback");
 });

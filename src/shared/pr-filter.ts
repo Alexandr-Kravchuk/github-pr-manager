@@ -228,11 +228,11 @@ export function turnPills(
   yourMove: boolean,
 ): { role: "reviewer" | "reviewed" | null; backToYou: boolean; reviewRequired: boolean } {
   const quiet = yourMove || pr.returnedToMe;
-  const asked = pr.roles.includes("reviewer");
+  const role = quiet ? null : pr.roles.includes("reviewer") ? "reviewer" : isPassiveReviewed(pr) ? "reviewed" : null;
   return {
-    role: quiet ? null : asked ? "reviewer" : isPassiveReviewed(pr) ? "reviewed" : null,
+    role,
     backToYou: pr.returnedToMe && !yourMove,
-    reviewRequired: Boolean(pr.requiredReviewPending) || !(quiet || asked),
+    reviewRequired: Boolean(pr.requiredReviewPending) || !(quiet || role),
   };
 }
 

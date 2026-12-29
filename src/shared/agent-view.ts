@@ -1295,9 +1295,9 @@ export function agentNoticeTitle(kind: "needsYou" | "failed" | "finished", item:
   }
 }
 
-/** A move's words beside its button: without the label the button already shows ("Send review — …", "Your call: …"). */
+/** A move's words beside its button: without the label the button already shows ("Send review — …", "Your call: …", "Approve · …"). */
 export function besideButton(text: string, label: string): string {
   if (text === label) return "";
-  const sep = [" — ", ": "].find((s) => text.startsWith(label + s));
+  const sep = [" — ", ": ", " · "].find((s) => text.startsWith(label + s));
   return sep ? text.slice(label.length + sep.length) : text;
 }

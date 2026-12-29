@@ -1032,8 +1032,12 @@ export function App() {
   const allCollapsed =
     groups !== null && groups.length > 0 && groups.every((g) => collapsed.has(g.id));
 
+  // Whether PR cards name their host. An Upsource review has its own mark and doesn't count.
+  const severalHosts = useMemo(
+    () => new Set(sorted.filter((pr) => !isUpsource(pr)).map((pr) => pr.hostLabel)).size > 1,
+    [sorted],
+  );
   // Every PR on the Roomy/Compact list with its group, for the "need you" pill.
-  const severalHosts = useMemo(() => new Set(sorted.map((pr) => pr.hostLabel)).size > 1, [sorted]);
   const listedPrs = useMemo<ListedPr[]>(
     () =>
       groups
