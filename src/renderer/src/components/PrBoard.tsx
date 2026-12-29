@@ -8,6 +8,7 @@ import type { AgentBoundKey } from "../../../shared/agent-defaults";
 // Node-free too: a held write is worded once, for the card and the publish refusal alike.
 import { heldLabel, type HeldWrite, type PublishSummary } from "../../../shared/agent-publish";
 import { inlineParts, shortWhere } from "../../../shared/approval-feedback";
+import { jiraBrowseUrl } from "../../../shared/issue-key";
 import type { FindingSeverity, RunAsk, RunFinding } from "../../../shared/agent-result";
 import type { AgentAction, AgentItem, AgentState, MergeMethod, PullRequest } from "../../../shared/types";
 import { cn, relativeTime } from "../format";
@@ -56,6 +57,7 @@ export function PrBoard({
   prs,
   all,
   byTask,
+  jiraBaseUrl,
   onOpen,
   focus,
   onClearFilters,
@@ -67,6 +69,8 @@ export function PrBoard({
   all: PullRequest[];
   /** Jira is set up: Your turn keeps equally ready cards of one parent task together. */
   byTask: boolean;
+  /** The Jira site a card's issue key links to; null leaves the key plain text. */
+  jiraBaseUrl: string | null;
   onOpen: (pr: PullRequest) => void;
   focus?: { runId: string | null; n: number };
   onClearFilters?: () => void;
@@ -165,7 +169,7 @@ export function PrBoard({
                 b.cards.map((e, i) => (
                   <div key={e.prId} className={b.task ? taskFrame(i, b.cards.length) : undefined}>
                     {b.task && i === 0 && <TaskHeading label={b.task.label} count={b.cards.length} more={b.more} />}
-                    <Decision e={e} n={yours.indexOf(e) + 1} more={b.task ? null : b.more} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
+                    <Decision e={e} n={yours.indexOf(e) + 1} more={b.task ? null : b.more} jiraBaseUrl={jiraBaseUrl} run={run} onOpen={() => open(e)} notice={notice?.prId === e.prId ? notice.text : null} />
                   </div>
                 )),
               )}
@@ -493,11 +497,13 @@ function MoreOfTask({ more }: { more: NonNullable<YourTurnBlock["more"]> }) {
   );
 }
 
-function Decision({ e, n, more, run, onOpen, notice }: { e: BoardEntry; n: number; more: YourTurnBlock["more"]; run: Run; onOpen: () => void; notice: string | null }) {
+function Decision({ e, n, more, jiraBaseUrl, run, onOpen, notice }: { e: BoardEntry; n: number; more: YourTurnBlock["more"]; jiraBaseUrl: string | null; run: Run; onOpen: () => void; notice: string | null }) {
   const item = e.item;
   const primary = e.choices.find((c) => c.primary) ?? null;
   const rest = e.choices.filter((c) => c !== primary);
   const kind = e.stage.action?.kind ?? null;
+  const issueKey = e.pr?.issueKey ?? null;
+  const jiraUrl = jiraBrowseUrl(jiraBaseUrl, issueKey);
   return (
     <article data-run-id={item?.runId} data-pr-id={e.prId} className={cn("overflow-hidden rounded-xl border bg-surface shadow-tile", kind === "fix" ? "border-red-500/50" : "border-amber-500/50")}>
       <div className={cn("flex items-center gap-2 border-b border-line px-4 py-1.5 text-xs text-fg-muted", kind === "fix" ? "bg-red-500/[0.06]" : "bg-amber-500/[0.06]")}>
@@ -505,7 +511,14 @@ function Decision({ e, n, more, run, onOpen, notice }: { e: BoardEntry; n: numbe
         <span className="shrink-0 rounded border border-line-strong px-1.5 py-px">{e.laneLabel}</span>
         <span className="truncate">
           {shortRepo(e.repo)} #{e.number}
-          {e.pr?.issueKey ? ` · ${e.pr.issueKey}` : ""}
+          {issueKey && " · "}
+          {jiraUrl ? (
+            <button type="button" onClick={() => openUrl(jiraUrl)} title={`Open ${issueKey} in Jira`} className={LINK}>
+              {issueKey}
+            </button>
+          ) : (
+            issueKey
+          )}
         </span>
         {more && <MoreOfTask more={more} />}
         <span className="flex-1" />
