@@ -165,7 +165,11 @@ Three layers:
   which takes `canBeMerged` away until the description no longer says it, and
   shows as the card's "⛔ Do not merge …" pill (`MergeHoldBadge`), before the
   red check that may only guard it (clio-knowledge#469); one that names nothing
-  but PRs ("until #12 is merged") is read as a merge order instead; a host
+  but PRs ("until #12 is merged") is read as a merge order instead. Each PR
+  either sentence names is a link (`BlockerLink`) with the umbrella marker's
+  hover — the card outlined, or a preview (`LinkedPrMarker`, shared with
+  `BasePrMarker`); one the searches did not list, merged ones included, is
+  previewed from `blockerPrs`, read in the same request as the merge order; a host
   whose schema has no `stack` field is read again without it and remembered for
   the app run. The stack badge and Claude split buttons use `useAnchoredMenu`
   and portal their menus to <body> so table cells cannot clip them. The menu

@@ -262,6 +262,8 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     // one, yet its card must turn ready again.
     (p.waitsForPrs ?? []).map((r) => `${r.repo}#${r.number}`).join(","),
     p.mergeHold,
+    // The hold's PR merging moves nothing on this one either, yet its link says so.
+    (p.blockerPrs ?? []).map((b) => `${b.repo}#${b.number}:${b.state}:${b.isDraft}:${b.title}`).join(","),
     p.canBeMerged,
     // Flips on the clock alone — a PR nobody touches crosses the threshold with
     // no other field moving, and its badge and close action must still appear.

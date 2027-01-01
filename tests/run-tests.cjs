@@ -3190,13 +3190,15 @@ test("parseDependencies: what is not a merge order", () => {
   assert.deepStrictEqual(deps(""), []);
   assert.strictEqual(deps("Depends on #1 #2 #3 #4 #5 #6 #7").length, prDependency.MAX_DEPENDENCIES);
 });
+const readHold = (body) => prDependency.parseMergeHold(body, "https://creatio.ghe.com/engineering/creatio-ui/pull/4618");
+const holdOf = (body) => readHold(body)?.text ?? null;
 test("parseMergeHold: the real clio-knowledge#469 warning, in its own words", () => {
   const body = "🔗 **Jira:** [ENG-111606](https://x/browse/ENG-111606)\n\n> [!WARNING]\n> **Do not merge this before the epic [ENG-46111](https://x/browse/ENG-46111) is delivered and the clio release with [clio#2235](https://github.com/a/clio/pull/2235) is out.** Merging publishes the guide.\n\n## What changes\n";
-  assert.strictEqual(prDependency.parseMergeHold(body), "before the epic ENG-46111 is delivered and the clio release with clio#2235 is out");
+  assert.strictEqual(holdOf(body), "before the epic ENG-46111 is delivered and the clio release with clio#2235 is out");
   assert.deepStrictEqual(deps(body), [], "the PR it mentions is not the whole condition");
 });
 test("parseMergeHold: the forms it reads", () => {
-  const hold = prDependency.parseMergeHold;
+  const hold = holdOf;
   assert.strictEqual(hold("DO NOT MERGE"), "");
   assert.strictEqual(hold("## Do not merge yet!"), "");
   assert.strictEqual(hold("⚠️ **Warning:** please don't merge this PR until 8.3 is released."), "until 8.3 is released");
@@ -3213,14 +3215,14 @@ test("parseMergeHold: what is not a hold", () => {
   for (const body of [
     null, "", "Do not merge duplicate rows before saving.", "We do not merge until the cache is warm.", "Fixes the merge of settings.",
     "- [x] Do not merge until QA signs off", "~~Do not merge before the release~~", "<!-- Do not merge before X -->", "```\nDo not merge\n```", "`Do not merge`",
-  ]) assert.strictEqual(prDependency.parseMergeHold(body), null, String(body));
+  ]) assert.strictEqual(holdOf(body), null, String(body));
 });
 test("a hold that only names PRs is a merge order, which lifts when they merge", () => {
   for (const body of ["Do not merge until #12 is merged.", "**Don't merge this before [#12](https://creatio.ghe.com/engineering/creatio-ui/pull/12) lands**"]) {
-    assert.strictEqual(prDependency.parseMergeHold(body), null, body);
+    assert.strictEqual(holdOf(body), null, body);
     assert.deepStrictEqual(deps(body), ["engineering/creatio-ui#12"], body);
   }
-  assert.strictEqual(prDependency.parseMergeHold("Do not merge until #12 is tested"), "until #12 is tested");
+  assert.strictEqual(holdOf("Do not merge until #12 is tested"), "until #12 is tested");
   assert.deepStrictEqual(deps("Do not merge until #12 is tested"), []);
 });
 test("mapPr: a hold in the description takes Ready to merge and the green accent away", () => {
@@ -3229,6 +3231,22 @@ test("mapPr: a hold in the description takes Ready to merge and the green accent
   assert.strictEqual(pr.canBeMerged, false);
   assert.strictEqual(prFilter.prSignal(pr, { trackComments: true }), "attention");
   assert.strictEqual(github.mapPr(rawPr(), "GH", ["author"], null).mergeHold, null);
+});
+test("parseMergeHold: the PRs its sentence names, whatever the link's text says", () => {
+  const named = (body) => readHold(body).prs.map((r) => r.url);
+  const pull = "https://creatio.ghe.com/engineering/core/pull/7";
+  assert.deepStrictEqual(named(`Do not merge before the release with [core#7](${pull}) and #12 is out. See #99.`), [pull, "https://creatio.ghe.com/engineering/creatio-ui/pull/12"]);
+  assert.deepStrictEqual(named(`Do not merge until [the fix](${pull}) is in QA`), [pull]);
+  assert.strictEqual(holdOf(`Do not merge until [the fix](${pull}) is in QA`), "until the fix is in QA");
+  assert.deepStrictEqual(named("Do not merge before https://github.com/x/y/pull/3 is released"), [], "another host");
+  assert.strictEqual(readHold(`Do not merge until [the fix](${pull}) is merged`), null, "only a PR: a merge order");
+  assert.deepStrictEqual(deps(`Do not merge until [the fix](${pull}) is merged`), ["engineering/core#7"]);
+});
+test("firstBlocker: the first still open, else the first", () => {
+  const [a, b] = [1, 2].map((number) => ({ repo: "a/b", number, url: `u${number}` }));
+  assert.strictEqual(prDependency.firstBlocker([a, b], [{ ...a, state: "MERGED" }]), b);
+  assert.strictEqual(prDependency.firstBlocker([a], [{ ...a, state: "MERGED" }]), a);
+  assert.strictEqual(prDependency.firstBlocker([]), null);
 });
 test("mapPr: a description's merge order is parsed, and nothing is waited for yet", () => {
   const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
@@ -27749,6 +27767,20 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     pr = make();
     await github.resolveDependencies([pr], new Set(), async () => ({ open: new Set(["a/c#3"]), cost: 1 }));
     assert.deepStrictEqual(pr.waitsForPrs.map((r) => `${r.repo}#${r.number}`), ["a/c#3"]);
+    assert.strictEqual(pr.canBeMerged, false);
+  });
+  await atest("resolveDependencies: a hold's PR is read for its preview and never lifts or adds a hold", async () => {
+    const pr = github.mapPr(rawPr({ body: "Do not merge before the release with a/c#3 is out." }), "GH", ["author"], null);
+    const c3 = { repo: "a/c", number: 3, url: "u", id: "C3", title: "T", state: "MERGED", isDraft: false, author: "x", headRefName: "h" };
+    let asked = null;
+    await github.resolveDependencies([pr], new Set(), async (refs) => {
+      asked = refs.map((r) => `${r.repo}#${r.number}`);
+      return { open: new Set(), known: new Map([["a/c#3", c3]]), cost: 1 };
+    });
+    assert.deepStrictEqual(asked, ["a/c#3"]);
+    assert.deepStrictEqual(pr.blockerPrs, [c3]);
+    assert.deepStrictEqual(pr.waitsForPrs, []);
+    assert.strictEqual(pr.mergeHold, "before the release with a/c#3 is out");
     assert.strictEqual(pr.canBeMerged, false);
   });
   await atest("resolveDependencies: a failed read keeps them open; never makes a PR ready", async () => {

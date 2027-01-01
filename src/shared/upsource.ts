@@ -220,6 +220,7 @@ export function toUpsourcePrs(
       dependsOn: [],
       waitsForPrs: [],
       mergeHold: null,
+      mergeHoldPrs: [],
       requiredReviewPending: false,
       author: author ? { login: author.login, avatarUrl: author.avatarUrl } : null,
       createdAt,

@@ -20,6 +20,16 @@ export interface PrRef {
   url: string;
 }
 
+/** What the dashboard read of a PR another one waits for, for its preview: it may be merged, or on nobody's list. */
+export interface BlockerPr extends PrRef {
+  id: string;
+  title: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  isDraft: boolean;
+  author: string | null;
+  headRefName: string;
+}
+
 /** More references than this in one description are ignored — it is a list, not a merge order. */
 export const MAX_DEPENDENCIES = 5;
 
@@ -36,6 +46,28 @@ const BARE_REF = /(?<![\w/#&])#(\d+)\b/g;
 function ownPlace(prUrl: string): { origin: string; host: string; repo: string; number: number } | null {
   const m = /^(https?:\/\/([^/]+))\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(prUrl);
   return m ? { origin: m[1], host: m[2].toLowerCase(), repo: m[3], number: Number(m[4]) } : null;
+}
+
+const refKey = (ref: Pick<PrRef, "repo" | "number">) => `${ref.repo.toLowerCase()}#${ref.number}`;
+
+/** The PRs a sentence names, without the PR itself: URLs on its own host, `owner/repo#N`, a bare `#N` of its own repository. */
+function refsIn(sentence: string, own: NonNullable<ReturnType<typeof ownPlace>>): PrRef[] {
+  const found = new Map<string, PrRef>();
+  const add = (repo: string, number: number) => {
+    if (!Number.isSafeInteger(number) || number <= 0) return;
+    const ref = { repo, number, url: `${own.origin}/${repo}/pull/${number}` };
+    if (refKey(ref) !== refKey(own) && !found.has(refKey(ref))) found.set(refKey(ref), ref);
+  };
+  let withoutUrls = sentence;
+  for (const u of sentence.matchAll(PR_URL)) {
+    if (u[1].toLowerCase() === own.host) add(`${u[2]}/${u[3]}`, Number(u[4]));
+    withoutUrls = withoutUrls.replace(u[0], " ");
+  }
+  // Any other link's address is not prose either (a Jira link's `#` anchors, say).
+  withoutUrls = withoutUrls.replace(/\]\([^)\s]*\)/g, "]");
+  for (const r of withoutUrls.matchAll(REPO_REF)) add(r[1], Number(r[2]));
+  for (const b of withoutUrls.replace(REPO_REF, " ").matchAll(BARE_REF)) add(own.repo, Number(b[1]));
+  return [...found.values()];
 }
 
 /** The description without HTML comments, fenced code and inline code. */
@@ -69,12 +101,6 @@ export function parseDependencies(body: string | null | undefined, prUrl: string
   const own = ownPlace(prUrl);
   if (!own) return [];
   const found = new Map<string, PrRef>();
-  const add = (repo: string, number: number) => {
-    if (!Number.isSafeInteger(number) || number <= 0) return;
-    const key = `${repo.toLowerCase()}#${number}`;
-    if (key === `${own.repo.toLowerCase()}#${own.number}` || found.has(key)) return;
-    found.set(key, { repo, number, url: `${own.origin}/${repo}/pull/${number}` });
-  };
 
   for (const line of stripNonProse(body)) {
     let rest = line;
@@ -85,19 +111,10 @@ export function parseDependencies(body: string | null | undefined, prUrl: string
       if (end) sentence = sentence.slice(0, end.index);
       rest = rest.slice(m.index + m[0].length);
       // "Do not merge until #5 is out of QA" is a hold (`parseMergeHold`), not an order that #5's merge lifts.
-      if (/^do/i.test(m[0]) && !namesOnlyPrs(sentence.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1"))) continue;
+      if (/^do/i.test(m[0]) && !namesOnlyPrs(linksAs(sentence, "address"))) continue;
       if (NEGATION.test(before.replace(/[*_]+/g, " ").trimEnd() + " ")) continue;
 
-      let withoutUrls = sentence;
-      for (const u of sentence.matchAll(PR_URL)) {
-        if (u[1].toLowerCase() === own.host) add(`${u[2]}/${u[3]}`, Number(u[4]));
-        withoutUrls = withoutUrls.replace(u[0], " ");
-      }
-      // Any other link's address is not prose either (a Jira link's `#` anchors, say).
-      withoutUrls = withoutUrls.replace(/\]\([^)\s]*\)/g, "]");
-      for (const r of withoutUrls.matchAll(REPO_REF)) add(r[1], Number(r[2]));
-      const withoutRepoRefs = withoutUrls.replace(REPO_REF, " ");
-      for (const b of withoutRepoRefs.matchAll(BARE_REF)) add(own.repo, Number(b[1]));
+      for (const ref of refsIn(sentence, own)) found.set(refKey(ref), ref);
     }
   }
   return [...found.values()].slice(0, MAX_DEPENDENCIES);
@@ -114,13 +131,25 @@ const HOLD = /^(?:please\s+)?(?:do\s+not|don['’]t|must\s+not\s+be|not\s+to\s+b
 /** What may be left of a hold that only names PRs, once the references are out. */
 const ONLY_PRS = /^(?:\W|\b(?:before|until|till|unless|is|are|has|have|been|gets?|merged|merges?|lands?|landed|first|and|or|the|PRs?|yet)\b)*$/i;
 
-/** One description line as plain text: links by their text, no emphasis, quote or list marks. */
+/** Markdown links as their text — or, a PR's link, as its address: "[the fix](…/pull/5)" names #5 only there. */
+function linksAs(text: string, as: "text" | "address"): string {
+  return text.replace(/!?\[([^\]]*)\]\(([^)\s]*)\)/g, (_all, label: string, url: string) =>
+    as === "address" && /\/pull\/\d+/.test(url) ? ` ${url} ` : label,
+  );
+}
+
+/** One description line without emphasis, quote or list marks; its links stay. */
 function plainLine(line: string): string {
   return line
-    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, "$1")
     .replace(/^[\s>]*(?:[-*+]\s+(?:\[ \]\s+)?|#{1,6}\s+)?/, "")
     .replace(/\*+|__+/g, "")
     .trim();
+}
+
+/** A hold in the description's words, and the PRs its sentence names — what there is to open. */
+export interface MergeHoldText {
+  text: string;
+  prs: PrRef[];
 }
 
 /**
@@ -134,8 +163,9 @@ function plainLine(line: string): string {
  * ("until #12 is merged") is a merge order, which `parseDependencies` reads and
  * which lifts by itself.
  */
-export function parseMergeHold(body: string | null | undefined): string | null {
+export function parseMergeHold(body: string | null | undefined, prUrl: string): MergeHoldText | null {
   if (!body) return null;
+  const own = ownPlace(prUrl);
   const lines = stripNonProse(body);
   for (let i = 0; i < lines.length; i++) {
     if (!/\bmerged?\b/i.test(lines[i])) continue;
@@ -146,16 +176,24 @@ export function parseMergeHold(body: string | null | undefined): string | null {
       text += ` ${plainLine(lines[j])}`;
     }
     for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
-      // A label or a sign in front is not part of it: "⚠️ Warning: do not merge …".
-      const order = sentence.replace(/^[^\p{L}\p{N}~[]+/u, "").replace(/^(?:(?:warning|important|note|caution|attention|draft)\b\W*)+/i, "");
-      const m = HOLD.exec(order.replace(/[.!;]+$/, "").trim());
+      const m = holdIn(linksAs(sentence, "text"));
       if (!m) continue;
+      const condition = holdIn(linksAs(sentence, "address"))?.[1];
+      if (condition && namesOnlyPrs(condition)) continue;
       const reason = m[2] ? `: ${m[2].trim()}` : (m[1] ?? "").trim();
-      if (reason && namesOnlyPrs(reason)) continue;
-      return reason.length > MAX_HOLD_CHARS ? `${reason.slice(0, MAX_HOLD_CHARS - 1).trimEnd()}…` : reason;
+      return {
+        text: reason.length > MAX_HOLD_CHARS ? `${reason.slice(0, MAX_HOLD_CHARS - 1).trimEnd()}…` : reason,
+        prs: own ? refsIn(linksAs(sentence, "address"), own).slice(0, MAX_DEPENDENCIES) : [],
+      };
     }
   }
   return null;
+}
+
+/** The sentence read as a hold, without a label or a sign in front of it: "⚠️ Warning: do not merge …". */
+function holdIn(sentence: string): RegExpExecArray | null {
+  const order = sentence.replace(/^[^\p{L}\p{N}~[]+/u, "").replace(/^(?:(?:warning|important|note|caution|attention|draft)\b\W*)+/i, "");
+  return HOLD.exec(order.trim().replace(/[.!;]+$/, "").trim());
 }
 
 function namesOnlyPrs(reason: string): boolean {
@@ -180,4 +218,15 @@ export function refLabel(ref: PrRef, ownRepo: string): string {
 export function waitsForLabel(pr: { repo: string; waitsForPrs?: readonly PrRef[] }): string {
   const refs = (pr.waitsForPrs ?? []).map((r) => refLabel(r, pr.repo));
   return refs.length <= 1 ? (refs[0] ?? "") : `${refs.slice(0, -1).join(", ")} and ${refs[refs.length - 1]}`;
+}
+
+/** What holds a PR back by its description, as links: the merge order's open PRs, then the ones a hold names. */
+export function blockerRefs(pr: { waitsForPrs?: readonly PrRef[]; mergeHoldPrs?: readonly PrRef[] }): PrRef[] {
+  const all = [...(pr.waitsForPrs ?? []), ...(pr.mergeHoldPrs ?? [])];
+  return all.filter((ref, i) => all.findIndex((r) => refKey(r) === refKey(ref)) === i);
+}
+
+/** The one a single link opens: the first not known to be merged or closed, else the first. */
+export function firstBlocker(refs: readonly PrRef[], known: readonly BlockerPr[] = []): PrRef | null {
+  return refs.find((ref) => (known.find((k) => refKey(k) === refKey(ref))?.state ?? "OPEN") === "OPEN") ?? refs[0] ?? null;
 }
