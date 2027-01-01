@@ -261,6 +261,7 @@ export function hashSnapshot(s: DashboardResponse, { trackComments = true } = {}
     // A PR named "merge first" in the description merging moves nothing on this
     // one, yet its card must turn ready again.
     (p.waitsForPrs ?? []).map((r) => `${r.repo}#${r.number}`).join(","),
+    p.mergeHold,
     p.canBeMerged,
     // Flips on the clock alone — a PR nobody touches crosses the threshold with
     // no other field moving, and its badge and close action must still appear.

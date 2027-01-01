@@ -44,6 +44,7 @@ function pr(overrides: Partial<PullRequest>): PullRequest {
     blockedByStack: false,
     dependsOn: [],
     waitsForPrs: [],
+    mergeHold: null,
     requiredReviewPending: false,
     author: { login: "octocat", avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4" },
     createdAt: new Date(Date.now() - 864e5).toISOString(),
@@ -121,6 +122,24 @@ const FIXTURES: Record<string, PullRequest[]> = {
       hasHumanApproval: true,
       dependsOn: [{ repo: "acme/widgets", number: 102, url: "https://github.com/acme/widgets/pull/102" }],
       waitsForPrs: [{ repo: "acme/widgets", number: 102, url: "https://github.com/acme/widgets/pull/102" }],
+    }),
+  ],
+  hold: [
+    pr({
+      title: "ENG-111606 Describe binding pages to any user role",
+      number: 469,
+      issueKey: "ENG-111606",
+      hasHumanApproval: true,
+      hasNoReviews: false,
+      reviewers: [
+        { login: "anna", avatarUrl: "", reviewState: "approved" },
+        { login: "oleg", avatarUrl: "", reviewState: "pending" },
+      ],
+      mergeHold: "before the epic ENG-46111 is delivered and the clio release with clio#2235 is out",
+      failingChecks: [{ name: "Producer contract suite", kind: "check", state: "failure", url: null }],
+      checks: [{ name: "Producer contract suite", kind: "check", state: "failure", url: null }],
+      ciState: "failure",
+      needsAttention: true,
     }),
   ],
   curious: [

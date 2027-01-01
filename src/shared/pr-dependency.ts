@@ -24,7 +24,7 @@ export interface PrRef {
 export const MAX_DEPENDENCIES = 5;
 
 const KEYWORD =
-  /\b(?:merged?\s+(?:it\s+|this(?:\s+PR)?\s+)?(?:only\s+)?after|depends\s+on|dependent\s+on|blocked\s+by|waits\s+for)\b/i;
+  /\b(?:merged?\s+(?:it\s+|this(?:\s+PR)?\s+)?(?:only\s+)?after|depends\s+on|dependent\s+on|blocked\s+by|waits\s+for|do(?:\s+not|n['’]t)\s+merge\s+(?:(?:this|it)\s+(?:PR\s+)?)?(?:before|until|till|unless))\b/i;
 const NEGATION = /\b(?:no\s+longer|not|n't|never|no)\s*$/i;
 /** The end of the keyword's sentence: a stop followed by optional emphasis and a space or the line's end. */
 const SENTENCE_END = /[.;!?][*_]*(?:\s|$)/;
@@ -84,6 +84,8 @@ export function parseDependencies(body: string | null | undefined, prUrl: string
       const end = SENTENCE_END.exec(sentence);
       if (end) sentence = sentence.slice(0, end.index);
       rest = rest.slice(m.index + m[0].length);
+      // "Do not merge until #5 is out of QA" is a hold (`parseMergeHold`), not an order that #5's merge lifts.
+      if (/^do/i.test(m[0]) && !namesOnlyPrs(sentence.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1"))) continue;
       if (NEGATION.test(before.replace(/[*_]+/g, " ").trimEnd() + " ")) continue;
 
       let withoutUrls = sentence;
@@ -99,6 +101,71 @@ export function parseDependencies(body: string | null | undefined, prUrl: string
     }
   }
   return [...found.values()].slice(0, MAX_DEPENDENCIES);
+}
+
+/** Longest hold sentence kept: it is a pill and a tooltip, not the description. */
+const MAX_HOLD_CHARS = 200;
+/**
+ * "Do not merge [this] before/until …", or the bare order. The object may only
+ * be this PR: "do not merge duplicate rows" is about code. Group 1 is the
+ * condition; group 2 what follows a colon or a dash ("yet: the run merges it").
+ */
+const HOLD = /^(?:please\s+)?(?:do\s+not|don['’]t|must\s+not\s+be|not\s+to\s+be)\s+merged?(?:\s+or\s+release)?(?:\s+(?:this|it|the)(?:\s+(?:one|PR|pull\s+request))?(?=\W|$))?(?:\s+(?:yet|first|now))?\s*(?:[,(]?\s*((?:before|until|till|unless|without|while|as\s+long\s+as)\b.*)|[:—–-]\s*(.+))?$/i;
+/** What may be left of a hold that only names PRs, once the references are out. */
+const ONLY_PRS = /^(?:\W|\b(?:before|until|till|unless|is|are|has|have|been|gets?|merged|merges?|lands?|landed|first|and|or|the|PRs?|yet)\b)*$/i;
+
+/** One description line as plain text: links by their text, no emphasis, quote or list marks. */
+function plainLine(line: string): string {
+  return line
+    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, "$1")
+    .replace(/^[\s>]*(?:[-*+]\s+(?:\[ \]\s+)?|#{1,6}\s+)?/, "")
+    .replace(/\*+|__+/g, "")
+    .trim();
+}
+
+/**
+ * The description's own "Do not merge … before/until …", without its opening
+ * words ("before the release is out", ": the run merges it itself"); "" for a bare "Do not merge"; null when
+ * it says no such thing. Nothing can tell when such a condition is met, so the
+ * hold stands until the author edits the description.
+ *
+ * Only an order at the start of a sentence counts — "we do not merge …", a
+ * ticked task or a struck-out line is none. A hold that names nothing but PRs
+ * ("until #12 is merged") is a merge order, which `parseDependencies` reads and
+ * which lifts by itself.
+ */
+export function parseMergeHold(body: string | null | undefined): string | null {
+  if (!body) return null;
+  const lines = stripNonProse(body);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/\bmerged?\b/i.test(lines[i])) continue;
+    // A sentence may be wrapped: take the lines up to the paragraph's end, a few at most.
+    let text = plainLine(lines[i]);
+    for (let j = i + 1; j < lines.length && j <= i + 3; j++) {
+      if (/^[\s>]*(?:$|[-*+]\s|#{1,6}\s|\d+[.)]\s|\|)/.test(lines[j])) break;
+      text += ` ${plainLine(lines[j])}`;
+    }
+    for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
+      // A label or a sign in front is not part of it: "⚠️ Warning: do not merge …".
+      const order = sentence.replace(/^[^\p{L}\p{N}~[]+/u, "").replace(/^(?:(?:warning|important|note|caution|attention|draft)\b\W*)+/i, "");
+      const m = HOLD.exec(order.replace(/[.!;]+$/, "").trim());
+      if (!m) continue;
+      const reason = m[2] ? `: ${m[2].trim()}` : (m[1] ?? "").trim();
+      if (reason && namesOnlyPrs(reason)) continue;
+      return reason.length > MAX_HOLD_CHARS ? `${reason.slice(0, MAX_HOLD_CHARS - 1).trimEnd()}…` : reason;
+    }
+  }
+  return null;
+}
+
+function namesOnlyPrs(reason: string): boolean {
+  const rest = reason.replace(PR_URL, " ").replace(REPO_REF, " ").replace(BARE_REF, " ");
+  return rest !== reason && ONLY_PRS.test(rest);
+}
+
+/** "Do not merge before the release is out" — the hold in the PR's own words. */
+export function mergeHoldLabel(hold: string): string {
+  return !hold ? "Do not merge" : hold.startsWith(":") ? `Do not merge${hold}` : `Do not merge ${hold}`;
 }
 
 /** "#4620", or "owner/repo#12" for another repository. */

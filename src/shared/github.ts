@@ -2,7 +2,7 @@ import { readApproval } from "./approval-feedback";
 import { DEFAULT_SEARCH_LIMIT, validateSearchLimit } from "./config";
 import { ISSUE_KEY_PATTERN } from "./issue-key";
 import { TASK_KEYS_PER_SEARCH, taskPrsQuery, titleIssueKey } from "./task-prs";
-import { parseDependencies, type PrRef } from "./pr-dependency";
+import { parseDependencies, parseMergeHold, type PrRef } from "./pr-dependency";
 import type {
   CheckItem,
   CheckState,
@@ -903,11 +903,13 @@ export function mapPr(
   // approval in hand is not the one the rules ask for, e.g. a code owner's.
   const requiredReviewPending =
     hasHumanApproval && pr.reviewDecision === "REVIEW_REQUIRED" && pr.mergeStateStatus === "BLOCKED";
+  const mergeHold = parseMergeHold(pr.body);
   const canBeMerged =
     !pr.isDraft &&
     pr.mergeable === "MERGEABLE" &&
     pr.mergeStateStatus !== "BEHIND" &&
     !blockedByStack &&
+    mergeHold == null &&
     hasHumanApproval &&
     !hasUnaddressedChangeRequest &&
     !hasUnaddressedReviewFeedback &&
@@ -937,6 +939,7 @@ export function mapPr(
     dependsOn: parseDependencies(pr.body, pr.url),
     // Set by `resolveDependencies` once it knows which of `dependsOn` are still open.
     waitsForPrs: [],
+    mergeHold,
     requiredReviewPending,
     author: pr.author,
     createdAt: pr.createdAt,

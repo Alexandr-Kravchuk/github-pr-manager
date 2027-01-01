@@ -219,6 +219,7 @@ export function toUpsourcePrs(
       blockedByStack: false,
       dependsOn: [],
       waitsForPrs: [],
+      mergeHold: null,
       requiredReviewPending: false,
       author: author ? { login: author.login, avatarUrl: author.avatarUrl } : null,
       createdAt,

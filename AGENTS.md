@@ -159,7 +159,13 @@ Three layers:
   "Ready to merge" while its own description said #4620 first. The body is
   read in the hydrate but never kept on the PR; the card's "⏸ Waits for #N"
   pill (`WaitsForBadge`), the agent's idle reason and the Board's hold
-  (`MERGE_HOLDS`' `dependency`, first) name it; a host
+  (`MERGE_HOLDS`' `dependency`, first) name it; an order not to merge yet
+  ("Do not merge this before the release is out" — `parseMergeHold` in the same
+  file, only at a sentence's start and only about this PR) sets `mergeHold`,
+  which takes `canBeMerged` away until the description no longer says it, and
+  shows as the card's "⛔ Do not merge …" pill (`MergeHoldBadge`), before the
+  red check that may only guard it (clio-knowledge#469); one that names nothing
+  but PRs ("until #12 is merged") is read as a merge order instead; a host
   whose schema has no `stack` field is read again without it and remembered for
   the app run. The stack badge and Claude split buttons use `useAnchoredMenu`
   and portal their menus to <body> so table cells cannot clip them. The menu

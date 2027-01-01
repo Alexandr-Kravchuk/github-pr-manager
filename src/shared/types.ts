@@ -734,6 +734,12 @@ export interface PullRequest {
    */
   waitsForPrs: PrRef[];
   /**
+   * The description's own "Do not merge … before/until …", less those opening
+   * words; "" for a bare "Do not merge", null for none (`parseMergeHold` in
+   * `pr-dependency.ts`). While it stands, `canBeMerged` is false.
+   */
+  mergeHold: string | null;
+  /**
    * Branch protection still demands a review the PR does not have yet — most
    * often a code owner's approval, or more approvals than it got. GitHub says
    * so with `reviewDecision: REVIEW_REQUIRED` together with

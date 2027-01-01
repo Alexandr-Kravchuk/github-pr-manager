@@ -23,6 +23,7 @@ import { ClaudeButton } from "./ClaudeButton";
 import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
+import { MergeHoldBadge } from "./MergeHoldBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
 import { ClaudeEnabledContext } from "./claude-context";
 import { AgentContext } from "./agent-context";
@@ -572,6 +573,7 @@ function Row({
 
       <td className={cn("py-1.5 text-xs", COLUMN_CLASS.review)}>
         <ReviewCell pr={pr} />
+        <MergeHoldBadge pr={pr} variant="cell" className="ml-1" />
         <WaitsForBadge pr={pr} variant="cell" className="ml-1" />
       </td>
 

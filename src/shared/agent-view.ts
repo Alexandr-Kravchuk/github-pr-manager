@@ -2,7 +2,7 @@ import type { NotifyEventKind } from "./notify";
 import type { PlanStep } from "./agent-stream";
 import { resultCard } from "./agent-result";
 import { isReviewDue } from "./pr-filter";
-import { waitsForLabel } from "./pr-dependency";
+import { mergeHoldLabel, waitsForLabel } from "./pr-dependency";
 import type { AgentAction, AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest } from "./types";
 
 /**
@@ -791,7 +791,7 @@ export function feedbackFrom(pr: Pick<PullRequest, "reviewFeedback">): string[] 
 
 /** One thing that holds a PR of yours back from Merge, in each place's words. */
 export interface MergeHold {
-  key: "dependency" | "ci" | "reviewers" | "feedback" | "required" | "behind" | "threads" | "unmergeable";
+  key: "dependency" | "hold" | "ci" | "reviewers" | "feedback" | "required" | "behind" | "threads" | "unmergeable";
   holds: (pr: PullRequest) => boolean;
   /** The agent's reason for leaving the PR idle (`mergeBlocker`). Null: a setting decides it there (open threads). */
   blocker: ((pr: PullRequest) => string) | null;
@@ -814,6 +814,13 @@ export const MERGE_HOLDS: readonly MergeHold[] = [
     holds: (pr) => (pr.waitsForPrs?.length ?? 0) > 0,
     blocker: (pr) => `Waits for ${waitsForLabel(pr)} to merge first`,
     card: (pr) => ({ who: waitsForLabel(pr), text: `its description says to merge ${waitsForLabel(pr)} first`, short: `waits for ${waitsForLabel(pr)}` }),
+  },
+  // "Do not merge before the release" in the description: only the author can lift it.
+  {
+    key: "hold",
+    holds: (pr) => pr.mergeHold != null,
+    blocker: (pr) => `Its description says: ${mergeHoldLabel(pr.mergeHold ?? "")}`,
+    card: (pr) => ({ who: "Its description", text: `its description says "${mergeHoldLabel(pr.mergeHold ?? "")}"`, short: mergeHoldLabel(pr.mergeHold ?? "") }),
   },
   { key: "ci", holds: (pr) => pr.ciState === "pending", blocker: () => "CI is still running", card: () => ({ who: "CI", text: "CI is still running", short: "CI running" }) },
   {
@@ -1216,6 +1223,8 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
     if (kind === "draft") return "Draft — the agent self-reviews it once it's ready for review";
     if (kind === "fixYourself") {
       const parts: string[] = [];
+      // First: a red check may only guard the hold, and then there is nothing to fix.
+      if (pr.mergeHold != null) parts.push(mergeHoldLabel(pr.mergeHold));
       if (pr.ciState === "failure") {
         const names = pr.failingChecks.map((c) => c.name);
         parts.push(names.length > 0 ? `CI failing: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}` : "CI failing");

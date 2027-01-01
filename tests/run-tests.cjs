@@ -3190,6 +3190,46 @@ test("parseDependencies: what is not a merge order", () => {
   assert.deepStrictEqual(deps(""), []);
   assert.strictEqual(deps("Depends on #1 #2 #3 #4 #5 #6 #7").length, prDependency.MAX_DEPENDENCIES);
 });
+test("parseMergeHold: the real clio-knowledge#469 warning, in its own words", () => {
+  const body = "🔗 **Jira:** [ENG-111606](https://x/browse/ENG-111606)\n\n> [!WARNING]\n> **Do not merge this before the epic [ENG-46111](https://x/browse/ENG-46111) is delivered and the clio release with [clio#2235](https://github.com/a/clio/pull/2235) is out.** Merging publishes the guide.\n\n## What changes\n";
+  assert.strictEqual(prDependency.parseMergeHold(body), "before the epic ENG-46111 is delivered and the clio release with clio#2235 is out");
+  assert.deepStrictEqual(deps(body), [], "the PR it mentions is not the whole condition");
+});
+test("parseMergeHold: the forms it reads", () => {
+  const hold = prDependency.parseMergeHold;
+  assert.strictEqual(hold("DO NOT MERGE"), "");
+  assert.strictEqual(hold("## Do not merge yet!"), "");
+  assert.strictEqual(hold("⚠️ **Warning:** please don't merge this PR until 8.3 is released."), "until 8.3 is released");
+  assert.strictEqual(hold("- [ ] Do not merge until QA signs off"), "until QA signs off");
+  assert.strictEqual(hold("Ready. Do not merge it before\nthe release is out.\n\nMore"), "before the release is out");
+  assert.strictEqual(hold("**Draft: do not merge yet.** It needs two releases first."), "");
+  assert.strictEqual(hold("Do not merge or release this before the epic is delivered."), "before the epic is delivered");
+  assert.strictEqual(hold("Do not merge yet: the SDLC run merges this PR itself."), ": the SDLC run merges this PR itself");
+  assert.strictEqual(prDependency.mergeHoldLabel(": the run merges it"), "Do not merge: the run merges it");
+  assert.strictEqual(prDependency.mergeHoldLabel("before X"), "Do not merge before X");
+  assert.strictEqual(hold(`Do not merge until ${"x".repeat(400)}`).length, 200);
+});
+test("parseMergeHold: what is not a hold", () => {
+  for (const body of [
+    null, "", "Do not merge duplicate rows before saving.", "We do not merge until the cache is warm.", "Fixes the merge of settings.",
+    "- [x] Do not merge until QA signs off", "~~Do not merge before the release~~", "<!-- Do not merge before X -->", "```\nDo not merge\n```", "`Do not merge`",
+  ]) assert.strictEqual(prDependency.parseMergeHold(body), null, String(body));
+});
+test("a hold that only names PRs is a merge order, which lifts when they merge", () => {
+  for (const body of ["Do not merge until #12 is merged.", "**Don't merge this before [#12](https://creatio.ghe.com/engineering/creatio-ui/pull/12) lands**"]) {
+    assert.strictEqual(prDependency.parseMergeHold(body), null, body);
+    assert.deepStrictEqual(deps(body), ["engineering/creatio-ui#12"], body);
+  }
+  assert.strictEqual(prDependency.parseMergeHold("Do not merge until #12 is tested"), "until #12 is tested");
+  assert.deepStrictEqual(deps("Do not merge until #12 is tested"), []);
+});
+test("mapPr: a hold in the description takes Ready to merge and the green accent away", () => {
+  const pr = github.mapPr(rawPr({ body: "Do not merge before the release." }), "GH", ["author"], null);
+  assert.strictEqual(pr.mergeHold, "before the release");
+  assert.strictEqual(pr.canBeMerged, false);
+  assert.strictEqual(prFilter.prSignal(pr, { trackComments: true }), "attention");
+  assert.strictEqual(github.mapPr(rawPr(), "GH", ["author"], null).mergeHold, null);
+});
 test("mapPr: a description's merge order is parsed, and nothing is waited for yet", () => {
   const pr = github.mapPr(rawPr({ body: "Merge after #2." }), "GH", ["author"], null);
   assert.deepStrictEqual(pr.dependsOn.map((r) => r.number), [2]);
