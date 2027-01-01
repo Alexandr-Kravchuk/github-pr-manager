@@ -3242,6 +3242,23 @@ test("parseMergeHold: the PRs its sentence names, whatever the link's text says"
   assert.strictEqual(readHold(`Do not merge until [the fix](${pull}) is merged`), null, "only a PR: a merge order");
   assert.deepStrictEqual(deps(`Do not merge until [the fix](${pull}) is merged`), ["engineering/core#7"]);
 });
+test("mergeHoldSummary: a hold for a release says which one is needed; any other keeps its words", () => {
+  const short = (body) => { const h = readHold(body); return prDependency.mergeHoldSummary({ mergeHold: h.text, mergeHoldPrs: h.prs }); };
+  const pull = "https://creatio.ghe.com/a/clio/pull/2235";
+  for (const body of [
+    `Do not merge this before the epic ENG-46111 is delivered and the clio release with [clio#2235](${pull}) is out.`,
+    `Do not merge before [clio#2235](${pull}) is released.`,
+    `Do not merge before the release with [clio#2235](${pull}) is out.`,
+    "Do not merge before the clio release that carries the steps (a/clio#2010): this guidance publishes at once.",
+  ]) assert.strictEqual(short(body), "Needs a new clio release", body);
+  for (const [body, want] of [
+    ["Do not merge until QA signs off", "Do not merge until QA signs off"],
+    ["Do not merge before the release is out", "Do not merge before the release is out"],
+    ["Do not merge until the clio release notes are written", "Do not merge until the clio release notes are written"],
+    ["Do not merge yet: merge it before the clio release", "Do not merge yet"],
+    ["Do not merge", "Do not merge"],
+  ]) assert.strictEqual(short(body), want);
+});
 test("firstBlocker: the first still open, else the first", () => {
   const [a, b] = [1, 2].map((number) => ({ repo: "a/b", number, url: `u${number}` }));
   assert.strictEqual(prDependency.firstBlocker([a, b], [{ ...a, state: "MERGED" }]), b);

@@ -163,7 +163,8 @@ Three layers:
   ("Do not merge this before the release is out" — `parseMergeHold` in the same
   file, only at a sentence's start and only about this PR) sets `mergeHold`,
   which takes `canBeMerged` away until the description no longer says it, and
-  shows as the card's "⛔ Do not merge …" pill (`MergeHoldBadge`), before the
+  shows as the card's "⛔ Needs a new clio release" pill (`MergeHoldBadge`; the
+  hold in short, `mergeHoldSummary`, the description's words on hover), before the
   red check that may only guard it (clio-knowledge#469); one that names nothing
   but PRs ("until #12 is merged") is read as a merge order instead. Each PR
   either sentence names is a link (`BlockerLink`) with the umbrella marker's

@@ -220,6 +220,28 @@ export function waitsForLabel(pr: { repo: string; waitsForPrs?: readonly PrRef[]
   return refs.length <= 1 ? (refs[0] ?? "") : `${refs.slice(0, -1).join(", ")} and ${refs[refs.length - 1]}`;
 }
 
+const RELEASE_OF = /([\w.-]+)\s+release\b(?!\s+(?:notes|branch|candidate))/gi;
+const NO_NAME = /^(?:an?|the|this|that|its|next|new|first|or|and|with|to|before|after|until)$/i;
+
+/**
+ * The hold in a few words, for a pill: "Needs a new clio release" when it waits
+ * for a product's release — the one it names, else the repository of the PR to
+ * be released, "Do not merge yet" for an explanation. Any other condition is the hold in its own words (`mergeHoldLabel`).
+ */
+export function mergeHoldSummary(pr: { mergeHold: string | null; mergeHoldPrs?: readonly PrRef[] }): string {
+  const hold = pr.mergeHold ?? "";
+  // After a colon comes an explanation, not a condition ("yet: the SDLC run merges this PR itself").
+  if (hold.startsWith(":")) return "Do not merge yet";
+  if (/^(?:before|until|till|unless|without)\b/i.test(hold)) {
+    const condition = hold.split(": ")[0];
+    const named = [...condition.matchAll(RELEASE_OF)].map((m) => m[1]).find((name) => !NO_NAME.test(name));
+    const ref = pr.mergeHoldPrs?.[0];
+    const product = named ?? (ref && /\breleased?\b(?!\s+(?:notes|branch|candidate))/i.test(condition) ? ref.repo.split("/")[1] : null);
+    if (product) return `Needs a new ${product} release`;
+  }
+  return mergeHoldLabel(hold);
+}
+
 /** What holds a PR back by its description, as links: the merge order's open PRs, then the ones a hold names. */
 export function blockerRefs(pr: { waitsForPrs?: readonly PrRef[]; mergeHoldPrs?: readonly PrRef[] }): PrRef[] {
   const all = [...(pr.waitsForPrs ?? []), ...(pr.mergeHoldPrs ?? [])];

@@ -2,7 +2,7 @@ import type { NotifyEventKind } from "./notify";
 import type { PlanStep } from "./agent-stream";
 import { resultCard } from "./agent-result";
 import { isReviewDue } from "./pr-filter";
-import { mergeHoldLabel, waitsForLabel } from "./pr-dependency";
+import { mergeHoldLabel, mergeHoldSummary, waitsForLabel } from "./pr-dependency";
 import type { AgentAction, AgentItem, AgentRunState, AgentSettings, AgentState, PullRequest } from "./types";
 
 /**
@@ -819,8 +819,8 @@ export const MERGE_HOLDS: readonly MergeHold[] = [
   {
     key: "hold",
     holds: (pr) => pr.mergeHold != null,
-    blocker: (pr) => `Its description says: ${mergeHoldLabel(pr.mergeHold ?? "")}`,
-    card: (pr) => ({ who: "Its description", text: `its description says "${mergeHoldLabel(pr.mergeHold ?? "")}"`, short: mergeHoldLabel(pr.mergeHold ?? "") }),
+    blocker: (pr) => mergeHoldSummary(pr),
+    card: (pr) => ({ who: "Its description", text: `its description says "${mergeHoldLabel(pr.mergeHold ?? "")}"`, short: mergeHoldSummary(pr) }),
   },
   { key: "ci", holds: (pr) => pr.ciState === "pending", blocker: () => "CI is still running", card: () => ({ who: "CI", text: "CI is still running", short: "CI running" }) },
   {
@@ -1224,7 +1224,7 @@ export function stageLine(stage: BoardStage, pr: PullRequest | null): string {
     if (kind === "fixYourself") {
       const parts: string[] = [];
       // First: a red check may only guard the hold, and then there is nothing to fix.
-      if (pr.mergeHold != null) parts.push(mergeHoldLabel(pr.mergeHold));
+      if (pr.mergeHold != null) parts.push(mergeHoldSummary(pr));
       if (pr.ciState === "failure") {
         const names = pr.failingChecks.map((c) => c.name);
         parts.push(names.length > 0 ? `CI failing: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}` : "CI failing");

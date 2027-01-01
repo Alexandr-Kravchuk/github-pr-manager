@@ -1,5 +1,5 @@
 import { useContext, type ReactNode } from "react";
-import { blockerRefs, type PrRef } from "../../../shared/pr-dependency";
+import { blockerRefs, mergeHoldLabel, type PrRef } from "../../../shared/pr-dependency";
 import { repoShortName } from "../../../shared/pr-table";
 import type { PullRequest } from "../../../shared/types";
 import { cn } from "../format";
@@ -76,7 +76,13 @@ export function BlockerLinks({ pr }: { pr: PullRequest }) {
     <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
       <span>Waits for</span>
       {refs.map((ref) => (
-        <BlockerLink key={ref.url} pr={pr} blocker={ref} className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300" />
+        <BlockerLink
+          key={ref.url}
+          pr={pr}
+          blocker={ref}
+          // The card says the hold in short: its whole condition is here.
+          why={pr.mergeHold != null && pr.mergeHoldPrs?.some((h) => h.url === ref.url) ? mergeHoldLabel(pr.mergeHold) : undefined}
+          className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300" />
       ))}
     </div>
   );
