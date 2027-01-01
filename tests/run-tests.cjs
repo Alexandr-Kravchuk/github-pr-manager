@@ -10764,8 +10764,8 @@ test("emptyStateKind: no-match as soon as anything narrows", () => {
     test("claude button: every launch kind has button text; the table widens only while it shows", () => {
       for (const k of ["drive", "review", "codexReview", "close", "explain", "explainVisual", "open"]) assert.ok(cl.CLAUDE_BUTTON_TEXT[k], k);
       const tbl = require(path.join(__dirname, "../dist/main/shared/pr-table.js"));
-      assert.strictEqual(tbl.actionsColumnRem(false), 5);
-      assert.strictEqual(tbl.actionsColumnRem(true), 5 + tbl.CLAUDE_ACTIONS_EXTRA_REM);
+      assert.strictEqual(tbl.actionsColumnRem(false), 1);
+      assert.strictEqual(tbl.actionsColumnRem(true), 1 + tbl.CLAUDE_ACTIONS_EXTRA_REM);
     });
 
     test("claude launch: prompt template fills {url}, an empty one falls back to the default", () => {

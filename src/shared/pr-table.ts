@@ -98,7 +98,7 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
     defaultDir: "asc",
     // Its own column so every row's number and title start at the same x; a
     // longer name truncates, the full `host · owner/repo` is on hover.
-    minWidthRem: 8,
+    minWidthRem: 7,
   },
   {
     key: "pr",
@@ -140,7 +140,7 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
     sortable: true,
     defaultDir: "asc",
     // Its widest cell is "No reviews".
-    minWidthRem: 7,
+    minWidthRem: 6.25,
   },
   {
     key: "ci",
@@ -149,8 +149,9 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
     align: "left",
     sortable: true,
     defaultDir: "asc",
-    // A glyph and a two-digit count ("✓ 24" measures ~2rem) plus padding.
-    minWidthRem: 3.25,
+    // A glyph and a two-digit count ("✓ 24" measures ~2rem), the readiness
+    // button and padding, on one line.
+    minWidthRem: 4.25,
   },
   {
     key: "comments",
@@ -181,7 +182,7 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
     sortable: true,
     defaultDir: "desc",
     // "just now" / "12mo ago" — the widest relative time `relativeTime` emits.
-    minWidthRem: 6.5,
+    minWidthRem: 5.5,
   },
   {
     // Shown only while the PR agent is on (`visibleColumns`). Not sortable: its
@@ -201,9 +202,10 @@ export const TABLE_COLUMNS: readonly TableColumn[] = [
     align: "right",
     sortable: false,
     defaultDir: "asc",
-    // Three icon buttons at their widest (mark-as-seen only appears sometimes).
-    // The labelled Claude button adds CLAUDE_ACTIONS_EXTRA_REM while it is on.
-    minWidthRem: 5,
+    // Only its padding: the icon buttons float over the row's end while it is
+    // hovered or selected, so they take no width from the titles. The labelled
+    // Claude button adds CLAUDE_ACTIONS_EXTRA_REM while it is on.
+    minWidthRem: 1,
   },
 ];
 
@@ -273,9 +275,8 @@ export function parseColumnWidths(value: unknown): ColumnWidths {
 
 /**
  * Width the labelled Claude button adds to the actions column: the widest one
- * ("Drive to green" with its menu arrow, ~7.4rem measured) plus its margin, so the cell fits copy,
- * ignore, mark-as-seen and that button with nothing to spare. Any surplus shows
- * up as a gap between Updated and the right-aligned buttons — 8 left ~2rem of it.
+ * ("Drive to green" with its menu arrow, ~7.4rem measured). The row's icon
+ * buttons need no room here — they float beside it on hover.
  */
 export const CLAUDE_ACTIONS_EXTRA_REM = 7.5;
 

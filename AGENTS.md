@@ -1003,7 +1003,9 @@ already has keeps the ledger's reason
   one letter. Every column is resizable (a grip on its header edge, drag or
   arrow keys, double-click to reset; the dragged widths persist in rem as one
   `tableColumnWidths` map with the other view prefs, and cells clip with
-  `overflow-hidden` so a narrowed column can't paint over its neighbour). The
+  `overflow-hidden` so a narrowed column can't paint over its neighbour). The row's icon buttons
+  (mark as seen, copy, ignore, close) float beside the Actions cell on hover or
+  selection, so they take no width from the titles. The
   Pull-request column is the elastic one: until it is dragged it carries no
   width and absorbs the window's slack, and once dragged a trailing auto-width filler
   column takes the slack instead — a declared width on every column would

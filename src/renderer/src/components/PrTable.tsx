@@ -112,12 +112,13 @@ const COLUMN_CLASS: Record<TableColumnKey, string> = {
   age: "overflow-hidden px-2 text-right",
   updated: "overflow-hidden px-2 text-right",
   agent: "overflow-hidden px-2",
-  actions: "overflow-hidden px-2 text-right",
+  // Clips inside the cell instead: the hover buttons stick out of it.
+  actions: "p-0",
 };
 
 /**
- * The Actions column is pinned to the right edge of the scroll box: copy,
- * ignore and Claude stay reachable however far the table is scrolled sideways.
+ * The Actions column is pinned to the right edge of the scroll box: Claude, and
+ * copy and ignore beside it on hover, stay reachable however far the table is scrolled sideways.
  * `sticky` needs an opaque background (set per cell) or the scrolled cells show
  * through, and the left shadow marks where the pinned part begins.
  */
@@ -579,7 +580,7 @@ function Row({
         <WaitsForBadge pr={pr} variant="cell" className="ml-1" />
       </td>
 
-      <td className={cn("py-1.5 text-xs tabular-nums", COLUMN_CLASS.ci)}>
+      <td className={cn("whitespace-nowrap py-1.5 text-xs tabular-nums", COLUMN_CLASS.ci)}>
         <CiCell pr={pr} />
         <ReviewReadinessButton pr={pr} compact />
       </td>
@@ -621,47 +622,55 @@ function Row({
       {filler && <td aria-hidden />}
 
       <td className={cn("py-1.5", COLUMN_CLASS.actions, ACTIONS_STICKY, "bg-canvas group-hover:bg-[color-mix(in_srgb,var(--elevated)_50%,var(--canvas))]")}>
-        <span className="inline-flex items-center justify-end gap-0.5">
-          {pr.hasNewActivity && (
+        <div className="flex items-center justify-end">
+          {/* Floats left of the cell while the row is hovered or selected: in
+              the cell, these took their width from every title. */}
+          <span className="absolute right-full top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-l bg-elevated px-1 py-0.5 opacity-0 focus-within:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+            {pr.hasNewActivity && (
+              <button
+                type="button"
+                onClick={() => onMarkSeen(pr)}
+                title="Mark as seen"
+                aria-label="Mark as seen"
+                className="rounded p-0.5 text-xs text-fg-muted hover:bg-elevated hover:text-fg"
+              >
+                ✓
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onMarkSeen(pr)}
-              title="Mark as seen"
-              aria-label="Mark as seen"
-              className="rounded p-0.5 text-xs text-fg-muted hover:bg-elevated hover:text-fg"
+              onClick={copyUrl}
+              title={copied ? "Copied" : "Copy PR link"}
+              aria-label="Copy PR link"
+              className={cn(
+                "rounded p-0.5 hover:bg-elevated",
+                copied ? "text-emerald-600 dark:text-emerald-400" : "text-fg-faint hover:text-fg-secondary",
+              )}
             >
-              ✓
+              <RowIcon kind={copied ? "check" : "copy"} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={copyUrl}
-            title={copied ? "Copied" : "Copy PR link"}
-            aria-label="Copy PR link"
-            className={cn(
-              "rounded p-0.5 hover:bg-elevated",
-              copied ? "text-emerald-600 dark:text-emerald-400" : "text-fg-faint hover:text-fg-secondary",
-            )}
-          >
-            <RowIcon kind={copied ? "check" : "copy"} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleIgnore(pr)}
-            title={pr.isIgnored ? "Un-ignore (show on the dashboard)" : "Ignore (hide from the dashboard)"}
-            aria-label={pr.isIgnored ? "Un-ignore PR" : "Ignore PR"}
-            className={cn(
-              "rounded p-0.5 hover:bg-elevated",
-              pr.isIgnored ? "text-sky-600 dark:text-sky-400" : "text-fg-faint hover:text-fg-secondary",
-            )}
-          >
-            <RowIcon kind={pr.isIgnored ? "eye" : "eye-off"} />
-          </button>
-          {/* Closing and Claude work on GitHub PRs only. */}
-          {!upsource && <StaleCloseButton pr={pr} iconOnly />}
+            <button
+              type="button"
+              onClick={() => onToggleIgnore(pr)}
+              title={pr.isIgnored ? "Un-ignore (show on the dashboard)" : "Ignore (hide from the dashboard)"}
+              aria-label={pr.isIgnored ? "Un-ignore PR" : "Ignore PR"}
+              className={cn(
+                "rounded p-0.5 hover:bg-elevated",
+                pr.isIgnored ? "text-sky-600 dark:text-sky-400" : "text-fg-faint hover:text-fg-secondary",
+              )}
+            >
+              <RowIcon kind={pr.isIgnored ? "eye" : "eye-off"} />
+            </button>
+            {/* Closing and Claude work on GitHub PRs only. */}
+            {!upsource && <StaleCloseButton pr={pr} iconOnly />}
+          </span>
           {/* Last, so it sits on the row's right edge where the eye lands. */}
-          {!upsource && <ClaudeButton pr={pr} trackComments={trackComments} compact className="ml-1" />}
-        </span>
+          {!upsource && (
+            <div className="flex min-w-0 justify-end overflow-x-clip px-2">
+              <ClaudeButton pr={pr} trackComments={trackComments} compact />
+            </div>
+          )}
+        </div>
       </td>
     </tr>
   );
