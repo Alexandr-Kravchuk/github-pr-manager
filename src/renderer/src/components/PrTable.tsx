@@ -17,6 +17,7 @@ import {
 } from "../../../shared/pr-table";
 import type { PullRequest, ReviewerState } from "../../../shared/types";
 import { cn, relativeTime } from "../format";
+import { navProps } from "../pr-nav";
 import { AuthorButton } from "./AuthorButton";
 import { Avatar } from "./card-controls";
 import { ClaudeButton } from "./ClaudeButton";
@@ -473,6 +474,7 @@ function Row({
 
   return (
     <tr
+      {...navProps(pr)}
       className={cn(
         // Opaque hover colour (elevated at 50% over the canvas, mixed rather
         // than alpha) so the sticky Actions cell can repeat it exactly without

@@ -1,5 +1,8 @@
 import { cn } from "../format";
-import { VIEW_MODES, VIEW_MODE_TITLES, type ViewMode } from "../../../shared/view-mode";
+import { VIEW_MODES, VIEW_MODE_TITLES, viewModeDigit, type ViewMode } from "../../../shared/view-mode";
+
+/** The shortcut's modifier as the View menu writes it on this system. */
+const MOD_KEY = /Mac/.test(navigator.userAgent) ? "⌘" : "Ctrl+";
 
 /**
  * The display-variant switch, shaped like Finder's view switch: one segmented
@@ -32,7 +35,7 @@ export function ViewSwitch({
             key={mode}
             type="button"
             onClick={() => onChange(mode)}
-            title={VIEW_MODE_TITLES[mode]}
+            title={`${VIEW_MODE_TITLES[mode]} (${MOD_KEY}${viewModeDigit(mode)})`}
             aria-label={VIEW_MODE_TITLES[mode]}
             aria-pressed={active}
             className={cn(

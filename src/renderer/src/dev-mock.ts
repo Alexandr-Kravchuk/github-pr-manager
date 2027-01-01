@@ -1590,6 +1590,8 @@ const api: PrManagerApi = {
   onOpenSettings: () => () => {},
   onRefreshRequest: () => () => {},
   onFindRequest: () => () => {},
+  onViewModeRequest: () => () => {},
+  reportViewMode: async () => {},
   getAgentState: async () => agentState,
   agentAction: async (action) => mockAgentAction(action),
   revealAgentLog: async () => {},

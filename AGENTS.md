@@ -859,7 +859,7 @@ already has keeps the ledger's reason
   `pr-table.js`, `view-mode.js`, `claude-launch.js`, `claude-sessions.js`,
   `settings-search.js`, `host-status.js`, `jira-status.js`, `stale.js`, `agent-defaults.js`, `agent-publish.js`,
   `agent-stream.js`, `agent-result.js`, `agent-view.js`, `agent-diagrams.js`,
-  `agent-reapprove.js`, `agent-stack.js`, `agent-explain.js`, `approval-feedback.js`, `weather.js`, `ui-style.js`, `refresh-show.js` and `upsource.js` stay free of `node:` builtin references, so the
+  `agent-reapprove.js`, `agent-stack.js`, `agent-explain.js`, `approval-feedback.js`, `weather.js`, `ui-style.js`, `refresh-show.js`, `list-nav.js` and `upsource.js` stay free of `node:` builtin references, so the
   invariant can't regress unnoticed; extend that list before value-importing
   another `shared` module.
 - **renderer** (`src/renderer`, Vite + React + Tailwind v4) — the dashboard UI.
@@ -1123,6 +1123,28 @@ separate directory. Skill resources and scripts stay beside their `SKILL.md`.
   Settings screen is open: a refresh there would spend a GraphQL request behind
   a screen that shows none of it, and switching the view out from under an
   in-progress edit (a half-typed Jira token) was rejected instead.
+- **The display variants are CmdOrCtrl+1…4**, radio items in View in the
+  order of `VIEW_MODES` (`menu:view-mode`). The renderer owns the mode, and
+  Electron ticks a radio item on its own click, so every change is reported
+  back (`view-mode:report` → `markViewMode`), and a press the Settings screen
+  ignores is answered with the mode still on view.
+- **Walking the list from the keyboard** (Roomy, Cozy, Compact; not the
+  Board): `shared/list-nav.ts` decides the keys, `renderer/src/pr-nav.ts` moves.
+  J / K start and go on in list order, the arrows follow the grid once a PR is
+  selected (before that they scroll the page), Enter opens, C copies the link,
+  I ignores and goes on to the neighbour, Esc leaves; Enter or ↓ in the search
+  box goes to the first PR found and Esc there clears it. The selected PR is
+  the focused one (`navProps` on every card, tile and row: a new one needs
+  it), so a move re-renders nothing. Letters are read by the key's place when
+  the layout is not Latin: on a Ukrainian layout J types "о".
+- **An ignore shows a toast with Undo** (`ActionToast`), since the PR leaves the
+  list at once. An empty list offers only buttons that bring rows back
+  (`emptyStateActions`). Folded groups persist with the view preferences
+  (`parseFoldedGroups`), never pruned against the groups on screen.
+- **The Dock badge** (`main/dock-badge.ts`, macOS) is the Board's Your turn with
+  no filter on (`yourTurnCount`). It is updated before the window-visibility
+  gates, since a hidden window is when it is all you see, and macOS shows it
+  only while the app may badge its icon (System Settings › Notifications).
 - Settings never contain tokens; tokens are resolved per host via `gh` at fetch
   time (`config.ts`).
 - **A save never erases a field another build wrote.** Loading reads a field

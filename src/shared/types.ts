@@ -5,6 +5,7 @@
 import type { CloseStaleOptions, CloseStaleResult, JiraTaskInfo } from "./stale";
 import type { GroupLaunchAction } from "./claude-launch";
 import type { BlockerPr, PrRef } from "./pr-dependency";
+import type { ViewMode } from "./view-mode";
 
 /** Normalized check (CI) state on top of GitHub's various terms. */
 export type CheckState =
@@ -1859,6 +1860,13 @@ export interface PrManagerApi {
    * the search box of the screen on view. Returns an unsubscribe function.
    */
   onFindRequest(listener: () => void): () => void;
+  /**
+   * Subscribe to the menu's display variants (CmdOrCtrl+1…4). The renderer owns
+   * the mode, so it answers with `reportViewMode`. Returns an unsubscribe function.
+   */
+  onViewModeRequest(listener: (mode: ViewMode) => void): () => void;
+  /** Tells main which display variant is on view, for the tick in the View menu. */
+  reportViewMode(mode: ViewMode): Promise<void>;
 }
 
 /** Auto-update lifecycle, pushed from main as electron-updater progresses. */

@@ -1072,6 +1072,16 @@ export function stageColumns(shown: readonly PullRequest[], all: readonly PullRe
   return board;
 }
 
+/**
+ * How many cards the Board has in Your turn, with no filter of yours on: drafts
+ * and ignored PRs are out, as on a fresh dashboard, and so is what you set
+ * aside. The Dock badge's number.
+ */
+export function yourTurnCount(prs: readonly PullRequest[], state: Pick<AgentState, "items" | "setAside">, ctx: StageContext): number {
+  const board = stageColumns(prs.filter((p) => !p.isIgnored && !p.isDraft), prs, state, ctx);
+  return board.mine.you.length + board.review.you.length;
+}
+
 const EVENT_WORD: Record<string, string> = { APPROVE: "Approve", REQUEST_CHANGES: "Request changes", COMMENT: "Comment" };
 /** A drive on the feedback in your PR's approvals and nothing else. */
 export function isFeedbackOnly(reasons: readonly string[] | undefined): boolean {

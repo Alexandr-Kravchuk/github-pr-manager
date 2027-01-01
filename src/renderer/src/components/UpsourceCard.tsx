@@ -10,6 +10,7 @@ import {
 } from "../../../shared/upsource";
 import { cn, relativeTime } from "../format";
 import { AuthorButton } from "./AuthorButton";
+import { navProps } from "../pr-nav";
 import { Avatar, CopyLinkButton, IgnoreButton, JiraKeyPill, TileHoverActions } from "./card-controls";
 
 /**
@@ -101,6 +102,7 @@ export function UpsourceCard({
   return (
     <div
       data-pr-id={pr.id}
+      {...navProps(pr)}
       className={cn(
         "relative isolate flex flex-col overflow-hidden rounded-lg border border-line border-l-4 bg-surface p-4 shadow-tile transition-colors hover:border-y-line-strong hover:border-r-line-strong",
         ACCENT[stage],
@@ -275,6 +277,7 @@ export function UpsourceTile({
   return (
     <div
       data-pr-id={pr.id}
+      {...navProps(pr)}
       title={tileTooltip(pr, Date.now())}
       className={cn(
         "group relative isolate overflow-hidden rounded-md border border-line border-l-[3px] bg-surface px-2 py-1.5 shadow-tile transition-colors hover:border-y-line-strong hover:border-r-line-strong",

@@ -88,10 +88,12 @@ import {
   validatePrId,
   validateSeenItems,
   validateUiStyle,
+  validateViewMode,
   validateThemePreference,
 } from "./ipc-validation";
 import { loginItemSettingsFor, staleLoginItemsFor, startsInTray, wasLaunchedAtLogin } from "./login-launch";
-import { createMenuActions, installAppMenu } from "./menu";
+import { createDockBadge } from "./dock-badge";
+import { createMenuActions, installAppMenu, markViewMode } from "./menu";
 import { isMockMode, mockPollerOverrides } from "./mock";
 import { Poller } from "./poller";
 import { acquireSingleInstanceLock, createWindowReadyGate } from "./single-instance";
@@ -173,6 +175,7 @@ function scheduleAgentPush(): void {
     // The tray shows the agent hidden or not — a hidden window is when it matters.
     updateTrayAgent();
     updateKeepAwake();
+    dockBadge.update();
     if (agent && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       sendToRenderer("agent-state", agent.getState());
     }
@@ -194,6 +197,12 @@ const keepAwake = createKeepAwake({
 function updateKeepAwake(): void {
   keepAwake.update(Boolean(agent && agent.getState().running.length > 0));
 }
+/** The Board's Your turn on the Dock icon; only macOS has one. */
+const dockBadge = createDockBadge({
+  prs: () => githubSnapshot()?.pullRequests ?? null,
+  agentState: () => agent?.getState() ?? null,
+  setBadge: (text) => app.dock?.setBadge(text),
+});
 let systemSuspended = false;
 /**
  * Whether a quit leaves the agent's runs running: an update's quit and
@@ -961,6 +970,7 @@ function registerIpc(): void {
   ipcMain.handle("ignored:set", async (_event, id: unknown, ignored: unknown) => {
     const args = validateIgnoredArgs(id, ignored);
     await setIgnored(args.id, args.ignored, ignoredStatePath());
+    dockBadge.setIgnored(args.id, args.ignored);
     // No forced poll: the renderer updates its own copy optimistically, and the
     // next natural tick re-applies the persisted set — so this doesn't spend the
     // rate-limit budget on every ignore click.
@@ -1154,6 +1164,8 @@ function registerIpc(): void {
   // Appearance toggle: apply instantly (so the click is reflected without a
   // Save), then persist into settings. A broken settings file shouldn't block
   // the live toggle, so persistence is best-effort.
+  ipcMain.handle("view-mode:report", (_event, raw: unknown): void => markViewMode(validateViewMode(raw)));
+
   ipcMain.handle("theme:set", async (_event, raw: unknown): Promise<void> => {
     const theme = validateThemePreference(raw);
     applyThemeSource(theme);
@@ -1455,6 +1467,7 @@ function startApp(): void {
       // once it has taken it.
       agent?.onSnapshot(githubOnly(snapshot));
       handleNotifications(snapshot.pullRequests);
+      dockBadge.update();
       handleJiraAuthNotification(snapshot.jiraHealth);
     },
     onConfigError: (message) => {
@@ -1552,7 +1565,7 @@ function startApp(): void {
     {
       ...createMenuActions({
         focusWindow: focusMainWindow,
-        send: (channel) => sendToRenderer(channel, undefined),
+        send: (channel, payload) => sendToRenderer(channel, payload),
       }),
       restart: () => quitRuns.restart(),
     },

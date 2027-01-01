@@ -123,6 +123,7 @@ for (const mod of [
   "check-groups.js",
   "upsource.js",
   "pr-dependency.js",
+  "list-nav.js",
 ]) {
   test(`${mod} compiles free of node: builtin references`, () => {
     const src = require("node:fs").readFileSync(
@@ -1561,13 +1562,14 @@ test("main.js wiring: before-quit, the updater's before-quit-for-update, the win
   };
 
   const deps = () => {
-    const calls = { openSettings: 0, refresh: 0, find: 0 };
+    const calls = { openSettings: 0, refresh: 0, find: 0, modes: [] };
     return {
       calls,
       deps: {
         openSettings: () => calls.openSettings++,
         refresh: () => calls.refresh++,
         find: () => calls.find++,
+        setViewMode: (mode) => calls.modes.push(mode),
       },
     };
   };
@@ -1661,8 +1663,11 @@ test("main.js wiring: before-quit, the updater's before-quit-for-update, the win
     const order = [];
     const actions = createMenuActions({
       focusWindow: () => order.push("focus"),
-      send: (channel) => order.push(channel),
+      send: (channel, payload) => order.push(...(payload === undefined ? [channel] : [channel, payload])),
     });
+    actions.setViewMode("cozy");
+    assert.deepStrictEqual(order, ["focus", "menu:view-mode", "cozy"]);
+    order.length = 0;
     actions.openSettings();
     // The window comes first: with close-to-tray on, a hidden renderer would
     // otherwise get the event with nothing on screen to show for it.
@@ -1687,6 +1692,22 @@ test("main.js wiring: before-quit, the updater's before-quit-for-update, the win
       assert.ok(item, `${platform}: View has the Search item`);
       item.click();
       assert.strictEqual(calls.find, 1);
+    }
+  });
+
+  test("app menu: the display variants sit in View on CmdOrCtrl+1…4, in the switch's order, the one on view ticked", () => {
+    for (const platform of ["darwin", "win32"]) {
+      const { deps: d, calls } = deps();
+      const template = buildAppMenuTemplate(d, { platform, devItems: true, viewMode: "compact" });
+      const modes = template.find((m) => m.label === "View").submenu.filter((i) => i.type === "radio");
+      assert.deepStrictEqual(modes.map((i) => i.label), ["Roomy", "Cozy", "Compact", "Board"]);
+      assert.deepStrictEqual(modes.map((i) => i.checked), [false, false, true, false]);
+      modes.forEach((item, i) => {
+        assert.strictEqual(item.accelerator, `CmdOrCtrl+${i + 1}`);
+        assert.strictEqual(byAccelerator(template, item.accelerator, platform === "darwin" ? "darwin" : "other").length, 1);
+        item.click();
+      });
+      assert.deepStrictEqual(calls.modes, ["roomy", "cozy", "compact", "board"]);
     }
   });
 
@@ -1746,10 +1767,70 @@ test("hotkey wiring: main sends the menu channels preload subscribes to", () => 
   const preloadJs = fs.readFileSync(path.join(__dirname, "../dist/main/main/preload.js"), "utf8");
   assert.match(mainJs, /installAppMenu/, "main installs the application menu");
   assert.match(mainJs, /createMenuActions/, "main builds the actions through the tested factory");
-  for (const channel of ["menu:open-settings", "menu:refresh", "menu:find"]) {
+  for (const channel of ["menu:open-settings", "menu:refresh", "menu:find", "menu:view-mode"]) {
     assert.ok(menuJs.includes(channel), `menu.js sends on ${channel}`);
     assert.ok(preloadJs.includes(channel), `preload.js subscribes to ${channel}`);
   }
+});
+
+// --- walking the PR list from the keyboard ---------------------------------
+{
+  const { listKeyAction, neighbourAt } = require(path.join(__dirname, "../dist/main/shared/list-nav.js"));
+  const key = (k, over = {}) => ({ key: k, code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, ...over });
+  const on = { current: true, onControl: false };
+  const off = { current: false, onControl: false };
+
+  test("list keys: J and K start the walk; everything else needs a selected PR", () => {
+    assert.strictEqual(listKeyAction(key("j"), off), "next");
+    assert.strictEqual(listKeyAction(key("k"), off), "prev");
+    for (const k of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Enter", "Escape", "c", "i"]) {
+      assert.strictEqual(listKeyAction(key(k), off), null, `${k} is the page's own with nothing selected`);
+      assert.ok(listKeyAction(key(k), on), k);
+    }
+  });
+
+  test("list keys: a Cyrillic layout works by the key's place, a Latin one by its letter", () => {
+    assert.strictEqual(listKeyAction(key("о", { code: "KeyJ" }), off), "next");
+    assert.strictEqual(listKeyAction(key("ш", { code: "KeyI" }), on), "ignore");
+    // Dvorak: the key in J's place types "h".
+    assert.strictEqual(listKeyAction(key("h", { code: "KeyJ" }), on), null);
+  });
+
+  test("list keys: modifiers are left alone, a button keeps its Enter, a held key only moves", () => {
+    for (const m of ["metaKey", "ctrlKey", "altKey", "shiftKey"]) assert.strictEqual(listKeyAction(key("c", { [m]: true }), on), null, m);
+    assert.strictEqual(listKeyAction(key("Enter"), { current: true, onControl: true }), null);
+    assert.strictEqual(listKeyAction(key("j", { repeat: true }), on), "next");
+    for (const k of ["i", "c", "Enter"]) assert.strictEqual(listKeyAction(key(k, { repeat: true }), on), null, k);
+  });
+
+  test("list neighbours: rows and columns as seen, across groups and a wide card", () => {
+    const r = (left, top, w = 100, h = 50) => ({ left, right: left + w, top, bottom: top + h });
+    // 0 1 2 / 3(wide) 4 / (next group) 5
+    const grid = [r(0, 0), r(110, 0), r(220, 0), r(0, 60, 210), r(220, 60), r(0, 200)];
+    assert.strictEqual(neighbourAt(grid, 0, "right"), 1);
+    assert.strictEqual(neighbourAt(grid, 2, "left"), 1);
+    assert.strictEqual(neighbourAt(grid, 2, "right"), null);
+    assert.strictEqual(neighbourAt(grid, 2, "down"), 4);
+    assert.strictEqual(neighbourAt(grid, 1, "down"), 3);
+    assert.strictEqual(neighbourAt(grid, 4, "down"), 5);
+    assert.strictEqual(neighbourAt(grid, 5, "up"), 3);
+    assert.strictEqual(neighbourAt(grid, 0, "up"), null);
+  });
+}
+
+test("folded groups: a saved list is read back clean and capped, the newest kept", () => {
+  const { parseFoldedGroups } = require(path.join(__dirname, "../dist/main/shared/pr-group.js"));
+  assert.deepStrictEqual(parseFoldedGroups(undefined), []);
+  assert.deepStrictEqual(parseFoldedGroups(["a", 1, "", "a", "b"]), ["a", "b"]);
+  const many = parseFoldedGroups(Array.from({ length: 400 }, (_, i) => `g${i}`));
+  assert.strictEqual(many.length, 300);
+  assert.strictEqual(many.at(-1), "g399");
+});
+
+test("view mode report: only a known display variant crosses the bridge", () => {
+  const { validateViewMode } = require(path.join(__dirname, "../dist/main/main/ipc-validation.js"));
+  assert.strictEqual(validateViewMode("board"), "board");
+  for (const bad of ["grid", 1, null, undefined]) assert.throws(() => validateViewMode(bad));
 });
 
 // --- the F5 refresh decision ------------------------------------------------
@@ -5755,6 +5836,20 @@ test("emptyStateKind: all-hidden when only the reveal chips could help", () => {
     prFilter.emptyStateKind(st({ showDrafts: true }), IGNORED_DRAFTS.length),
     "all-hidden",
   );
+});
+// A button under an empty list has to bring rows back, or it reads as broken.
+test("emptyStateActions: only what shows something is offered", () => {
+  const act = (prs, over) => prFilter.emptyStateActions(prs, st(over));
+  const mine = { ...IGNORED_DRAFTS[0], isIgnored: false, isDraft: false, roles: ["author"], requestedOfMe: false, teamRequests: [] };
+  assert.deepStrictEqual(act([mine], { search: "no such words" }), ["clearFilters"]);
+  assert.deepStrictEqual(act([mine], { role: "reviewer" }), ["allRoles"], "the role alone hides them: clearing filters would do nothing");
+  assert.deepStrictEqual(act([mine], { role: "reviewer", search: "no such words" }), ["clearAll"], "neither is enough alone");
+  const draft = { ...mine, isDraft: true };
+  const muted = { ...mine, isIgnored: true };
+  assert.deepStrictEqual(act([draft], {}), ["showDrafts"]);
+  assert.deepStrictEqual(act([muted], {}), ["showIgnored"]);
+  assert.deepStrictEqual(act([draft, muted], {}), ["showDrafts", "showIgnored"]);
+  assert.deepStrictEqual(act([], {}), []);
 });
 // The claim the `all-hidden` copy is allowed to make. Both directions must hold:
 // a hidden draft that wants you must be counted (the header baseline no longer
@@ -18521,6 +18616,33 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       assert.ok(!every.includes("H"));
     });
 
+    test("dock badge: the Board's Your turn without drafts, ignored and set-aside PRs; an ignore counts at once", () => {
+      const { createDockBadge } = require(path.join(__dirname, "../dist/main/main/dock-badge.js"));
+      let prs = null;
+      let state = null;
+      const set = [];
+      const badge = createDockBadge({ prs: () => prs, agentState: () => state, setBadge: (t) => set.push(t) });
+      badge.update();
+      assert.deepStrictEqual(set, [], "nothing before the first snapshot");
+      prs = [
+        sPr({ id: "M", canBeMerged: true, awaitingReview: false }),
+        sPr({ id: "D", isDraft: true }),
+        sPr({ id: "W" }),
+        rPr({ id: "R" }),
+        rPr({ id: "I", isIgnored: true }),
+      ].map((p) => ({ isIgnored: false, ...p }));
+      badge.update();
+      badge.update();
+      assert.deepStrictEqual(set, ["2"], "the merge and the review, set once");
+      badge.setIgnored("R", true);
+      badge.update();
+      assert.deepStrictEqual(set, ["2", "1"], "a snapshot from before the click doesn't bring it back");
+      badge.setIgnored("R", false);
+      state = { items: [], setAside: { M: "k", R: "k" } };
+      badge.update();
+      assert.deepStrictEqual(set, ["2", "1", "2", ""], "nothing left: no badge, not a 0");
+    });
+
     test("agent view: todayKey is the local day, and finishedOn compares on it", () => {
       // Built from local parts, so the answer is the same in every time zone.
       const lateEvening = new Date(2026, 10, 5, 23, 30);
@@ -26286,7 +26408,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
       const src = nfsA.readFileSync(path.join(__dirname, "../dist/main/main/main.js"), "utf8");
       assert.match(src, /showAgent: \(\) => showAgent\(\)/);
       assert.match(src, /toggleAgentPause: \(\) =>[\s\S]{0,200}"resumeAgent" : "pauseAgent"/);
-      assert.match(src, /agentPushTimer = null;\s*(?:\/\/[^\n]*\n\s*)?updateTrayAgent\(\);\s*updateKeepAwake\(\);\s*if \(agent && mainWindow/, "before the visibility gate — the keep-awake check too: a hidden window is when a run works overnight");
+      assert.match(src, /agentPushTimer = null;\s*(?:\/\/[^\n]*\n\s*)?updateTrayAgent\(\);\s*updateKeepAwake\(\);\s*dockBadge\.update\(\);\s*if \(agent && mainWindow/, "before the visibility gate — the keep-awake check and the Dock badge too: a hidden window is when a run works overnight, and when the badge is all you see");
       assert.match(src, /trayController\.setAgent\(s && s\.enabled && s\.trayState \? \{ line: \(0, agent_view_1\.agentTrayLine\)\(s\), paused: s\.paused \} : null\)/);
       assert.match(src, /sendToRenderer\("agent-open-companion", null\)/);
       assert.match(src, /void poller\?\.refresh\(\);\s*(?:\/\/[^\n]*\n\s*)*agent\?\.refresh\(\);/, "saving settings wakes the agent, without waiting for the poll");

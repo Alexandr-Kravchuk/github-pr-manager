@@ -17,6 +17,7 @@ import { MergeHoldBadge } from "./MergeHoldBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentGlyph } from "./AgentStatus";
 import { TileHoverActions } from "./card-controls";
+import { navProps } from "../pr-nav";
 
 /**
  * The Compact tile: the same information architecture as `PrCard` shrunk to
@@ -110,6 +111,7 @@ export function PrTile({ pr, onOpen, onToggleIgnore, hideRepo = false, trackComm
   return (
     <div
       data-pr-id={pr.id}
+      {...navProps(pr)}
       title={tileTooltip(pr, Date.now())}
       className={cn(
         // Hover darkens every side but the left: that one is the accent stripe,

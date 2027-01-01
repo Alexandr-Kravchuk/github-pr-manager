@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import type { AgentState, ClaudeSessionInfo, DashboardResponse, PrManagerApi, UpdateStatus } from "../shared/types";
+import type { ViewMode } from "../shared/view-mode";
 
 const api: PrManagerApi = {
   getDashboard: () => ipcRenderer.invoke("dashboard:get"),
@@ -125,6 +126,14 @@ const api: PrManagerApi = {
       ipcRenderer.removeListener("menu:find", handler);
     };
   },
+  onViewModeRequest: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, mode: ViewMode) => listener(mode);
+    ipcRenderer.on("menu:view-mode", handler);
+    return () => {
+      ipcRenderer.removeListener("menu:view-mode", handler);
+    };
+  },
+  reportViewMode: (mode) => ipcRenderer.invoke("view-mode:report", mode),
   onNotifySound: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("notify-sound", handler);

@@ -124,7 +124,11 @@ export function IgnoreButton({
   );
 }
 
-/** A tile's copy and ignore, shown on hover in its corner so they cost no layout width. */
+/**
+ * A tile's copy and ignore, shown in its corner on hover and while the keyboard
+ * is on the tile, so they cost no layout width. Transparent rather than
+ * `hidden`, which would take them out of the Tab order.
+ */
 export function TileHoverActions({
   pr,
   noun,
@@ -135,7 +139,7 @@ export function TileHoverActions({
   onToggleIgnore: (pr: PullRequest) => void;
 }) {
   return (
-    <div className="absolute right-1 top-1 hidden items-center gap-0.5 rounded bg-surface/90 px-0.5 group-hover:flex">
+    <div className="absolute right-1 top-1 pointer-events-none flex items-center gap-0.5 rounded bg-surface/90 px-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 group-focus-visible:opacity-100">
       <CopyLinkButton url={pr.url} noun={noun} size="tile" />
       <IgnoreButton pr={pr} noun={noun} size="tile" onToggleIgnore={onToggleIgnore} />
     </div>

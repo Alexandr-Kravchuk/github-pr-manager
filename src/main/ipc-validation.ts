@@ -7,6 +7,7 @@ import {
   type ClaudeLaunchKind,
 } from "../shared/claude-launch";
 import { isUiStyle } from "../shared/ui-style";
+import { isViewMode, type ViewMode } from "../shared/view-mode";
 import type { CloseStaleOptions } from "../shared/stale";
 import type { AgentAction, JiraStatusMode, SeenInput, ThemePreference, UiStyle } from "../shared/types";
 
@@ -82,6 +83,12 @@ export function validateThemePreference(value: unknown): ThemePreference {
 export function validateUiStyle(value: unknown): UiStyle {
   if (isUiStyle(value)) return value;
   throw new Error(`setUiStyle: invalid style: ${String(value)}`);
+}
+
+/** The display variant the renderer reports for the View menu's tick. */
+export function validateViewMode(value: unknown): ViewMode {
+  if (!isViewMode(value)) throw new Error("reportViewMode: unknown display variant.");
+  return value;
 }
 
 /** Ensures a Jira token is a string of sane length. Empty string clears it. */

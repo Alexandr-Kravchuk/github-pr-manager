@@ -7,6 +7,7 @@ import { basePrTitle, hiddenParentOf } from "../../../shared/pr-group";
 import { repoShortName } from "../../../shared/pr-table";
 import type { PullRequest, ReviewDecision, Reviewer } from "../../../shared/types";
 import { cn, relativeTime } from "../format";
+import { navProps } from "../pr-nav";
 import { AuthorButton } from "./AuthorButton";
 import { BasePrContext } from "./base-pr-context";
 import { BasePrMarker } from "./BasePrMarker";
@@ -175,6 +176,7 @@ export function PrCard({
   return (
     <div
       data-pr-id={pr.id}
+      {...navProps(pr)}
       className={cn(
         // Hover darkens every side but the left: that one is the accent stripe,
         // and a plain `hover:border-*` colour repaints it grey.
@@ -239,7 +241,7 @@ export function PrCard({
           )}
           {/* Shown on hover, on keyboard focus and while the readiness dialog is
               open; they keep their room, so nothing on the line moves. */}
-          <span className="inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/card:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+          <span className="inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/card:opacity-100 group-focus-visible/card:opacity-100 has-[[aria-expanded=true]]:opacity-100">
             <CopyLinkButton url={pr.url} noun="PR" size="card" />
             <IgnoreButton pr={pr} noun="PR" size="card" onToggleIgnore={onToggleIgnore} />
             <ReviewReadinessButton pr={pr} compact />

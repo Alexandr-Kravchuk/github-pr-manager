@@ -608,6 +608,38 @@ export function emptyStateKind(state: FilterState, totalCount: number): EmptySta
   return activeFilterCount(state) === 0 && state.role === "all" ? "all-hidden" : "no-match";
 }
 
+/** A way out of an empty list: the button's action. */
+export type EmptyStateAction = "clearFilters" | "allRoles" | "clearAll" | "showDrafts" | "showIgnored";
+
+/** The state with every filter `activeFilterCount` counts taken off. */
+function withoutFilters(state: FilterState): FilterState {
+  const cleared: FilterState = { ...state, search: "", host: "all", author: null, hideApproved: false, revealOnly: null };
+  for (const chip of SOURCE_CHIPS) cleared[chip.flag] = false;
+  return cleared;
+}
+
+/**
+ * The buttons an empty list offers — only those that bring rows back: clearing
+ * the filters, the role (`Clear filters` keeps it), or both at once when
+ * neither is enough; and the reveal chips once only they hide the rest.
+ */
+export function emptyStateActions(prs: readonly FilterablePr[], state: FilterState): EmptyStateAction[] {
+  const shows = (s: FilterState) => filterPrs(prs, s).length > 0;
+  const cleared = withoutFilters(state);
+  const single: EmptyStateAction[] = [];
+  if (shows(cleared)) single.push("clearFilters");
+  if (shows({ ...state, role: "all" })) single.push("allRoles");
+  if (single.length > 0) return single;
+  const open: FilterState = { ...cleared, role: "all" };
+  if (shows(open)) return ["clearAll"];
+  // Here the reveal gate alone hides the rows; a filter still on would hide them after it too.
+  if (activeFilterCount(state) > 0 || state.role !== "all") return [];
+  const reveal: EmptyStateAction[] = [];
+  if (!state.showDrafts && shows({ ...open, showDrafts: true })) reveal.push("showDrafts");
+  if (!state.showIgnored && shows({ ...open, showIgnored: true })) reveal.push("showIgnored");
+  return reveal;
+}
+
 /**
  * How many of the hidden PRs still want you — what the `all-hidden` empty state
  * may not stay silent about, since `baselineStats` no longer counts them and

@@ -48,6 +48,19 @@ export const VIEW_MODE_TITLES: Record<ViewMode, string> = {
   board: "Board — the agent's work by state",
 };
 
+/** The mode's own name — its item in the View menu. */
+export const VIEW_MODE_NAMES: Record<ViewMode, string> = {
+  roomy: "Roomy",
+  cozy: "Cozy",
+  compact: "Compact",
+  board: "Board",
+};
+
+/** The digit that switches to the mode with Cmd / Ctrl: its place in the switch, from 1. */
+export function viewModeDigit(mode: ViewMode): number {
+  return VIEW_MODES.indexOf(mode) + 1;
+}
+
 /** Narrows an unknown (a persisted preference) to a `ViewMode`. */
 export function isViewMode(value: unknown): value is ViewMode {
   return typeof value === "string" && (VIEW_MODES as readonly string[]).includes(value);

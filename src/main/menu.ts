@@ -1,5 +1,7 @@
 import { app, Menu } from "electron";
 
+import { DEFAULT_VIEW_MODE, VIEW_MODE_NAMES, VIEW_MODES, viewModeDigit, type ViewMode } from "../shared/view-mode";
+
 /** What the menu drives in the app around it, injected by `main.ts`. */
 export interface AppMenuDeps {
   /** Show the settings screen (the platform's "Preferences" gesture). */
@@ -8,6 +10,8 @@ export interface AppMenuDeps {
   refresh(): void;
   /** Focus the search box of the screen on view (the PR list's, or Settings'). */
   find(): void;
+  /** Show the PRs in this display variant (the header's switch). */
+  setViewMode(mode: ViewMode): void;
   /**
    * Quit and start again, leaving the PR agent's runs running — a Quit ends
    * them. Absent: no Restart item.
@@ -20,7 +24,7 @@ export interface MenuActionDeps {
   /** Bring the dashboard window back to the foreground (from hidden/minimized). */
   focusWindow(): void;
   /** Push an event to the renderer over the preload bridge. */
-  send(channel: string): void;
+  send(channel: string, payload?: unknown): void;
 }
 
 /**
@@ -47,6 +51,10 @@ export function createMenuActions(deps: MenuActionDeps): AppMenuDeps {
       deps.focusWindow();
       deps.send("menu:find");
     },
+    setViewMode: (mode) => {
+      deps.focusWindow();
+      deps.send("menu:view-mode", mode);
+    },
   };
 }
 
@@ -60,6 +68,13 @@ export interface AppMenuOptions {
    * run instead of being lost.
    */
   devItems?: boolean;
+  /** The display variant ticked in View. The renderer owns it and reports each change (`markViewMode`). */
+  viewMode?: ViewMode;
+}
+
+/** The View menu item of a display variant, by which its tick is moved. */
+export function viewModeItemId(mode: ViewMode): string {
+  return `view-mode-${mode}`;
 }
 
 /**
@@ -108,6 +123,19 @@ export function buildAppMenuTemplate(
     click: () => deps.find(),
   };
 
+  // CmdOrCtrl+1…4, in the order of the header's switch.
+  const viewMode = options.viewMode ?? DEFAULT_VIEW_MODE;
+  const viewModeItems = VIEW_MODES.map(
+    (mode): Electron.MenuItemConstructorOptions => ({
+      id: viewModeItemId(mode),
+      label: VIEW_MODE_NAMES[mode],
+      type: "radio",
+      checked: mode === viewMode,
+      accelerator: `CmdOrCtrl+${viewModeDigit(mode)}`,
+      click: () => deps.setViewMode(mode),
+    }),
+  );
+
   // Beside Quit: the one way to restart that keeps the agent's runs going.
   const restartItems: Electron.MenuItemConstructorOptions[] = deps.restart ? [{ label: `Restart ${app.name}`, click: () => deps.restart?.() }] : [];
 
@@ -122,6 +150,8 @@ export function buildAppMenuTemplate(
     submenu: [
       refreshItem,
       findItem,
+      { type: "separator" },
+      ...viewModeItems,
       ...devItems,
       { type: "separator" },
       { role: "resetZoom" },
@@ -187,4 +217,15 @@ export function buildAppMenuTemplate(
 /** Builds and installs the application menu. */
 export function installAppMenu(deps: AppMenuDeps, options: AppMenuOptions = {}): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenuTemplate(deps, options)));
+}
+
+/**
+ * Ticks the display variant on view. Electron ticks a radio item on its own
+ * click, but the mode also changes from the header's switch and the agent's
+ * notifications, and the Settings screen ignores the shortcut — so the
+ * renderer, which owns the mode, has the last word.
+ */
+export function markViewMode(mode: ViewMode): void {
+  const item = Menu.getApplicationMenu()?.getMenuItemById(viewModeItemId(mode));
+  if (item) item.checked = true;
 }

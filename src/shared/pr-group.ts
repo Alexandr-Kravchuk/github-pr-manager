@@ -441,3 +441,17 @@ export function expandKeys(collapsed: ReadonlySet<string>, keys: readonly string
   for (const k of keys) next.delete(k);
   return next;
 }
+
+/** The most folded groups remembered; the oldest go first. */
+const MAX_FOLDED_GROUPS = 300;
+
+/**
+ * The folded groups saved with the view preferences. Never checked against the
+ * groups on screen: there are none before the first snapshot, a filter hides
+ * some, and a repository with no PR today has one tomorrow. The cap is what
+ * keeps the list from growing for good.
+ */
+export function parseFoldedGroups(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((v): v is string => typeof v === "string" && v !== ""))].slice(-MAX_FOLDED_GROUPS);
+}

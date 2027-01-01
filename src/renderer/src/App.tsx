@@ -11,6 +11,8 @@ import { PrCard } from "./components/PrCard";
 import { PrTable } from "./components/PrTable";
 import { PrTile } from "./components/PrTile";
 import { SettingsScreen } from "./components/Settings";
+import { ActionToast, type ToastContent } from "./components/ActionToast";
+import { handleListKey, selectFirstPr, selectPrIfLost } from "./pr-nav";
 import { WinterTree } from "./components/WinterTree";
 import { ViewSwitch } from "./components/ViewSwitch";
 import { Select } from "./components/Select";
@@ -21,6 +23,7 @@ import { shouldAllowForcedRefresh, shouldRefreshOnKey } from "../../shared/hotke
 import {
   activeFilterCount,
   baselineStats,
+  emptyStateActions,
   emptyStateKind,
   excludeDelta,
   filterPrs,
@@ -37,6 +40,7 @@ import {
   sanitizeFilterState,
   toggleAuthor,
   toggleRevealOnly,
+  type EmptyStateAction,
   type FilterState,
   type RevealKey,
   type RoleFilter,
@@ -50,6 +54,7 @@ import {
   groupSelectChoice,
   orderStacks,
   OTHER_GROUP_KEY,
+  parseFoldedGroups,
   type GroupMode,
   type PrGroup,
 } from "../../shared/pr-group";
@@ -144,6 +149,14 @@ const ROLE_FILTER_TITLES: Record<RoleFilter, string> = {
   reviewer: "Waiting for my review",
   reviewed: "I already reviewed",
   team: "Asked of my team — also after a teammate reviewed it",
+};
+/** The buttons under an empty list (`emptyStateActions`). */
+const EMPTY_ACTION_LABELS: Record<EmptyStateAction, string> = {
+  clearFilters: "Clear filters",
+  allRoles: "Show all roles",
+  clearAll: "Clear filters and show all roles",
+  showDrafts: "Show drafts",
+  showIgnored: "Show ignored",
 };
 const ROLE_FILTERS = Object.keys(ROLE_FILTER_LABELS) as RoleFilter[];
 
@@ -243,6 +256,8 @@ interface ViewPrefs {
   showIgnored: boolean;
   /** A reveal chip's `only` half; absent in prefs saved before it, read as null. */
   revealOnly: RevealKey | null;
+  /** The folded groups' ids, over every grouping (`parseFoldedGroups`). */
+  foldedGroups: string[];
 }
 
 const PREFS_KEY = "prd:view-prefs:v1";
@@ -266,6 +281,7 @@ const DEFAULT_PREFS: ViewPrefs = {
   showDrafts: false,
   showIgnored: false,
   revealOnly: null,
+  foldedGroups: [],
 };
 
 /** Reads + validates persisted prefs, falling back to defaults on anything odd. */
@@ -303,6 +319,7 @@ function loadPrefs(): ViewPrefs {
       showDrafts: Boolean(p.showDrafts),
       showIgnored: Boolean(p.showIgnored),
       revealOnly: parseRevealOnly(p.revealOnly),
+      foldedGroups: parseFoldedGroups(p.foldedGroups),
     };
   } catch {
     return DEFAULT_PREFS;
@@ -396,9 +413,9 @@ export function App() {
   const [showDrafts, setShowDrafts] = useState(boot.showDrafts);
   const [showIgnored, setShowIgnored] = useState(boot.showIgnored);
   const [revealOnly, setRevealOnly] = useState<RevealKey | null>(boot.revealOnly);
-  // Collapsed repo groups, keyed by `${hostLabel}/${repo}`. In-memory, like
-  // the filters: a fresh launch starts with everything expanded.
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // Collapsed groups by id, kept across launches. A PR that needs you inside one
+  // still shows: on the group's heading and in the "need you" pill.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set(boot.foldedGroups));
 
   // Applies a snapshot received either from the initial fetch or a live event.
   // `beat` counts arrivals so the header live-dot can remount on each one. It
@@ -707,6 +724,7 @@ export function App() {
       showDrafts,
       showIgnored,
       revealOnly,
+      foldedGroups: parseFoldedGroups([...collapsed]),
     });
   }, [
     role,
@@ -727,6 +745,7 @@ export function App() {
     showDrafts,
     showIgnored,
     revealOnly,
+    collapsed,
   ]);
 
   // Drop a persisted host filter that no longer exists in the current config,
@@ -758,6 +777,22 @@ export function App() {
     if (view === "settings") return;
     return window.api.onRefreshRequest(() => void refresh());
   }, [refresh, view]);
+  // CmdOrCtrl+1…4: the display variant. Ignored on the Settings screen, where
+  // nothing would show it — the menu then gets its tick back, since Electron
+  // moved it with the click.
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  useEffect(
+    () =>
+      window.api.onViewModeRequest((mode) => {
+        if (viewRef.current === "settings") window.api.reportViewMode(viewModeRef.current).catch(() => {});
+        else setViewMode(mode);
+      }),
+    [],
+  );
+  useEffect(() => {
+    window.api.reportViewMode(viewMode).catch(() => {});
+  }, [viewMode]);
   // CmdOrCtrl+F: the search box of whichever screen is on view — the PR list's
   // or Settings' — each marked `data-find-field`. Its text is selected, so
   // typing replaces the last query.
@@ -822,10 +857,15 @@ export function App() {
     [postSeen],
   );
 
+  const [toast, setToast] = useState<ToastContent | null>(null);
+  const showToast = useCallback((text: string, undo?: () => void) => {
+    setToast((prev) => ({ n: (prev?.n ?? 0) + 1, text, undo }));
+  }, []);
+  const closeToast = useCallback(() => setToast(null), []);
+
   // Ignore / un-ignore a PR. Updates our own copy optimistically (the main
   // process persists the change and re-applies it on the next tick).
-  const toggleIgnore = useCallback((pr: PullRequest) => {
-    const next = !pr.isIgnored;
+  const setIgnored = useCallback((pr: PullRequest, next: boolean) => {
     setData((prev) =>
       prev
         ? {
@@ -838,9 +878,50 @@ export function App() {
     );
     window.api.setIgnored(pr.id, next).catch(() => {});
   }, []);
+  // An ignored PR leaves the list at once, so the toast is what says where it went.
+  const toggleIgnore = useCallback(
+    (pr: PullRequest) => {
+      setIgnored(pr, !pr.isIgnored);
+      if (pr.isIgnored) setToast(null);
+      else showToast(`Ignored #${pr.number} ${pr.title}`, () => setIgnored(pr, false));
+    },
+    [setIgnored, showToast],
+  );
 
   const allPrs = useMemo(() => data?.pullRequests ?? [], [data]);
   const allPrIds = useMemo(() => new Set(allPrs.map((p) => p.id)), [allPrs]);
+
+  // The keyboard's walk over the list (pr-nav.ts): J / K and the arrows, Enter,
+  // C, I. The Board is no such list: its cards are decisions with buttons.
+  const afterIgnoreRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (view === "settings" || viewMode === "board") return;
+    const onKeyDown = (event: KeyboardEvent) =>
+      handleListKey(event, {
+        act: (action, id, next) => {
+          const pr = allPrs.find((p) => p.id === id);
+          if (!pr) return;
+          if (action === "open") openPr(pr);
+          else if (action === "ignore") {
+            afterIgnoreRef.current = next;
+            toggleIgnore(pr);
+          } else {
+            window.api
+              .copyText(pr.url)
+              .then(() => showToast(`Copied the link to #${pr.number}`))
+              .catch(() => {});
+          }
+        },
+      });
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [view, viewMode, allPrs, openPr, toggleIgnore, showToast]);
+  // The ignored PR took the focus with it: go on from its neighbour.
+  useEffect(() => {
+    const next = afterIgnoreRef.current;
+    afterIgnoreRef.current = null;
+    if (next) selectPrIfLost(next);
+  }, [allPrs]);
   // Which PR each hand-made stacked PR sits on — from every PR, not the
   // filtered ones, so a card names its base even while a filter hides it.
   const basePrs = useMemo(() => basePrIndex(allPrs), [allPrs]);
@@ -1117,6 +1198,17 @@ export function App() {
     setRevealOnly(null);
   }, []);
 
+  const emptyActions = useMemo(
+    () => (filtered.length === 0 ? emptyStateActions(allPrs, filterState) : []),
+    [filtered, allPrs, filterState],
+  );
+  const runEmptyAction = (action: EmptyStateAction) => {
+    if (action === "clearFilters" || action === "clearAll") clearFilters();
+    if (action === "allRoles" || action === "clearAll") setRole("all");
+    if (action === "showDrafts") setShowDrafts(true);
+    if (action === "showIgnored") setShowIgnored(true);
+  };
+
   const noHosts = config !== null && config.hosts.length === 0;
 
   // A config read empty while the snapshot polled hosts is stale (`configLooksStale`).
@@ -1285,6 +1377,18 @@ export function App() {
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    // Esc gives the list back whole; Enter and ↓ go into what was found.
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setSearch("");
+                      e.currentTarget.blur();
+                    } else if (e.key === "Enter" || e.key === "ArrowDown") {
+                      e.preventDefault();
+                      if (viewMode !== "board") selectFirstPr();
+                    }
+                  }}
                   placeholder="Search by title, repo, author…"
                   data-find-field
                   className={cn(
@@ -1676,7 +1780,21 @@ export function App() {
       {/* Content */}
       {!configError && !noHosts && data && filtered.length === 0 && (
         <div className="rounded-lg border border-line bg-surface/40 p-8 text-center text-sm text-fg-subtle">
-          {emptyMessage}
+          <p>{emptyMessage}</p>
+          {emptyActions.length > 0 && (
+            <div className="mt-3 flex flex-wrap justify-center gap-2">
+              {emptyActions.map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  onClick={() => runEmptyAction(action)}
+                  className="rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm text-fg-secondary transition-colors hover:bg-elevated"
+                >
+                  {EMPTY_ACTION_LABELS[action]}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1853,6 +1971,8 @@ export function App() {
       </ClaudeDesktopContext.Provider>
       </ClaudeEnabledContext.Provider>
       </AgentContext.Provider>
+
+      {toast && <ActionToast key={toast.n} toast={toast} onClose={closeToast} />}
 
       {styleOffer && styleOfferReady && config && (
         <StyleOffer
