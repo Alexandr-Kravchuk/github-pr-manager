@@ -13,6 +13,7 @@ import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StaleCloseButton } from "./StaleCloseDialog";
 import { StackBadge } from "./StackBadge";
+import { MergeHoldBadge } from "./MergeHoldBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentGlyph } from "./AgentStatus";
 import { TileHoverActions } from "./card-controls";
@@ -171,6 +172,7 @@ export function PrTile({ pr, onOpen, onToggleIgnore, hideRepo = false, trackComm
           </span>
         )}
         <ReviewGlyph pr={pr} />
+        <MergeHoldBadge pr={pr} variant="glyph" />
         <WaitsForBadge pr={pr} variant="glyph" />
         {pr.returnedToMe && (
           <span

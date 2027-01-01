@@ -4,7 +4,7 @@
  */
 import type { CloseStaleOptions, CloseStaleResult, JiraTaskInfo } from "./stale";
 import type { GroupLaunchAction } from "./claude-launch";
-import type { PrRef } from "./pr-dependency";
+import type { BlockerPr, PrRef } from "./pr-dependency";
 
 /** Normalized check (CI) state on top of GitHub's various terms. */
 export type CheckState =
@@ -733,6 +733,19 @@ export interface PullRequest {
    * a failed read counts them open). While any is, `canBeMerged` is false.
    */
   waitsForPrs: PrRef[];
+  /**
+   * The description's own "Do not merge … before/until …", less those opening
+   * words; "" for a bare "Do not merge", null for none (`parseMergeHold` in
+   * `pr-dependency.ts`). While it stands, `canBeMerged` is false.
+   */
+  mergeHold: string | null;
+  /** The PRs that sentence names, open or not. */
+  mergeHoldPrs: PrRef[];
+  /**
+   * What was read of the PRs in `waitsForPrs` and `mergeHoldPrs` the searches
+   * did not list (merged, or not yours) — for their preview. Absent: none read.
+   */
+  blockerPrs?: BlockerPr[];
   /**
    * Branch protection still demands a review the PR does not have yet — most
    * often a code owner's approval, or more approvals than it got. GitHub says

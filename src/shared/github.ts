@@ -2,7 +2,7 @@ import { readApproval } from "./approval-feedback";
 import { DEFAULT_SEARCH_LIMIT, validateSearchLimit } from "./config";
 import { ISSUE_KEY_PATTERN } from "./issue-key";
 import { TASK_KEYS_PER_SEARCH, taskPrsQuery, titleIssueKey } from "./task-prs";
-import { parseDependencies, type PrRef } from "./pr-dependency";
+import { blockerRefs, parseDependencies, parseMergeHold, type BlockerPr, type PrRef } from "./pr-dependency";
 import type {
   CheckItem,
   CheckState,
@@ -903,11 +903,13 @@ export function mapPr(
   // approval in hand is not the one the rules ask for, e.g. a code owner's.
   const requiredReviewPending =
     hasHumanApproval && pr.reviewDecision === "REVIEW_REQUIRED" && pr.mergeStateStatus === "BLOCKED";
+  const mergeHold = parseMergeHold(pr.body, pr.url);
   const canBeMerged =
     !pr.isDraft &&
     pr.mergeable === "MERGEABLE" &&
     pr.mergeStateStatus !== "BEHIND" &&
     !blockedByStack &&
+    mergeHold == null &&
     hasHumanApproval &&
     !hasUnaddressedChangeRequest &&
     !hasUnaddressedReviewFeedback &&
@@ -937,6 +939,8 @@ export function mapPr(
     dependsOn: parseDependencies(pr.body, pr.url),
     // Set by `resolveDependencies` once it knows which of `dependsOn` are still open.
     waitsForPrs: [],
+    mergeHold: mergeHold?.text ?? null,
+    mergeHoldPrs: mergeHold?.prs ?? [],
     requiredReviewPending,
     author: pr.author,
     createdAt: pr.createdAt,
@@ -1013,6 +1017,23 @@ const MERGE_METHOD: Record<string, MergeMethod> = { MERGE: "merge", SQUASH: "squ
  */
 const refKey = (repo: string, number: number) => `${repo.toLowerCase()}#${number}`;
 
+interface RawBlocker {
+  __typename: string;
+  id: string;
+  state: BlockerPr["state"];
+  title: string;
+  isDraft: boolean;
+  headRefName: string;
+  author: { login: string } | null;
+}
+
+/** One read of referenced PRs: which are open, and what a preview shows of each. */
+interface BlockerRead {
+  open: Set<string>;
+  known?: ReadonlyMap<string, BlockerPr>;
+  cost: number;
+}
+
 /** At most this many referenced PRs are read per poll; the rest count as open. */
 const MAX_DEPENDENCY_READS = 40;
 
@@ -1022,7 +1043,7 @@ const MAX_DEPENDENCY_READS = 40;
  * answers it with a null and a NOT_FOUND error. Throws on anything else, and
  * the caller then keeps every one of them open — fail closed.
  */
-async function readOpenPrs(host: HostConfig, refs: PrRef[]): Promise<{ open: Set<string>; cost: number }> {
+async function readOpenPrs(host: HostConfig, refs: PrRef[]): Promise<BlockerRead> {
   const variables: Record<string, string> = {};
   const params: string[] = [];
   const fields: string[] = [];
@@ -1032,17 +1053,28 @@ async function readOpenPrs(host: HostConfig, refs: PrRef[]): Promise<{ open: Set
     variables[`n${i}`] = name;
     params.push(`$o${i}: String!`, `$n${i}: String!`);
     // The number is parsed digits (`parseDependencies`), so it goes in as a literal Int.
-    fields.push(`d${i}: repository(owner: $o${i}, name: $n${i}) { issueOrPullRequest(number: ${Math.trunc(ref.number)}) { __typename ... on PullRequest { state } } }`);
+    fields.push(`d${i}: repository(owner: $o${i}, name: $n${i}) { issueOrPullRequest(number: ${Math.trunc(ref.number)}) { __typename ... on PullRequest { id state title isDraft headRefName author { login } } } }`);
   });
   const query = `query (${params.join(", ")}) {\n  rateLimit { limit remaining cost resetAt }\n  ${fields.join("\n  ")}\n}`;
   const data = await postSearch(host, query, variables, { allowNotFound: true });
   const open = new Set<string>();
+  const known = new Map<string, BlockerPr>();
   refs.forEach((ref, i) => {
-    const node = (data[`d${i}`] as unknown as { issueOrPullRequest?: { __typename?: string; state?: string } | null } | null)
-      ?.issueOrPullRequest;
-    if (node?.__typename === "PullRequest" && node.state === "OPEN") open.add(refKey(ref.repo, ref.number));
+    const node = (data[`d${i}`] as unknown as { issueOrPullRequest?: RawBlocker | null } | null)?.issueOrPullRequest;
+    if (node?.__typename !== "PullRequest") return;
+    const key = refKey(ref.repo, ref.number);
+    if (node.state === "OPEN") open.add(key);
+    known.set(key, {
+      ...ref,
+      id: node.id,
+      title: node.title,
+      state: node.state,
+      isDraft: node.isDraft,
+      author: node.author?.login ?? null,
+      headRefName: node.headRefName,
+    });
   });
-  return { open, cost: data.rateLimit?.cost ?? 0 };
+  return { open, known, cost: data.rateLimit?.cost ?? 0 };
 }
 
 /**
@@ -1050,26 +1082,28 @@ async function readOpenPrs(host: HostConfig, refs: PrRef[]): Promise<{ open: Set
  * `canBeMerged` away while there is one. It can only ever take it away.
  * `openKnown` are PRs known open without a read (the dashboard's own search
  * lists only open ones); the rest are read in one request through `read`, and
- * a read that fails keeps them all open. Returns the request's cost.
+ * a read that fails keeps them all open. The PRs a hold names (`mergeHoldPrs`)
+ * are read with them, after them under the cap, only for their preview: the
+ * hold is the sentence's, not theirs. Returns the request's cost.
  */
 export async function resolveDependencies(
   prs: PullRequest[],
   openKnown: ReadonlySet<string>,
-  read: (refs: PrRef[]) => Promise<{ open: Set<string>; cost: number }>,
+  read: (refs: PrRef[]) => Promise<BlockerRead>,
 ): Promise<number> {
   const toRead = new Map<string, PrRef>();
-  for (const pr of prs) {
-    for (const ref of pr.dependsOn) {
-      const key = refKey(ref.repo, ref.number);
-      if (!openKnown.has(key) && toRead.size < MAX_DEPENDENCY_READS) toRead.set(key, ref);
-    }
+  for (const ref of [...prs.flatMap((pr) => pr.dependsOn), ...prs.flatMap((pr) => pr.mergeHoldPrs)]) {
+    const key = refKey(ref.repo, ref.number);
+    if (!openKnown.has(key) && toRead.size < MAX_DEPENDENCY_READS) toRead.set(key, ref);
   }
   let open: ReadonlySet<string> | null = null;
+  let known: ReadonlyMap<string, BlockerPr> = new Map();
   let cost = 0;
   if (toRead.size > 0) {
     try {
       const result = await read([...toRead.values()]);
       open = result.open;
+      known = result.known ?? known;
       cost = result.cost;
     } catch (e) {
       console.warn(`[github] reading ${toRead.size} PR(s) named as merge-first failed: ${(e as Error).message}`);
@@ -1083,6 +1117,8 @@ export async function resolveDependencies(
       return open == null || !toRead.has(key) ? true : open.has(key);
     });
     if (pr.waitsForPrs.length > 0) pr.canBeMerged = false;
+    const blockers = blockerRefs(pr).flatMap((ref) => known.get(refKey(ref.repo, ref.number)) ?? []);
+    if (blockers.length > 0) pr.blockerPrs = blockers;
   }
   return cost;
 }

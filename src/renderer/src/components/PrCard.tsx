@@ -15,6 +15,7 @@ import { collapseChecks } from "../../../shared/check-groups";
 import { ClaudeButton, ClaudeGlow } from "./ClaudeButton";
 import { ReviewReadinessButton } from "./ReviewReadiness";
 import { StackBadge } from "./StackBadge";
+import { MergeHoldBadge } from "./MergeHoldBadge";
 import { WaitsForBadge } from "./WaitsForBadge";
 import { AgentStatusLine, useAgentWord } from "./AgentStatus";
 import { StaleCloseButton } from "./StaleCloseDialog";
@@ -370,6 +371,8 @@ export function PrCard({
           ) : (
             <span className={cn(pill, review.cls)}>{review.text}</span>
           ))}
+
+        <MergeHoldBadge pr={pr} variant="pill" />
 
         <WaitsForBadge pr={pr} variant="pill" />
 

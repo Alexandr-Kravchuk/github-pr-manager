@@ -59,6 +59,7 @@ import { AuthorFilterContext } from "./components/author-filter-context";
 import { StaleCloseDialog } from "./components/StaleCloseDialog";
 import { StaleCloseContext } from "./components/stale-close-context";
 import { BasePrContext } from "./components/base-pr-context";
+import { PrsByUrlContext } from "./components/linked-pr";
 import { ClaudeDesktopContext, ClaudeEnabledContext, ClaudeSessionsContext, CodexAvailableContext } from "./components/claude-context";
 import { WeatherBadge } from "./components/WeatherBadge";
 import { UpsourceCard, UpsourceTile } from "./components/UpsourceCard";
@@ -852,6 +853,12 @@ export function App() {
   // (silently clearing a stored filter) while the chip stayed on. Defaults to on
   // for the frame before `getConfig` answers, which is the original behavior.
   const trackComments = config?.trackComments ?? true;
+
+  // Every PR by its URL, for a card that names one in its description.
+  const prsByUrl = useMemo(
+    () => ({ prs: new Map(allPrs.map((p) => [p.url.toLowerCase(), p])), trackComments, onOpen: openPr }),
+    [allPrs, trackComments, openPr],
+  );
 
   // The look (Settings › Appearance) once the config is known; the Settings
   // switch applies it at once itself.
@@ -1685,6 +1692,7 @@ export function App() {
       <AuthorFilterContext.Provider value={authorFilter}>
       <StaleCloseContext.Provider value={setClosingPr}>
       <BasePrContext.Provider value={basePrs}>
+      <PrsByUrlContext.Provider value={prsByUrl}>
       {/* No box of its own (`display: contents`) but while the show plays. */}
       <div ref={listRef} className="refresh-list">
       {viewMode === "board" ? (
@@ -1829,6 +1837,7 @@ export function App() {
       {(viewMode === "roomy" || viewMode === "compact") && (
         <NeedsYouOffscreen listed={listedPrs} collapsed={collapsed} onExpand={expandGroup} />
       )}
+      </PrsByUrlContext.Provider>
       </BasePrContext.Provider>
       </StaleCloseContext.Provider>
       </AuthorFilterContext.Provider>

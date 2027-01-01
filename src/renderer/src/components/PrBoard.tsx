@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 // Node-free (see AGENTS.md): the Board in plain words, the queue, the summary line.
+import { BlockerLinks } from "./BlockerLink";
 import { autoStartIn, explainBoard, SESSION_HELD_HINT, type BoardChoice, type BoardEntry, type BoardOwner, type YourTurnBlock } from "../../../shared/agent-explain";
 import { agentSummary, dollars, queueOrder, refreshesAfter, todayKey, type QueueBlock } from "../../../shared/agent-view";
 import { SETTING_FOCUS_KEY } from "../setting-focus";
@@ -539,6 +540,7 @@ function Decision({ e, n, more, jiraBaseUrl, run, onOpen, notice }: { e: BoardEn
         <button type="button" onClick={onOpen} className="text-left text-base font-semibold text-fg hover:text-sky-700 hover:underline dark:hover:text-sky-300">
           {e.title}
         </button>
+        {e.pr && <BlockerLinks pr={e.pr} />}
         {e.compact ? (
           <CompactDecision e={e} primary={primary} rest={rest} run={run} notice={notice} />
         ) : e.autoAt ? (
